@@ -9,18 +9,20 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
-import { Project } from '../types/boq';
+import { MasterPriceRegistry, Project } from '../types/boq';
 import {
   calculateBlockSummary,
   calculateBOQCost,
   calculateProjectBOQ,
   collectProjectCustomColumns,
   formatNum,
+  getEffectiveUnitPrices,
 } from '../utils/calculations';
 
 interface ProjectsRegistryViewProps {
   projects: Project[];
   activeProjectId: string;
+  priceRegistry?: MasterPriceRegistry;
   onOpenProject: (projectId: string) => void;
   onExportProjectExcel: (project: Project) => void;
   onCloneProject: (project: Project) => void;
@@ -33,6 +35,7 @@ type StatusFilter = 'all' | 'active' | 'archived';
 export const ProjectsRegistryView: React.FC<ProjectsRegistryViewProps> = ({
   projects,
   activeProjectId,
+  priceRegistry,
   onOpenProject,
   onExportProjectExcel,
   onCloneProject,
@@ -50,7 +53,8 @@ export const ProjectsRegistryView: React.FC<ProjectsRegistryViewProps> = ({
       const totalArea = blockSummaries.reduce((acc, s) => acc + s.totalFloorArea, 0);
       const customCols = collectProjectCustomColumns(project);
       const boq = calculateProjectBOQ(project);
-      const totalCost = calculateBOQCost(boq, project.unitPrices, customCols);
+      const resolvedPrices = getEffectiveUnitPrices(project, priceRegistry);
+      const totalCost = calculateBOQCost(boq, resolvedPrices, customCols);
       const isCurrent = project.id === activeProjectId;
       const isArchived = project.status === 'archived' && !isCurrent;
 
@@ -65,7 +69,7 @@ export const ProjectsRegistryView: React.FC<ProjectsRegistryViewProps> = ({
         isArchived,
       };
     });
-  }, [projects, activeProjectId]);
+  }, [projects, activeProjectId, priceRegistry]);
 
   const filtered = useMemo(() => {
     return enriched.filter((entry) => {

@@ -1,5 +1,6 @@
-import { AppWorkspaceState, Block, Project } from '../types/boq';
+import { AppWorkspaceState, Block, MasterPriceRegistry, Project } from '../types/boq';
 import { createEmptyDemolition, createEmptyMasonry, createId, createNewSpace } from '../utils/calculations';
+import { getManyPhotoData, savePhotoData } from './photoStorageService';
 
 const STORAGE_KEY = 'boq_site_surveyor_workspace_v1';
 
@@ -75,7 +76,38 @@ export function createNewBlock(name = 'بناء جديد'): Block {
   };
 }
 
-export function createBlankProject(name = ''): Project {
+export const DEFAULT_MASTER_UNIT_PRICES: Record<string, number> = {
+  skirting: 4,
+  stairSkirting: 15,
+  marbleThresholds: 15,
+};
+
+function mergeDefaultMasterPrices(existing?: MasterPriceRegistry): MasterPriceRegistry {
+  if (!existing) {
+    return createDefaultPriceRegistry();
+  }
+  const mergedPrices: Record<string, number> = { ...existing.unitPrices };
+  for (const [k, v] of Object.entries(DEFAULT_MASTER_UNIT_PRICES)) {
+    if (mergedPrices[k] === undefined) {
+      mergedPrices[k] = v;
+    }
+  }
+  return {
+    ...existing,
+    unitPrices: mergedPrices,
+  };
+}
+
+export function createDefaultPriceRegistry(): MasterPriceRegistry {
+  return {
+    currency: 'USD',
+    unitPrices: { ...DEFAULT_MASTER_UNIT_PRICES },
+    pinnedForAllProjects: true,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function createBlankProject(name = '', priceRegistry?: MasterPriceRegistry): Project {
   const today = new Date().toISOString().slice(0, 10);
   return {
     id: createId('prj'),
@@ -84,8 +116,8 @@ export function createBlankProject(name = ''): Project {
     date: today,
     generalNotes: '',
     blocks: [createNewBlock('البناء 1')],
-    unitPrices: {},
-    currency: 'USD',
+    unitPrices: priceRegistry?.pinnedForAllProjects ? { ...priceRegistry.unitPrices } : {},
+    currency: priceRegistry?.currency || 'USD',
     status: 'active',
     updatedAt: new Date().toISOString(),
   };
@@ -184,6 +216,8 @@ function createStarterWorkspace(): AppWorkspaceState {
     projects: [starterProject],
     activeProjectId: starterProject.id,
     trash: [],
+    priceRegistry: createDefaultPriceRegistry(),
+    priceHistory: [],
   };
 }
 
@@ -203,7 +237,13 @@ class StorageService {
 
   load(): AppWorkspaceState {
     const existing = this.adapter.loadWorkspace();
-    if (existing) return existing;
+    if (existing) {
+      return {
+        ...existing,
+        priceRegistry: mergeDefaultMasterPrices(existing.priceRegistry),
+        priceHistory: Array.isArray(existing.priceHistory) ? existing.priceHistory : [],
+      };
+    }
     const starter = createStarterWorkspace();
     this.adapter.saveWorkspace(starter);
     return starter;
@@ -213,8 +253,20 @@ class StorageService {
     this.adapter.saveWorkspace(state);
   }
 
-  exportJSONBackup(state: AppWorkspaceState): void {
-    const payload = JSON.stringify(state, null, 2);
+  async exportJSONBackup(state: AppWorkspaceState): Promise<void> {
+    const photoIds: string[] = [];
+    for (const p of state.projects) {
+      for (const b of p.blocks) {
+        for (const f of b.floors) {
+          for (const ph of f.photos || []) photoIds.push(ph.id);
+          for (const sp of f.spaces) {
+            for (const ph of sp.photos || []) photoIds.push(ph.id);
+          }
+        }
+      }
+    }
+    const photosData = photoIds.length > 0 ? await getManyPhotoData(photoIds) : {};
+    const payload = JSON.stringify({ ...state, photosData }, null, 2);
     const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -227,10 +279,21 @@ class StorageService {
     URL.revokeObjectURL(url);
   }
 
-  parseJSONBackup(rawText: string): AppWorkspaceState {
-    const parsed = JSON.parse(rawText) as Partial<AppWorkspaceState>;
+  async parseJSONBackup(rawText: string): Promise<AppWorkspaceState> {
+    const parsed = JSON.parse(rawText) as Partial<
+      AppWorkspaceState & { photosData?: Record<string, string> }
+    >;
     if (!parsed || !Array.isArray(parsed.projects) || parsed.projects.length === 0) {
       throw new Error('ملف النسخة الاحتياطية غير صالح أو لا يحتوي على مشاريع.');
+    }
+    if (parsed.photosData && typeof parsed.photosData === 'object') {
+      await Promise.all(
+        Object.entries(parsed.photosData).map(async ([id, dataUrl]) => {
+          if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/')) {
+            await savePhotoData(id, dataUrl);
+          }
+        })
+      );
     }
     const validActiveId = parsed.projects.some((p) => p.id === parsed.activeProjectId)
       ? (parsed.activeProjectId as string)
@@ -241,6 +304,8 @@ class StorageService {
       projects: parsed.projects,
       activeProjectId: validActiveId,
       trash: Array.isArray(parsed.trash) ? parsed.trash : [],
+      priceRegistry: mergeDefaultMasterPrices(parsed.priceRegistry),
+      priceHistory: Array.isArray(parsed.priceHistory) ? parsed.priceHistory : [],
     };
   }
 }

@@ -1,7 +1,9 @@
 import XLSX from 'xlsx-js-style';
-import { Project } from '../types/boq';
+import { Block, Project } from '../types/boq';
 import {
+  buildBlockWorksDescription,
   calculateBlockGeneralWorks,
+  calculateBlockSummary,
   calculateSpace,
   collectProjectCustomColumns,
   isBathroomSpaceType,
@@ -204,8 +206,10 @@ function estimateRowHeight(texts: string[], colChars: number, minHeight = 26): n
 
 export function exportProjectToExcel(
   project: Project,
-  ownerSignature = '© م. محمد عواد — جميع الحقوق محفوظة'
+  ownerSignature = '© م. محمد عواد — جميع الحقوق محفوظة',
+  effectiveUnitPrices?: Record<string, number>
 ): void {
+  const resolvedUnitPrices = effectiveUnitPrices || project.unitPrices;
   const wb = XLSX.utils.book_new();
   const cleanSignature = ownerSignature.trim() || '© م. محمد عواد — جميع الحقوق محفوظة';
   wb.Props = {
@@ -577,7 +581,7 @@ export function exportProjectToExcel(
       row.push(numCell(0, STYLES.summaryTotalCol(zebra)));
     }
 
-    const unitPrice = round2(safeNum(project.unitPrices[item.key]));
+    const unitPrice = round2(safeNum(resolvedUnitPrices[item.key]));
     row.push(numCell(unitPrice, STYLES.qtyCell(zebra, unitPrice > 0)));
     row.push(
       formulaCell(
@@ -663,7 +667,434 @@ export function exportProjectToExcel(
 
   XLSX.utils.book_append_sheet(wb, ws2, 'الخلاصة الإجمالية');
 
+  // =========================================================================
+  // WORKSHEET 3: ملخص المباني والكتل (Dedicated sheet for all blocks)
+  // Columns:
+  // 1. اسم الكتلة | 2. عدد الطوابق | 3. مساحة الطابق (م²) | 4. المساحة الإجمالية (م²)
+  // 5. التكلفة الكلية | 6. تكلفة المتر المربع الواحد | 7. الأعمال
+  // =========================================================================
+  const ws3Rows: StyledCell[][] = [];
+  const ws3Heights: { hpt: number }[] = [];
+  const ws3Merges: { s: { r: number; c: number }; e: { r: number; c: number } }[] = [];
+
+  ws3Rows.push([
+    strCell(
+      `ملخص المباني والكتل والتكلفة — ${project.name || 'مشروع تأهيل'}`,
+      STYLES.titleBanner
+    ),
+    ...Array.from({ length: 6 }, () => strCell('', STYLES.titleBanner)),
+  ]);
+  ws3Heights.push({ hpt: 36 });
+  ws3Merges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: 6 } });
+
+  ws3Rows.push([
+    strCell('اسم المشروع', STYLES.metaLabel),
+    strCell(project.name || '-', STYLES.metaValue),
+    strCell('الموقع', STYLES.metaLabel),
+    strCell(project.location || '-', STYLES.metaValue),
+    strCell('', STYLES.metaValue),
+    strCell('التاريخ', STYLES.metaLabel),
+    strCell(project.date || '-', STYLES.metaValue),
+  ]);
+  ws3Heights.push({ hpt: 26 });
+  ws3Merges.push({ s: { r: 1, c: 3 }, e: { r: 1, c: 4 } });
+
+  ws3Rows.push([]);
+  ws3Heights.push({ hpt: 12 });
+
+  ws3Rows.push([
+    strCell('اسم الكتلة', STYLES.tableHeaderHighlight),
+    strCell('عدد الطوابق', STYLES.tableHeader),
+    strCell('مساحة الطابق (م²)', STYLES.tableHeader),
+    strCell('المساحة الإجمالية (م²)', STYLES.tableHeaderHighlight),
+    strCell(`التكلفة الكلية (${currency})`, STYLES.tableHeaderHighlight),
+    strCell(`تكلفة المتر المربع الواحد (${currency}/م²)`, STYLES.tableHeaderHighlight),
+    strCell('الأعمال', STYLES.tableHeader),
+  ]);
+  ws3Heights.push({ hpt: 42 });
+
+  const ws3FirstBlockExcelRow = ws3Rows.length + 1;
+  const priceColLetter = colLetter(unitPriceColIdx);
+
+  project.blocks.forEach((block, bIdx) => {
+    const zebra = bIdx % 2 === 1;
+    const excelRow = ws3Rows.length + 1;
+    const blockSummary = calculateBlockSummary(block);
+    const floorsCount = Math.max(1, block.floors.length);
+    const totalFloorArea = round2(blockSummary.totalFloorArea);
+    const singleFloorArea = floorsCount > 0 ? round2(totalFloorArea / floorsCount) : 0;
+    const worksText = buildBlockWorksDescription(blockSummary.boq, customCols);
+    const blockColLetter = colLetter(firstBlockColIdx + bIdx);
+
+    const totalCostCell =
+      lastItemExcelRow >= firstItemExcelRow
+        ? formulaCell(
+            `SUMPRODUCT('الخلاصة الإجمالية'!${blockColLetter}${firstItemExcelRow}:${blockColLetter}${lastItemExcelRow},'الخلاصة الإجمالية'!${priceColLetter}${firstItemExcelRow}:${priceColLetter}${lastItemExcelRow})`,
+            STYLES.summaryTotalCol(zebra)
+          )
+        : numCell(0, STYLES.summaryTotalCol(zebra));
+
+    ws3Rows.push([
+      strCell(block.name || `كتلة ${bIdx + 1}`, STYLES.blockNameCell(zebra)),
+      numCell(floorsCount, STYLES.dimCell(zebra)),
+      numCell(singleFloorArea, STYLES.dimCell(zebra)),
+      formulaCell(`B${excelRow}*C${excelRow}`, STYLES.summaryTotalCol(zebra)),
+      totalCostCell,
+      formulaCell(`IF(D${excelRow}>0,E${excelRow}/D${excelRow},0)`, STYLES.subtotalFormula),
+      strCell(worksText, STYLES.textCell(zebra)),
+    ]);
+    ws3Heights.push({ hpt: Math.max(46, estimateRowHeight([worksText], 48, 46)) });
+  });
+
+  const ws3LastBlockExcelRow = ws3Rows.length;
+
+  if (project.blocks.length > 0) {
+    const grandExcelRow = ws3Rows.length + 1;
+    ws3Rows.push([
+      strCell('الإجمالي العام لجميع الكتل', STYLES.grandTotalLabel),
+      formulaCell(
+        `SUM(B${ws3FirstBlockExcelRow}:B${ws3LastBlockExcelRow})`,
+        STYLES.grandTotalFormula
+      ),
+      strCell('-', STYLES.grandTotalLabel),
+      formulaCell(
+        `SUM(D${ws3FirstBlockExcelRow}:D${ws3LastBlockExcelRow})`,
+        STYLES.grandTotalFormula
+      ),
+      formulaCell(
+        `SUM(E${ws3FirstBlockExcelRow}:E${ws3LastBlockExcelRow})`,
+        STYLES.grandTotalFormula
+      ),
+      formulaCell(
+        `IF(D${grandExcelRow}>0,E${grandExcelRow}/D${grandExcelRow},0)`,
+        STYLES.grandTotalFormula
+      ),
+      strCell(`عدد الكتل الإجمالي: ${project.blocks.length}`, STYLES.grandTotalLabel),
+    ]);
+    ws3Heights.push({ hpt: 34 });
+  }
+
+  ws3Rows.push([]);
+  ws3Heights.push({ hpt: 12 });
+
+  const ws3SigIdx = ws3Rows.length;
+  ws3Rows.push(
+    Array.from({ length: 7 }, (_, i) =>
+      strCell(i === 0 ? `حقوق الملكية والبرمجة: ${cleanSignature}` : '', signatureStyle)
+    )
+  );
+  ws3Merges.push({ s: { r: ws3SigIdx, c: 0 }, e: { r: ws3SigIdx, c: 6 } });
+  ws3Heights.push({ hpt: 24 });
+
+  const ws3 = XLSX.utils.aoa_to_sheet(ws3Rows);
+  ws3['!views'] = [{ rightToLeft: true, state: 'frozen', xSplit: 1, ySplit: 4 }];
+  ws3['!merges'] = ws3Merges;
+  ws3['!rows'] = ws3Heights;
+  ws3['!cols'] = [
+    { wch: 24 }, // اسم الكتلة
+    { wch: 13 }, // عدد الطوابق
+    { wch: 17 }, // مساحة الطابق
+    { wch: 19 }, // المساحة الإجمالية
+    { wch: 20 }, // التكلفة الكلية
+    { wch: 23 }, // تكلفة المتر المربع الواحد
+    { wch: 64 }, // الأعمال
+  ];
+
+  XLSX.utils.book_append_sheet(wb, ws3, 'ملخص المباني والكتل');
+
   const safeProjectName = (project.name || 'BOQ_Report').replace(/[\\/:*?"<>|]/g, '_');
   const datePart = project.date || new Date().toISOString().slice(0, 10);
   XLSX.writeFile(wb, `${safeProjectName}_${datePart}.xlsx`);
+}
+
+export function exportBlockToExcel(
+  project: Project,
+  block: Block,
+  effectiveUnitPrices?: Record<string, number>,
+  ownerSignature = '© م. محمد عواد — جميع الحقوق محفوظة'
+): void {
+  const wb = XLSX.utils.book_new();
+  const cleanSignature = ownerSignature.trim() || '© م. محمد عواد — جميع الحقوق محفوظة';
+  const currency = project.currency || 'USD';
+  const resolvedPrices = effectiveUnitPrices || project.unitPrices || {};
+  const customCols = collectProjectCustomColumns({ ...project, blocks: [block] });
+  const blockSummary = calculateBlockSummary(block);
+  const worksText = buildBlockWorksDescription(blockSummary.boq, customCols);
+
+  const floorsCount = Math.max(1, block.floors.length);
+  const totalFloorArea = round2(blockSummary.totalFloorArea);
+  const singleFloorArea = floorsCount > 0 ? round2(totalFloorArea / floorsCount) : 0;
+
+  wb.Props = {
+    Title: `${block.name || 'ملخص الكتلة'} — ${project.name || 'BOQ'}`,
+    Subject: 'تقرير ملخص الكتلة والتكلفة والأعمال',
+    Author: cleanSignature,
+    Company: cleanSignature,
+    Comments: `تم الإنشاء عبر تطبيق حصر الكميات الهندسي — ${cleanSignature}`,
+  };
+
+  // =========================================================================
+  // SHEET 2 DATA FIRST (so we know exact total cost row reference for Sheet 1)
+  // =========================================================================
+  const pricingRows: StyledCell[][] = [];
+  const pricingHeights: { hpt: number }[] = [];
+  const pricingMerges: { s: { r: number; c: number }; e: { r: number; c: number } }[] = [];
+
+  pricingRows.push([
+    strCell(`تفاصيل الكميات والأسعار — ${block.name || 'الكتلة'}`, STYLES.titleBanner),
+    ...Array.from({ length: 5 }, () => strCell('', STYLES.titleBanner)),
+  ]);
+  pricingHeights.push({ hpt: 34 });
+  pricingMerges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: 5 } });
+
+  pricingRows.push([
+    strCell('المشروع', STYLES.metaLabel),
+    strCell(project.name || '-', STYLES.metaValue),
+    strCell('الموقع', STYLES.metaLabel),
+    strCell(project.location || '-', STYLES.metaValue),
+    strCell('التاريخ', STYLES.metaLabel),
+    strCell(project.date || '-', STYLES.metaValue),
+  ]);
+  pricingHeights.push({ hpt: 24 });
+
+  pricingRows.push([]);
+  pricingHeights.push({ hpt: 10 });
+
+  pricingRows.push([
+    strCell('م', STYLES.tableHeader),
+    strCell('البند', STYLES.tableHeader),
+    strCell('الوحدة', STYLES.tableHeader),
+    strCell('الكمية', STYLES.tableHeaderHighlight),
+    strCell(`السعر الإفرادي (${currency})`, STYLES.tableHeader),
+    strCell(`التكلفة الإجمالية (${currency})`, STYLES.tableHeaderHighlight),
+  ]);
+  pricingHeights.push({ hpt: 34 });
+
+  const allBlockItems: { key: string; label: string; unit: string; qty: number }[] = [
+    ...STANDARD_BOQ_COLUMNS.map((c) => ({
+      key: c.key as string,
+      label: c.label,
+      unit: c.unit,
+      qty: round2(blockSummary.boq[c.key]),
+    })),
+    ...customCols.map((c) => ({
+      key: c.key,
+      label: c.name,
+      unit: c.unit as string,
+      qty: round2(blockSummary.boq.custom[c.key] || 0),
+    })),
+  ].filter((it) => it.qty > 0);
+
+  const firstPriceExcelRow = pricingRows.length + 1;
+
+  if (allBlockItems.length === 0) {
+    pricingRows.push([
+      numCell(1, STYLES.dimCell(false)),
+      strCell('لا توجد بنود بكميات مسجّلة في هذه الكتلة', STYLES.textCell(false)),
+      strCell('-', STYLES.unitsHeader),
+      numCell(0, STYLES.qtyCell(false, false)),
+      numCell(0, STYLES.qtyCell(false, false)),
+      formulaCell(`D${firstPriceExcelRow}*E${firstPriceExcelRow}`, STYLES.summaryTotalCol(false)),
+    ]);
+    pricingHeights.push({ hpt: 26 });
+  } else {
+    allBlockItems.forEach((it, idx) => {
+      const zebra = idx % 2 === 1;
+      const rNum = pricingRows.length + 1;
+      const unitPrice = round2(safeNum(resolvedPrices[it.key]));
+      pricingRows.push([
+        numCell(idx + 1, STYLES.dimCell(zebra)),
+        strCell(it.label, STYLES.textCell(zebra)),
+        strCell(it.unit, STYLES.unitsHeader),
+        numCell(it.qty, STYLES.qtyCell(zebra, true)),
+        numCell(unitPrice, STYLES.qtyCell(zebra, unitPrice > 0)),
+        formulaCell(`D${rNum}*E${rNum}`, STYLES.summaryTotalCol(zebra)),
+      ]);
+      pricingHeights.push({ hpt: estimateRowHeight([it.label], 28, 25) });
+    });
+  }
+
+  const lastPriceExcelRow = pricingRows.length;
+  const totalCostExcelRow = pricingRows.length + 1;
+
+  pricingRows.push([
+    strCell('', STYLES.grandTotalLabel),
+    strCell(`التكلفة الكلية للكتلة (${block.name || 'الكتلة'})`, STYLES.grandTotalLabel),
+    strCell(currency, STYLES.grandTotalLabel),
+    strCell('', STYLES.grandTotalLabel),
+    strCell('', STYLES.grandTotalLabel),
+    formulaCell(`SUM(F${firstPriceExcelRow}:F${lastPriceExcelRow})`, STYLES.grandTotalFormula),
+  ]);
+  pricingHeights.push({ hpt: 32 });
+  pricingMerges.push({ s: { r: totalCostExcelRow - 1, c: 3 }, e: { r: totalCostExcelRow - 1, c: 4 } });
+
+  const wsPricing = XLSX.utils.aoa_to_sheet(pricingRows);
+  wsPricing['!views'] = [{ rightToLeft: true, state: 'frozen', xSplit: 2, ySplit: 4 }];
+  wsPricing['!merges'] = pricingMerges;
+  wsPricing['!rows'] = pricingHeights;
+  wsPricing['!cols'] = [
+    { wch: 7 },
+    { wch: 30 },
+    { wch: 11 },
+    { wch: 16 },
+    { wch: 18 },
+    { wch: 20 },
+  ];
+
+  // =========================================================================
+  // SHEET 1: ملخص الكتلة (Exact Requested Columns)
+  // 1. اسم الكتلة
+  // 2. عدد الطوابق
+  // 3. مساحة الطابق (م²)
+  // 4. المساحة الإجمالية (م²) [= عدد الطوابق × مساحة الطابق]
+  // 5. التكلفة الكلية [linked to 'تفاصيل الأسعار والكميات']
+  // 6. تكلفة المتر المربع الواحد [= التكلفة الكلية / المساحة الإجمالية]
+  // 7. الأعمال [تم التأهيل بالكامل يتضمن ما يلي : ...]
+  // =========================================================================
+  const summaryRows: StyledCell[][] = [];
+  const summaryHeights: { hpt: number }[] = [];
+  const summaryMerges: { s: { r: number; c: number }; e: { r: number; c: number } }[] = [];
+
+  summaryRows.push([
+    strCell(`تقرير ملخص البناء / الكتلة — ${block.name || 'بناء'}`, STYLES.titleBanner),
+    ...Array.from({ length: 6 }, () => strCell('', STYLES.titleBanner)),
+  ]);
+  summaryHeights.push({ hpt: 36 });
+  summaryMerges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: 6 } });
+
+  summaryRows.push([
+    strCell('اسم المشروع', STYLES.metaLabel),
+    strCell(project.name || '-', STYLES.metaValue),
+    strCell('الموقع', STYLES.metaLabel),
+    strCell(project.location || '-', STYLES.metaValue),
+    strCell('', STYLES.metaValue),
+    strCell('التاريخ', STYLES.metaLabel),
+    strCell(project.date || '-', STYLES.metaValue),
+  ]);
+  summaryHeights.push({ hpt: 26 });
+  summaryMerges.push({ s: { r: 1, c: 3 }, e: { r: 1, c: 4 } });
+
+  summaryRows.push([]);
+  summaryHeights.push({ hpt: 12 });
+
+  summaryRows.push([
+    strCell('اسم الكتلة', STYLES.tableHeaderHighlight),
+    strCell('عدد الطوابق', STYLES.tableHeader),
+    strCell('مساحة الطابق (م²)', STYLES.tableHeader),
+    strCell('المساحة الإجمالية (م²)', STYLES.tableHeaderHighlight),
+    strCell(`التكلفة الكلية (${currency})`, STYLES.tableHeaderHighlight),
+    strCell(`تكلفة المتر المربع الواحد (${currency}/م²)`, STYLES.tableHeaderHighlight),
+    strCell('الأعمال', STYLES.tableHeader),
+  ]);
+  summaryHeights.push({ hpt: 42 });
+
+  const dataExcelRow = summaryRows.length + 1; // Row 5
+  summaryRows.push([
+    strCell(block.name || 'كتلة بدون اسم', STYLES.blockNameCell(false)),
+    numCell(floorsCount, STYLES.dimCell(false)),
+    numCell(singleFloorArea, STYLES.dimCell(false)),
+    formulaCell(`B${dataExcelRow}*C${dataExcelRow}`, STYLES.summaryTotalCol(false)),
+    formulaCell(`'تفاصيل الأسعار والكميات'!F${totalCostExcelRow}`, STYLES.summaryTotalCol(false)),
+    formulaCell(`IF(D${dataExcelRow}>0,E${dataExcelRow}/D${dataExcelRow},0)`, STYLES.subtotalFormula),
+    strCell(worksText, STYLES.textCell(false)),
+  ]);
+  summaryHeights.push({ hpt: Math.max(48, estimateRowHeight([worksText], 46, 48)) });
+
+  summaryRows.push([]);
+  summaryHeights.push({ hpt: 14 });
+
+  if (block.generalNotes.trim()) {
+    const noteIdx = summaryRows.length;
+    summaryRows.push([
+      strCell('ملاحظات البناء العامة', STYLES.noteLabel),
+      strCell(block.generalNotes.trim(), STYLES.noteContent),
+      ...Array.from({ length: 5 }, () => strCell('', STYLES.noteContent)),
+    ]);
+    summaryMerges.push({ s: { r: noteIdx, c: 1 }, e: { r: noteIdx, c: 6 } });
+    summaryHeights.push({ hpt: estimateRowHeight([block.generalNotes.trim()], 75, 30) });
+  }
+
+  const sigIdx = summaryRows.length;
+  const sigStyle: CellStyle = {
+    font: { name: FONT_NAME, sz: 9, bold: true, color: { rgb: '64748B' } },
+    fill: { patternType: 'solid', fgColor: { rgb: 'F8FAFC' } },
+    alignment: { horizontal: 'center', vertical: 'center', wrapText: true, readingOrder: 2 },
+    border: THIN_BORDER,
+  };
+  summaryRows.push([
+    strCell(`حقوق الملكية والبرمجة: ${cleanSignature}`, sigStyle),
+    ...Array.from({ length: 6 }, () => strCell('', sigStyle)),
+  ]);
+  summaryMerges.push({ s: { r: sigIdx, c: 0 }, e: { r: sigIdx, c: 6 } });
+  summaryHeights.push({ hpt: 24 });
+
+  const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
+  wsSummary['!views'] = [{ rightToLeft: true }];
+  wsSummary['!merges'] = summaryMerges;
+  wsSummary['!rows'] = summaryHeights;
+  wsSummary['!cols'] = [
+    { wch: 24 }, // اسم الكتلة
+    { wch: 13 }, // عدد الطوابق
+    { wch: 17 }, // مساحة الطابق
+    { wch: 19 }, // المساحة الإجمالية
+    { wch: 19 }, // التكلفة الكلية
+    { wch: 23 }, // تكلفة المتر المربع الواحد
+    { wch: 62 }, // الأعمال
+  ];
+
+  // =========================================================================
+  // SHEET 3: تفاصيل الفراغات للكتلة
+  // =========================================================================
+  const spaceHeaders = ['الطابق', 'الفراغ', 'الطول', 'العرض', 'الارتفاع', ...STANDARD_BOQ_COLUMNS.map((c) => c.label), ...customCols.map((c) => `${c.name}\n(${c.unit})`), 'ملاحظات'];
+  const spaceRows: StyledCell[][] = [];
+  const spaceHeights: { hpt: number }[] = [];
+
+  spaceRows.push(spaceHeaders.map((h, i) => strCell(h, i < 5 ? STYLES.tableHeaderHighlight : STYLES.tableHeader)));
+  spaceHeights.push({ hpt: 40 });
+
+  let spCounter = 0;
+  for (const floor of block.floors) {
+    for (const sp of floor.spaces) {
+      const zebra = spCounter % 2 === 1;
+      spCounter++;
+      const calc = calculateSpace(sp);
+      const row: StyledCell[] = [
+        strCell(floor.name, STYLES.blockNameCell(zebra)),
+        strCell(`${sp.name}${calc.multiplier > 1 ? ` (×${calc.multiplier})` : ''}`, STYLES.textCell(zebra)),
+        numCell(round2(safeNum(sp.length)), STYLES.dimCell(zebra)),
+        numCell(round2(safeNum(sp.width)), STYLES.dimCell(zebra)),
+        numCell(round2(safeNum(sp.height)), STYLES.dimCell(zebra)),
+      ];
+      for (const col of STANDARD_BOQ_COLUMNS) {
+        const val = round2(calc.boq[col.key]);
+        row.push(numCell(val > 0 ? val : 0, STYLES.qtyCell(zebra, val > 0)));
+      }
+      for (const c of customCols) {
+        const val = round2(calc.boq.custom[c.key] || 0);
+        row.push(numCell(val > 0 ? val : 0, STYLES.qtyCell(zebra, val > 0)));
+      }
+      row.push(strCell(sp.note || '', STYLES.textCell(zebra)));
+      spaceRows.push(row);
+      spaceHeights.push({ hpt: 25 });
+    }
+  }
+
+  const wsSpaces = XLSX.utils.aoa_to_sheet(spaceRows);
+  wsSpaces['!views'] = [{ rightToLeft: true, state: 'frozen', xSplit: 2, ySplit: 1 }];
+  wsSpaces['!rows'] = spaceHeights;
+  wsSpaces['!cols'] = Array.from({ length: spaceHeaders.length }, (_, i) => {
+    if (i === 0) return { wch: 18 };
+    if (i === 1) return { wch: 24 };
+    if (i >= 2 && i <= 4) return { wch: 9.5 };
+    if (i === spaceHeaders.length - 1) return { wch: 28 };
+    return { wch: 13.5 };
+  });
+
+  XLSX.utils.book_append_sheet(wb, wsSummary, 'ملخص الكتلة والتكلفة');
+  XLSX.utils.book_append_sheet(wb, wsPricing, 'تفاصيل الأسعار والكميات');
+  XLSX.utils.book_append_sheet(wb, wsSpaces, 'تفاصيل الفراغات');
+
+  const safeBlockName = (block.name || 'Block').replace(/[\\/:*?"<>|]/g, '_');
+  const datePart = project.date || new Date().toISOString().slice(0, 10);
+  XLSX.writeFile(wb, `${safeBlockName}_${datePart}.xlsx`);
 }

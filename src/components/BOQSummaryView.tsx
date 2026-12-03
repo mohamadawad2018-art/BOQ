@@ -27,6 +27,7 @@ import {
 interface BOQSummaryViewProps {
   project: Project;
   onExportExcel: () => void;
+  onExportBlockExcel?: (block: Block) => void;
 }
 
 interface ActiveItemEntry {
@@ -125,6 +126,7 @@ function extractBlockGeneralWorks(
 export const BOQSummaryView: React.FC<BOQSummaryViewProps> = ({
   project,
   onExportExcel,
+  onExportBlockExcel,
 }) => {
   const [viewMode, setViewMode] = useState<'breakdown' | 'table'>('breakdown');
   const [search, setSearch] = useState('');
@@ -663,12 +665,24 @@ export const BOQSummaryView: React.FC<BOQSummaryViewProps> = ({
                     {/* Block Subtotal Footer */}
                     <div className="rounded-xl bg-emerald-500/[0.06] border border-emerald-500/35 p-4 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <h5 className="text-sm font-bold text-emerald-300">
-                          إجمالي البناء — {block.name}
-                        </h5>
-                        <span className="text-xs text-slate-400">
-                          مجموع كافة بنود الفراغات وأعمال الكتلة لهذا البناء
-                        </span>
+                        <div>
+                          <h5 className="text-sm font-bold text-emerald-300">
+                            إجمالي البناء — {block.name}
+                          </h5>
+                          <span className="text-xs text-slate-400">
+                            مجموع كافة بنود الفراغات وأعمال الكتلة لهذا البناء
+                          </span>
+                        </div>
+                        {onExportBlockExcel && (
+                          <button
+                            type="button"
+                            onClick={() => onExportBlockExcel(block)}
+                            className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-xs font-bold text-cyan-200 transition-colors whitespace-nowrap"
+                          >
+                            <FileSpreadsheet className="h-3.5 w-3.5" />
+                            <span>تصدير Excel للكتلة</span>
+                          </button>
+                        )}
                       </div>
 
                       {blockActiveItems.length === 0 ? (

@@ -82,6 +82,15 @@ export interface CustomItem {
   count: number;
 }
 
+export interface FieldPhoto {
+  id: string;
+  caption: string;
+  takenAt: string;
+  width?: number;
+  height?: number;
+  sizeKb?: number;
+}
+
 export interface Space {
   id: string;
   name: string;
@@ -98,9 +107,21 @@ export interface Space {
   landingWidth: number;
   floorGrinding: boolean;
   floorCeramic: boolean;
+  floorTiles?: boolean;
+  floorTileRepairPercent?: number;
+  floorGranite?: boolean;
   wallPaint: boolean;
   wallCeramic: boolean;
   wallFullPlaster: boolean;
+  skirtingEnabled?: boolean;
+  skirtingMode?: 'auto' | 'manual';
+  skirtingLength?: number;
+  marbleThresholdEnabled?: boolean;
+  marbleThresholdMode?: 'auto' | 'manual';
+  marbleThresholdLength?: number;
+  stairSkirtingEnabled?: boolean;
+  stairSkirtingMode?: 'auto' | 'manual';
+  stairSkirtingLength?: number;
   ceilingType: CeilingType;
   sinkLength: number;
   doors: DoorEntry[];
@@ -111,12 +132,14 @@ export interface Space {
   demolition: DemolitionEntry;
   extraPlaster: number;
   customItems: CustomItem[];
+  photos?: FieldPhoto[];
 }
 
 export interface Floor {
   id: string;
   name: string;
   spaces: Space[];
+  photos?: FieldPhoto[];
 }
 
 export interface ExteriorFacade {
@@ -163,6 +186,28 @@ export interface Project {
   updatedAt: string;
 }
 
+export interface PriceChangeLogEntry {
+  id: string;
+  itemKey: string;
+  itemLabel: string;
+  unit: string;
+  oldPrice: number;
+  newPrice: number;
+  currency: string;
+  scope: 'master' | 'project';
+  projectId?: string;
+  projectName?: string;
+  note?: string;
+  changedAt: string;
+}
+
+export interface MasterPriceRegistry {
+  currency: string;
+  unitPrices: Record<string, number>;
+  pinnedForAllProjects: boolean;
+  updatedAt: string;
+}
+
 export interface TrashItem {
   id: string;
   deletedAt: string;
@@ -181,11 +226,18 @@ export interface AppWorkspaceState {
   projects: Project[];
   activeProjectId: string;
   trash: TrashItem[];
+  priceRegistry?: MasterPriceRegistry;
+  priceHistory?: PriceChangeLogEntry[];
 }
 
 export interface BOQQuantities {
   floorGrinding: number;
   floorCeramic: number;
+  floorTiles: number;
+  floorGranite: number;
+  skirting: number;
+  stairSkirting: number;
+  marbleThresholds: number;
   wallPaint: number;
   wallCeramic: number;
   ceilingPaint: number;

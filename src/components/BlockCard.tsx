@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Building2,
+  Camera,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -8,6 +9,7 @@ import {
   ChevronsUpDown,
   Copy,
   Edit3,
+  FileSpreadsheet,
   Layers,
   Minimize2,
   Plus,
@@ -15,10 +17,12 @@ import {
   Table2,
   Trash2,
 } from 'lucide-react';
-import { Block, Floor, Space, SpaceType } from '../types/boq';
+import { Block, FieldPhoto, Floor, Space, SpaceType } from '../types/boq';
 import {
+  calculateBlockCostSummary,
   calculateBlockSummary,
   calculateSpace,
+  collectProjectCustomColumns,
   createId,
   createNewSpace,
   formatNum,
@@ -26,6 +30,7 @@ import {
   STANDARD_BOQ_COLUMNS,
 } from '../utils/calculations';
 import { CustomItemsSection } from './CustomItemsSection';
+import { FieldPhotosSection } from './FieldPhotosSection';
 import { NumericInput } from './NumericInput';
 import { SpaceEditorCard } from './SpaceEditorCard';
 
@@ -33,6 +38,9 @@ interface BlockCardProps {
   block: Block;
   blockIndex: number;
   projectName?: string;
+  unitPrices?: Record<string, number>;
+  currency?: string;
+  onExportBlockExcel?: (block: Block) => void;
   onChange: (updated: Block) => void;
   onFinishAndAddNew: () => void;
   onCloseOnly: () => void;
@@ -68,6 +76,9 @@ export const BlockCard: React.FC<BlockCardProps> = ({
   block,
   blockIndex,
   projectName,
+  unitPrices,
+  currency = 'USD',
+  onExportBlockExcel,
   onChange,
   onFinishAndAddNew,
   onCloseOnly,
@@ -84,9 +95,30 @@ export const BlockCard: React.FC<BlockCardProps> = ({
   const [showBlockSummary, setShowBlockSummary] = useState(false);
   const [showGeneralWorks, setShowGeneralWorks] = useState(false);
   const [showFloorEdit, setShowFloorEdit] = useState(false);
+  const [showFloorPhotos, setShowFloorPhotos] = useState(false);
   const [showNotes, setShowNotes] = useState(() => Boolean(block.generalNotes.trim()));
 
-  const summary = useMemo(() => calculateBlockSummary(block), [block]);
+  const blockCustomCols = useMemo(
+    () =>
+      collectProjectCustomColumns({
+        id: 'tmp',
+        name: '',
+        location: '',
+        date: '',
+        generalNotes: '',
+        blocks: [block],
+        unitPrices: {},
+        currency,
+        updatedAt: '',
+      }),
+    [block, currency]
+  );
+
+  const blockCostSummary = useMemo(
+    () => calculateBlockCostSummary(block, unitPrices || {}, blockCustomCols),
+    [block, unitPrices, blockCustomCols]
+  );
+  const summary = blockCostSummary.summary;
   const gw = block.generalWorks;
   const gwCalc = summary.generalWorks;
 
@@ -148,6 +180,12 @@ export const BlockCard: React.FC<BlockCardProps> = ({
   const renameFloor = (floorId: string, name: string) => {
     updateBlock({
       floors: block.floors.map((f) => (f.id === floorId ? { ...f, name } : f)),
+    });
+  };
+
+  const updateFloorPhotos = (floorId: string, photos: FieldPhoto[]) => {
+    updateBlock({
+      floors: block.floors.map((f) => (f.id === floorId ? { ...f, photos } : f)),
     });
   };
 
@@ -328,6 +366,17 @@ export const BlockCard: React.FC<BlockCardProps> = ({
               <Edit3 className="h-4 w-4" />
               <span>تعديل البناء</span>
             </button>
+            {onExportBlockExcel && (
+              <button
+                type="button"
+                onClick={() => onExportBlockExcel(block)}
+                title="تصدير ملف Excel للكتلة"
+                className="inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 text-xs font-bold text-cyan-300 hover:bg-cyan-500/20 transition-colors whitespace-nowrap"
+              >
+                <FileSpreadsheet className="h-4 w-4" />
+                <span>Excel للكتلة</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onDuplicateBlock}
@@ -464,19 +513,36 @@ export const BlockCard: React.FC<BlockCardProps> = ({
           </div>
 
           {effectiveActiveFloor && (
-            <button
-              type="button"
-              onClick={() => setShowFloorEdit((v) => !v)}
-              title="تعديل أو حذف الطابق"
-              aria-label="تعديل أو حذف الطابق"
-              className={`flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-xl border transition-colors ${
-                showFloorEdit
-                  ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-300'
-                  : 'border-slate-800 bg-[#111827] text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Edit3 className="h-3.5 w-3.5" />
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowFloorPhotos((v) => !v)}
+                title="صور الطابق الميدانية"
+                className={`inline-flex items-center gap-1.5 min-h-[38px] px-2.5 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap ${
+                  showFloorPhotos || (effectiveActiveFloor.photos?.length || 0) > 0
+                    ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-300'
+                    : 'border-slate-800 bg-[#111827] text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Camera className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">صور الطابق</span>
+                <span className="font-num">({effectiveActiveFloor.photos?.length || 0})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowFloorEdit((v) => !v)}
+                title="تعديل أو حذف الطابق"
+                aria-label="تعديل أو حذف الطابق"
+                className={`flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-xl border transition-colors ${
+                  showFloorEdit
+                    ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-300'
+                    : 'border-slate-800 bg-[#111827] text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Edit3 className="h-3.5 w-3.5" />
+              </button>
+            </div>
           )}
         </div>
 
@@ -504,6 +570,17 @@ export const BlockCard: React.FC<BlockCardProps> = ({
                 <span>حذف الطابق</span>
               </button>
             )}
+          </div>
+        )}
+
+        {showFloorPhotos && effectiveActiveFloor && (
+          <div className="pt-2 border-t border-slate-800/70">
+            <FieldPhotosSection
+              photos={effectiveActiveFloor.photos || []}
+              onChange={(nextPhotos) => updateFloorPhotos(effectiveActiveFloor.id, nextPhotos)}
+              entityLabel={effectiveActiveFloor.name}
+              compact
+            />
           </div>
         )}
       </div>
@@ -1027,8 +1104,77 @@ export const BlockCard: React.FC<BlockCardProps> = ({
           )}
         </div>
 
+        {/* Block Engineering Cost & Works Recap + Per-Block Excel Export */}
+        {activeBlockBOQItems.length > 0 && (
+          <div className="rounded-xl bg-[#0b0f19]/70 border border-cyan-500/25 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs sm:text-sm font-bold text-cyan-300">
+                خلاصة الكتلة الهندسية والتكلفة — {block.name || `البناء ${blockIndex + 1}`}
+              </div>
+              {onExportBlockExcel && (
+                <button
+                  type="button"
+                  onClick={() => onExportBlockExcel(block)}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-xs font-bold text-white transition-colors whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="h-4 w-4" />
+                  <span>تصدير Excel لهذه الكتلة</span>
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 text-xs">
+              <div className="rounded-lg bg-[#111827] border border-slate-800 px-3 py-2">
+                <span className="text-slate-400 block">عدد الطوابق</span>
+                <span className="font-num text-sm font-bold text-slate-100">
+                  {blockCostSummary.floorsCount}
+                </span>
+              </div>
+              <div className="rounded-lg bg-[#111827] border border-slate-800 px-3 py-2">
+                <span className="text-slate-400 block">مساحة الطابق</span>
+                <span className="font-num text-sm font-bold text-slate-100">
+                  {formatNum(blockCostSummary.singleFloorArea)} م²
+                </span>
+              </div>
+              <div className="rounded-lg bg-[#111827] border border-slate-800 px-3 py-2">
+                <span className="text-slate-400 block">المساحة الإجمالية</span>
+                <span className="font-num text-sm font-bold text-emerald-400">
+                  {formatNum(blockCostSummary.totalFloorArea)} م²
+                </span>
+              </div>
+              <div className="rounded-lg bg-[#111827] border border-slate-800 px-3 py-2">
+                <span className="text-slate-400 block">التكلفة الكلية</span>
+                <span className="font-num text-sm font-bold text-cyan-300">
+                  {formatNum(blockCostSummary.totalCost)} {currency}
+                </span>
+              </div>
+              <div className="col-span-2 sm:col-span-1 rounded-lg bg-[#111827] border border-emerald-500/30 px-3 py-2">
+                <span className="text-slate-400 block">تكلفة المتر المربع الواحد</span>
+                <span className="font-num text-sm font-bold text-emerald-300">
+                  {formatNum(blockCostSummary.costPerSqm)} {currency}/م²
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-lg bg-[#111827]/90 border border-slate-800/90 px-3 py-2.5 text-xs text-slate-300 leading-relaxed">
+              <span className="font-bold text-emerald-400">الأعمال: </span>
+              <span>{blockCostSummary.worksDescription}</span>
+            </div>
+          </div>
+        )}
+
         {/* Clean Mobile-Friendly Block Action Footer */}
         <div className="pt-2 grid grid-cols-1 sm:grid-cols-2 lg:flex lg:flex-wrap lg:items-center lg:justify-end gap-2.5">
+          {onExportBlockExcel && (
+            <button
+              type="button"
+              onClick={() => onExportBlockExcel(block)}
+              className="inline-flex items-center justify-center gap-2 min-h-[46px] px-4 py-2.5 rounded-xl border border-cyan-500/45 bg-cyan-500/15 hover:bg-cyan-500/25 text-xs sm:text-sm font-bold text-cyan-200 transition-colors whitespace-nowrap"
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              <span>تصدير Excel للكتلة</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onCloseOnly}

@@ -22,6 +22,9 @@ import {
 } from '../types/boq';
 import {
   applySpaceTypePreset,
+  calcAutoMarbleThresholdLength,
+  calcAutoSkirtingLength,
+  calcAutoStairSkirtingLength,
   calcMasonryArea,
   calculateSpace,
   CEILING_TYPE_LABELS,
@@ -29,13 +32,17 @@ import {
   DOOR_TYPE_LABELS,
   formatNum,
   isBathroomSpaceType,
+  resolveDefaultSkirtingEnabled,
   resolveEffectiveSubRooms,
+  round2,
   safeNum,
   SPACE_TYPE_META,
   STANDARD_BOQ_COLUMNS,
+  syncBathroomAluminumDoors,
   WINDOW_TYPE_LABELS,
 } from '../utils/calculations';
 import { CustomItemsSection } from './CustomItemsSection';
+import { FieldPhotosSection } from './FieldPhotosSection';
 import { NumericInput } from './NumericInput';
 
 interface SpaceEditorCardProps {
@@ -91,7 +98,8 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
     calcMasonryArea(space.demolition) > 0 ||
     safeNum(space.extraPlaster) > 0;
   const openingsCount = space.doors.length + space.windows.length;
-  const extraCount = space.customItems.length + (space.note.trim() ? 1 : 0);
+  const photosCount = space.photos?.length || 0;
+  const extraCount = space.customItems.length + (space.note.trim() ? 1 : 0) + photosCount;
 
   useEffect(() => {
     if (expandSignal) {
@@ -110,6 +118,27 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
   const isBath = isBathroomSpaceType(space.spaceType);
   const resolvedSubRooms = isBath ? resolveEffectiveSubRooms(space.subRooms) : [];
 
+  const isSkirtingOn =
+    space.skirtingEnabled ?? resolveDefaultSkirtingEnabled(space.spaceType);
+  const autoSkirtingVal = round2(calcAutoSkirtingLength(space));
+  const displaySkirtingVal =
+    space.skirtingMode === 'manual' ? safeNum(space.skirtingLength) : autoSkirtingVal;
+
+  const isThresholdOn = space.marbleThresholdEnabled ?? true;
+  const autoThresholdVal = round2(calcAutoMarbleThresholdLength(space));
+  const displayThresholdVal =
+    space.marbleThresholdMode === 'manual'
+      ? safeNum(space.marbleThresholdLength)
+      : autoThresholdVal;
+
+  const isStairSkirtingOn =
+    space.spaceType === 'staircase' && space.stairSkirtingEnabled !== false;
+  const autoStairSkirtingVal = round2(calcAutoStairSkirtingLength(space));
+  const displayStairSkirtingVal =
+    space.stairSkirtingMode === 'manual'
+      ? safeNum(space.stairSkirtingLength)
+      : autoStairSkirtingVal;
+
   const update = (patch: Partial<Space>) => {
     onChange({ ...space, ...patch });
   };
@@ -118,36 +147,9 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
     const nextSpace = applySpaceTypePreset(space, nextType);
     // Automatically fill space name with selected type label (user can edit freely anytime)
     const autoName = SPACE_TYPE_META[nextType].label;
-    const nextIsBath = isBathroomSpaceType(nextType);
-    const syncedDoors = nextIsBath
-      ? nextSpace.doors.map((d) =>
-          (d.type === 'aluminum' || d.type === 'maint_aluminum') &&
-          nextSpace.subRooms.length > 0 &&
-          d.count <= 1
-            ? { ...d, count: nextSpace.subRooms.length }
-            : d
-        )
-      : nextSpace.doors;
     onChange({
       ...nextSpace,
       name: autoName,
-      doors: syncedDoors,
-    });
-  };
-
-  // Helper to sync aluminum doors (supply or maintenance) when sub-room count changes
-  const syncAluminumDoorsWithSubRooms = (
-    doors: DoorEntry[],
-    oldSubCount: number,
-    newSubCount: number
-  ): DoorEntry[] => {
-    if (newSubCount <= 0) return doors;
-    return doors.map((d) => {
-      if (d.type !== 'aluminum' && d.type !== 'maint_aluminum') return d;
-      if (d.count === oldSubCount || (oldSubCount === 0 && d.count === 1)) {
-        return { ...d, count: newSubCount };
-      }
-      return d;
     });
   };
 
@@ -175,7 +177,7 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
 
     update({
       subRooms: nextSubRooms,
-      doors: syncAluminumDoorsWithSubRooms(space.doors, oldCount, safeCount),
+      doors: syncBathroomAluminumDoors(space.doors, oldCount, safeCount),
     });
   };
 
@@ -197,8 +199,64 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
     const nextSubRooms = space.subRooms.filter((sr) => sr.id !== id);
     update({
       subRooms: nextSubRooms,
-      doors: syncAluminumDoorsWithSubRooms(space.doors, oldCount, nextSubRooms.length),
+      doors: syncBathroomAluminumDoors(space.doors, oldCount, nextSubRooms.length),
     });
+  };
+
+  const bathAlumDoor = isBath
+    ? space.doors.find((d) => d.type === 'aluminum') || null
+    : null;
+  const bathAlumWidth =
+    bathAlumDoor && safeNum(bathAlumDoor.width) > 0 ? safeNum(bathAlumDoor.width) : 0.8;
+  const bathAlumHeight = bathAlumDoor ? safeNum(bathAlumDoor.height) : 2;
+  const bathAlumCount = bathAlumDoor
+    ? safeNum(bathAlumDoor.count)
+    : space.subRooms.length;
+
+  const handleBathAlumHeightChange = (nextHeight: number) => {
+    if (bathAlumDoor) {
+      update({
+        doors: space.doors.map((d) =>
+          d.id === bathAlumDoor.id
+            ? {
+                ...d,
+                width: safeNum(d.width) > 0 ? d.width : 0.8,
+                height: nextHeight,
+                count: safeNum(d.count) > 0 ? d.count : space.subRooms.length,
+              }
+            : d
+        ),
+      });
+      return;
+    }
+
+    const synced = syncBathroomAluminumDoors(
+      space.doors,
+      space.subRooms.length,
+      space.subRooms.length
+    );
+    const hasAlum = synced.some((d) => d.type === 'aluminum');
+    if (hasAlum) {
+      update({
+        doors: synced.map((d) =>
+          d.type === 'aluminum' ? { ...d, height: nextHeight } : d
+        ),
+      });
+    } else {
+      update({
+        doors: [
+          {
+            id: createId('dr'),
+            type: 'aluminum',
+            width: 0.8,
+            height: nextHeight,
+            count: space.subRooms.length,
+            hasIronGrille: false,
+          },
+          ...synced,
+        ],
+      });
+    }
   };
 
   // Doors (newly added appears at the TOP; older doors shift down)
@@ -220,15 +278,22 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
         if (d.id !== id) return d;
         const next: DoorEntry = { ...d, ...patch };
         // In bathrooms / prefab bathrooms, switching a door to aluminum (supply or maintenance)
-        // automatically sets its count to match the number of sub-rooms
+        // automatically sets its width (0.8m), height (2m if unset), and count to match sub-rooms
         if (
           isBath &&
           patch.type &&
           patch.type !== d.type &&
-          (patch.type === 'aluminum' || patch.type === 'maint_aluminum') &&
-          space.subRooms.length > 0
+          (patch.type === 'aluminum' || patch.type === 'maint_aluminum')
         ) {
-          next.count = space.subRooms.length;
+          if (space.subRooms.length > 0) {
+            next.count = space.subRooms.length;
+          }
+          if (d.type === 'wood' && safeNum(d.width) === 1) {
+            next.width = 0.8;
+          }
+          if (safeNum(next.height) <= 0) {
+            next.height = 2;
+          }
         }
         return next;
       }),
@@ -331,6 +396,12 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                 <>
                   <span aria-hidden="true">·</span>
                   <span>{space.subRooms.length} فراغات فرعية</span>
+                </>
+              )}
+              {photosCount > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-cyan-400 font-semibold">{photosCount} صور</span>
                 </>
               )}
             </div>
@@ -491,6 +562,71 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                       {formatNum(calc.boq.stairLanding)} م²
                     </span>
                   </div>
+                </div>
+
+                {/* Stair Skirting (نعلات أدراج = عدد الدرجات × 2 × 0.30) */}
+                <div className="pt-3 border-t border-slate-800/80 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                  <div className="sm:col-span-4 flex flex-col gap-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-emerald-300">
+                        نعلات أدراج (تلقائي: {formatNum(autoStairSkirtingVal)} م.ط)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          update({ stairSkirtingEnabled: !isStairSkirtingOn })
+                        }
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors ${
+                          isStairSkirtingOn
+                            ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-300'
+                            : 'bg-[#111827] border-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {isStairSkirtingOn ? 'مفعّل' : 'متوقف'}
+                      </button>
+                    </div>
+                    <span className="font-num text-[11px] text-slate-400">
+                      المعادلة: عدد الدرجات ({safeNum(space.stairStepsCount)}) × 2 × 0.30
+                    </span>
+                  </div>
+
+                  {isStairSkirtingOn && (
+                    <>
+                      <NumericInput
+                        label="نعلات الأدراج (قابل للتعديل)"
+                        value={displayStairSkirtingVal}
+                        onChange={(v) =>
+                          update({
+                            stairSkirtingEnabled: true,
+                            stairSkirtingMode: 'manual',
+                            stairSkirtingLength: v,
+                          })
+                        }
+                        unit="م.ط"
+                        accent="emerald"
+                        className="sm:col-span-4"
+                      />
+                      <div className="sm:col-span-4 flex items-center justify-between gap-2 min-h-[44px] rounded-xl bg-[#111827] border border-slate-800 px-3 py-1.5">
+                        <div>
+                          <span className="text-[11px] text-slate-500 block">
+                            إجمالي نعلات الأدراج
+                          </span>
+                          <span className="font-num text-sm font-bold text-emerald-400">
+                            {formatNum(calc.boq.stairSkirting)} م.ط
+                          </span>
+                        </div>
+                        {space.stairSkirtingMode === 'manual' && (
+                          <button
+                            type="button"
+                            onClick={() => update({ stairSkirtingMode: 'auto' })}
+                            className="text-[11px] font-semibold text-cyan-400 hover:text-cyan-300 whitespace-nowrap"
+                          >
+                            تلقائي
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
             )}
@@ -693,6 +829,37 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                     })}
                   </div>
                 )}
+
+                {/* Automatic Aluminum Doors Calculator Bar */}
+                <div className="rounded-xl bg-[#111827]/90 border border-emerald-500/30 p-3 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
+                      <DoorOpen className="h-4 w-4 text-emerald-400 shrink-0" />
+                      <span>أبواب الألمنيوم التلقائية للخلاءات</span>
+                    </div>
+                    <p className="text-xs text-slate-400 font-num">
+                      عدد الفراغات ({bathAlumCount}) × {formatNum(bathAlumWidth)} م × الارتفاع (
+                      {formatNum(bathAlumHeight)} م) ={' '}
+                      <strong className="text-emerald-300">
+                        {formatNum(bathAlumCount * bathAlumWidth * bathAlumHeight)} م²
+                      </strong>
+                      {mult > 1 && calc.boq.doorsAluminum > 0 && (
+                        <span className="text-slate-500">
+                          {' '}
+                          (الإجمالي مع التكرار: {formatNum(calc.boq.doorsAluminum)} م²)
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                  <NumericInput
+                    label="الارتفاع المطلوب للباب (افتراضي 2 م)"
+                    value={bathAlumHeight}
+                    onChange={handleBathAlumHeightChange}
+                    unit="م"
+                    accent="emerald"
+                    className="sm:w-52"
+                  />
+                </div>
               </div>
             )}
           </div>
@@ -816,7 +983,7 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              إضافي وملاحظات{extraCount > 0 ? ` (${extraCount})` : ''}
+              إضافي وصور وملاحظات{extraCount > 0 ? ` (${extraCount})` : ''}
             </button>
           </div>
 
@@ -832,16 +999,29 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                     {[
                       { key: 'floorGrinding' as const, label: 'جلي أرضيات' },
                       { key: 'floorCeramic' as const, label: 'أرضيات سيراميك' },
+                      { key: 'floorTiles' as const, label: 'توريد بلاط' },
+                      { key: 'floorGranite' as const, label: 'توريد غرانيت' },
                       { key: 'wallPaint' as const, label: 'دهان جدران' },
                       { key: 'wallCeramic' as const, label: 'سيراميك جدران' },
                       { key: 'wallFullPlaster' as const, label: 'طينة كامل الجدران' },
                     ].map((toggle) => {
-                      const active = space[toggle.key];
+                      const active = Boolean(space[toggle.key]);
+                      const handleToggle = () => {
+                        if (toggle.key === 'floorGranite' && !active) {
+                          update({ floorGranite: true, floorGrinding: false });
+                          return;
+                        }
+                        if (toggle.key === 'floorGrinding' && !active) {
+                          update({ floorGrinding: true, floorGranite: false });
+                          return;
+                        }
+                        update({ [toggle.key]: !active });
+                      };
                       return (
                         <button
                           key={toggle.key}
                           type="button"
-                          onClick={() => update({ [toggle.key]: !active })}
+                          onClick={handleToggle}
                           className={`min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap ${
                             active
                               ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-300'
@@ -852,6 +1032,40 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                         </button>
                       );
                     })}
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        update({
+                          skirtingEnabled: !isSkirtingOn,
+                          skirtingMode: space.skirtingMode || 'auto',
+                        })
+                      }
+                      className={`min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap ${
+                        isSkirtingOn
+                          ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-300'
+                          : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                      }`}
+                    >
+                      نعلات (م.ط)
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        update({
+                          marbleThresholdEnabled: !isThresholdOn,
+                          marbleThresholdMode: space.marbleThresholdMode || 'auto',
+                        })
+                      }
+                      className={`min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap ${
+                        isThresholdOn
+                          ? 'bg-cyan-500/15 border-cyan-400/60 text-cyan-300'
+                          : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                      }`}
+                    >
+                      براطيش رخام (م.ط)
+                    </button>
                   </div>
                 </div>
 
@@ -880,6 +1094,168 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                   </div>
                 </div>
               </div>
+
+              {/* Floor Tile Repair Percentage (appears when BOTH جلي أرضيات and توريد بلاط are active) */}
+              {space.floorGrinding && space.floorTiles && (
+                <div className="rounded-xl bg-emerald-500/5 border border-emerald-500/35 p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-xs font-bold text-emerald-300 block">
+                        نسبة الإصلاح لتوريد البلاط (% من مساحة الغرفة)
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        توريد بلاط = مساحة الغرفة ({formatNum(calc.singleFloorArea * mult)} م²) ×{' '}
+                        {formatNum(Math.min(100, Math.max(0, space.floorTileRepairPercent ?? 100)))}
+                        % ={' '}
+                        <strong className="font-num text-emerald-300">
+                          {formatNum(calc.boq.floorTiles)} م²
+                        </strong>
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[10, 20, 25, 30, 50, 100].map((pct) => {
+                        const currentPct = space.floorTileRepairPercent ?? 100;
+                        const isPctActive = Math.abs(currentPct - pct) < 0.01;
+                        return (
+                          <button
+                            key={pct}
+                            type="button"
+                            onClick={() => update({ floorTileRepairPercent: pct })}
+                            className={`font-num min-h-[34px] px-2.5 rounded-lg border text-xs font-bold transition-colors ${
+                              isPctActive
+                                ? 'bg-emerald-500/20 border-emerald-400/70 text-emerald-200'
+                                : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            {pct}%
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                    <NumericInput
+                      label="نسبة الإصلاح المئوية"
+                      value={space.floorTileRepairPercent ?? 100}
+                      onChange={(v) =>
+                        update({ floorTileRepairPercent: Math.min(100, Math.max(0, v)) })
+                      }
+                      unit="%"
+                      min={0}
+                    />
+                    <div className="min-h-[44px] rounded-xl bg-[#0b0f19] border border-slate-800 px-3.5 py-2 flex items-center justify-between text-xs">
+                      <span className="text-slate-400">كمية توريد البلاط المحسوبة:</span>
+                      <span className="font-num text-sm font-bold text-emerald-400">
+                        {formatNum(calc.boq.floorTiles)} م²
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Skirting (نعلات) & Marble Thresholds (براطيش رخام) Editable Cards */}
+              {(isSkirtingOn || isThresholdOn) && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {isSkirtingOn && (
+                    <div className="rounded-xl bg-[#0b0f19]/80 border border-emerald-500/30 p-3.5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="text-xs font-bold text-emerald-300 block">
+                            نعلات — طول الجدران التلقائي ({formatNum(autoSkirtingVal)} م.ط)
+                          </span>
+                          <span className="text-[11px] text-slate-400">
+                            يحسب 2 × (الطول + العرض) تلقائياً مع إمكانية التعديل اليدوي
+                          </span>
+                        </div>
+                        {space.skirtingMode === 'manual' && (
+                          <button
+                            type="button"
+                            onClick={() => update({ skirtingMode: 'auto' })}
+                            className="text-xs font-semibold text-cyan-400 hover:text-cyan-300 whitespace-nowrap"
+                          >
+                            استعادة التلقائي ({formatNum(autoSkirtingVal)})
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex items-end gap-3">
+                        <NumericInput
+                          label="كمية النعلات للفراغ"
+                          value={displaySkirtingVal}
+                          onChange={(v) =>
+                            update({
+                              skirtingEnabled: true,
+                              skirtingMode: 'manual',
+                              skirtingLength: v,
+                            })
+                          }
+                          unit="م.ط"
+                          className="flex-1"
+                        />
+                        {mult > 1 && (
+                          <div className="pb-2 text-xs text-slate-400 whitespace-nowrap">
+                            الإجمالي:{' '}
+                            <strong className="font-num text-emerald-400">
+                              {formatNum(calc.boq.skirting)} م.ط
+                            </strong>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {isThresholdOn && (
+                    <div className="rounded-xl bg-[#0b0f19]/80 border border-cyan-500/30 p-3.5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="text-xs font-bold text-cyan-300 block">
+                            براطيش رخام — التلقائي ({formatNum(autoThresholdVal)} م.ط)
+                          </span>
+                          <span className="text-[11px] text-slate-400">
+                            {isBath
+                              ? `${space.subRooms.length} فراغات فرعية × 0.8 + 1 م.ط للباب الخارجي`
+                              : '1 م.ط تلقائياً لباب الفراغ (قابل للتعديل)'}
+                          </span>
+                        </div>
+                        {space.marbleThresholdMode === 'manual' && (
+                          <button
+                            type="button"
+                            onClick={() => update({ marbleThresholdMode: 'auto' })}
+                            className="text-xs font-semibold text-cyan-400 hover:text-cyan-300 whitespace-nowrap"
+                          >
+                            استعادة التلقائي ({formatNum(autoThresholdVal)})
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex items-end gap-3">
+                        <NumericInput
+                          label="طول البراطيش للفراغ"
+                          value={displayThresholdVal}
+                          onChange={(v) =>
+                            update({
+                              marbleThresholdEnabled: true,
+                              marbleThresholdMode: 'manual',
+                              marbleThresholdLength: v,
+                            })
+                          }
+                          unit="م.ط"
+                          accent="cyan"
+                          className="flex-1"
+                        />
+                        {mult > 1 && (
+                          <div className="pb-2 text-xs text-slate-400 whitespace-nowrap">
+                            الإجمالي:{' '}
+                            <strong className="font-num text-cyan-300">
+                              {formatNum(calc.boq.marbleThresholds)} م.ط
+                            </strong>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Sink Input (auto-revealed for Buffet/Kitchen, also toggleable) */}
               {showSinkInput ? (
@@ -1098,6 +1474,8 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                         ? `${formatNum(area * 1.3 * mult)} م²`
                         : w.type === 'iron'
                         ? `${formatNum(area * 16 * mult)} كغ`
+                        : w.type === 'maint_iron'
+                        ? `${formatNum(area * mult)} م²`
                         : `${formatNum(safeNum(w.count) * mult)} عدد`;
 
                     return (
@@ -1443,6 +1821,12 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                 items={space.customItems}
                 onChange={(next) => update({ customItems: next })}
                 multiplier={mult}
+              />
+
+              <FieldPhotosSection
+                photos={space.photos || []}
+                onChange={(nextPhotos) => update({ photos: nextPhotos })}
+                entityLabel={space.name.trim() || 'الفراغ'}
               />
 
               {activeSummaryItems.length > 0 && (

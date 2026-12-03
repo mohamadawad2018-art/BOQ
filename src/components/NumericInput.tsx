@@ -5,6 +5,7 @@ interface NumericInputProps {
   label?: string;
   value: number;
   onChange: (val: number) => void;
+  onCommit?: (val: number) => void;
   unit?: string;
   placeholder?: string;
   min?: number;
@@ -18,6 +19,7 @@ export const NumericInput: React.FC<NumericInputProps> = ({
   label,
   value,
   onChange,
+  onCommit,
   unit,
   placeholder = '0',
   min = 0,
@@ -75,6 +77,7 @@ export const NumericInput: React.FC<NumericInputProps> = ({
           onBlur={() => {
             setFocused(false);
             setText(value === 0 ? '' : String(value));
+            if (onCommit) onCommit(value);
           }}
           onChange={handleChange}
           className={`font-num w-full min-h-[44px] rounded-xl bg-[#0b0f19] border border-slate-700/80 px-3 ${

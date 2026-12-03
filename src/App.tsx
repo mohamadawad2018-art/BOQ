@@ -33,7 +33,7 @@ import { ProjectsRegistryView } from './components/ProjectsRegistryView';
 import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
 import { ResetProjectModal } from './components/ResetProjectModal';
 import { TrashDrawer } from './components/TrashDrawer';
-import { exportProjectToExcel } from './services/excelExportService';
+import { exportBlockToExcel, exportProjectToExcel } from './services/excelExportService';
 import {
   type AppAccessState,
   fetchAccessControlFromServer,
@@ -47,9 +47,22 @@ import {
   subscribeToOwnerAuth,
   subscribeToPersonalPassStatus,
 } from './services/firebaseService';
-import { createBlankProject, createNewBlock, storageService } from './services/storageService';
-import { AppWorkspaceState, Block, Floor, Project, Space, TrashItem } from './types/boq';
-import { createId } from './utils/calculations';
+import {
+  createBlankProject,
+  createDefaultPriceRegistry,
+  createNewBlock,
+  storageService,
+} from './services/storageService';
+import {
+  AppWorkspaceState,
+  Block,
+  Floor,
+  PriceChangeLogEntry,
+  Project,
+  Space,
+  TrashItem,
+} from './types/boq';
+import { createId, getEffectiveUnitPrices } from './utils/calculations';
 
 type ActiveTab = 'survey' | 'summary' | 'pricing' | 'registry' | 'passwords';
 
@@ -244,6 +257,9 @@ export default function App() {
 
   const activeProject: Project =
     workspace.projects.find((p) => p.id === workspace.activeProjectId) || workspace.projects[0];
+  const priceRegistry = workspace.priceRegistry || createDefaultPriceRegistry();
+  const priceHistory = workspace.priceHistory || [];
+  const effectiveUnitPrices = getEffectiveUnitPrices(activeProject, priceRegistry);
 
   const updateActiveProject = (updater: (project: Project) => Project) => {
     setWorkspace((prev) => ({
@@ -261,7 +277,7 @@ export default function App() {
   // =========================================================================
   const handleArchiveAndStartNew = (nextProjectName: string) => {
     const now = new Date().toISOString();
-    const freshProject = createBlankProject(nextProjectName);
+    const freshProject = createBlankProject(nextProjectName, priceRegistry);
 
     setWorkspace((prev) => {
       const updatedProjects = prev.projects.map((p) => {
@@ -288,7 +304,7 @@ export default function App() {
   };
 
   const handleResetCurrentOnly = () => {
-    const blank = createBlankProject('');
+    const blank = createBlankProject('', priceRegistry);
     setWorkspace((prev) => ({
       ...prev,
       projects: prev.projects.map((p) =>
@@ -371,7 +387,7 @@ export default function App() {
         setWorkspace((prev) => {
           const remaining = prev.projects.filter((p) => p.id !== targetProject.id);
           if (remaining.length === 0) {
-            const fresh = createBlankProject('');
+            const fresh = createBlankProject('', prev.priceRegistry || createDefaultPriceRegistry());
             return {
               ...prev,
               projects: [fresh],
@@ -740,20 +756,24 @@ export default function App() {
     });
   };
 
-  const handleExportJSON = () => {
-    storageService.exportJSONBackup(workspace);
-    showToast('تم تحميل النسخة الاحتياطية الكاملة (JSON) شاملة سجل المشاريع');
+  const handleExportJSON = async () => {
+    try {
+      await storageService.exportJSONBackup(workspace);
+      showToast('تم تحميل النسخة الاحتياطية الكاملة (JSON) شاملة المشاريع والصور والأسعار');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر تصدير النسخة الاحتياطية');
+    }
   };
 
   const handleImportJSONFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       try {
-        const imported = storageService.parseJSONBackup(String(reader.result || ''));
+        const imported = await storageService.parseJSONBackup(String(reader.result || ''));
         setWorkspace(imported);
-        showToast('تم استيراد النسخة الاحتياطية وسجل المشاريع بنجاح');
+        showToast('تم استيراد النسخة الاحتياطية وسجل المشاريع والصور بنجاح');
       } catch (err) {
         showToast(
           err instanceof Error ? err.message : 'تعذر قراءة ملف النسخة الاحتياطية'
@@ -765,8 +785,167 @@ export default function App() {
   };
 
   const handleExportProjectExcel = (projectToExport: Project) => {
-    exportProjectToExcel(projectToExport, accessState.ownerSignature);
+    const resolvedPrices = getEffectiveUnitPrices(projectToExport, priceRegistry);
+    exportProjectToExcel(projectToExport, accessState.ownerSignature, resolvedPrices);
     showToast(`تم تصدير ملف Excel المنسّق للمشروع "${projectToExport.name || 'BOQ'}"`);
+  };
+
+  const handleExportBlockExcel = (blockToExport: Block) => {
+    const resolvedPrices = getEffectiveUnitPrices(activeProject, priceRegistry);
+    exportBlockToExcel(
+      activeProject,
+      blockToExport,
+      resolvedPrices,
+      accessState.ownerSignature
+    );
+    showToast(`تم تصدير ملف Excel للكتلة "${blockToExport.name || 'البناء'}"`);
+  };
+
+  // =========================================================================
+  // MASTER PRICE REGISTRY & PRICE CHANGE AUDIT HISTORY
+  // =========================================================================
+  const handleSetProjectUnitPriceLive = (key: string, price: number) => {
+    updateActiveProject((p) => ({
+      ...p,
+      unitPrices: { ...p.unitPrices, [key]: price },
+    }));
+  };
+
+  const handleSetMasterUnitPriceLive = (key: string, price: number) => {
+    setWorkspace((prev) => {
+      const reg = prev.priceRegistry || createDefaultPriceRegistry();
+      return {
+        ...prev,
+        priceRegistry: {
+          ...reg,
+          unitPrices: { ...reg.unitPrices, [key]: price },
+          updatedAt: new Date().toISOString(),
+        },
+      };
+    });
+  };
+
+  const handleLogPriceChange = (entry: {
+    itemKey: string;
+    itemLabel: string;
+    unit: string;
+    oldPrice: number;
+    newPrice: number;
+    currency: string;
+    scope: 'master' | 'project';
+    note?: string;
+  }) => {
+    const logItem: PriceChangeLogEntry = {
+      id: createId('pch'),
+      itemKey: entry.itemKey,
+      itemLabel: entry.itemLabel,
+      unit: entry.unit,
+      oldPrice: entry.oldPrice,
+      newPrice: entry.newPrice,
+      currency: entry.currency,
+      scope: entry.scope,
+      projectId: entry.scope === 'project' ? activeProject.id : undefined,
+      projectName: entry.scope === 'project' ? activeProject.name.trim() || 'المشروع الحالي' : undefined,
+      note: entry.note,
+      changedAt: new Date().toISOString(),
+    };
+    setWorkspace((prev) => ({
+      ...prev,
+      priceHistory: [logItem, ...(prev.priceHistory || [])].slice(0, 500),
+    }));
+  };
+
+  const handleUpdateMasterCurrency = (currency: string) => {
+    setWorkspace((prev) => {
+      const reg = prev.priceRegistry || createDefaultPriceRegistry();
+      return {
+        ...prev,
+        priceRegistry: {
+          ...reg,
+          currency,
+          updatedAt: new Date().toISOString(),
+        },
+      };
+    });
+  };
+
+  const handleTogglePinMasterPrices = (pinned: boolean) => {
+    setWorkspace((prev) => {
+      const reg = prev.priceRegistry || createDefaultPriceRegistry();
+      return {
+        ...prev,
+        priceRegistry: {
+          ...reg,
+          pinnedForAllProjects: pinned,
+          updatedAt: new Date().toISOString(),
+        },
+      };
+    });
+    showToast(
+      pinned
+        ? 'تم تفعيل تثبيت الأسعار تلقائياً لكل مشروع جديد'
+        : 'تم إيقاف التطبيق التلقائي للأسعار على المشاريع الجديدة'
+    );
+  };
+
+  const handlePinMasterPricesToAllProjects = (note?: string) => {
+    const now = new Date().toISOString();
+    setWorkspace((prev) => {
+      const reg = prev.priceRegistry || createDefaultPriceRegistry();
+      const updatedReg = {
+        ...reg,
+        pinnedForAllProjects: true,
+        updatedAt: now,
+      };
+      const updatedProjects = prev.projects.map((p) => ({
+        ...p,
+        unitPrices: { ...updatedReg.unitPrices },
+        currency: updatedReg.currency,
+        updatedAt: now,
+      }));
+      const summaryLog: PriceChangeLogEntry = {
+        id: createId('pch'),
+        itemKey: 'bulk_pin_all',
+        itemLabel: 'تثبيت وتعميم سجل الأسعار على جميع المشاريع',
+        unit: `${updatedProjects.length} مشروع`,
+        oldPrice: 0,
+        newPrice: Object.keys(updatedReg.unitPrices).length,
+        currency: updatedReg.currency,
+        scope: 'master',
+        note: note || 'تم تعميم الأسعار المعتمدة على كافة المشاريع',
+        changedAt: now,
+      };
+      return {
+        ...prev,
+        priceRegistry: updatedReg,
+        projects: updatedProjects,
+        priceHistory: [summaryLog, ...(prev.priceHistory || [])].slice(0, 500),
+      };
+    });
+    showToast('تم تثبيت الأسعار وتطبيقها على جميع المشاريع بنجاح');
+  };
+
+  const handleApplyMasterPricesToCurrentProject = () => {
+    updateActiveProject((p) => ({
+      ...p,
+      unitPrices: { ...priceRegistry.unitPrices },
+      currency: priceRegistry.currency || p.currency,
+    }));
+    showToast('تم سحب وتطبيق الأسعار المثبّتة على المشروع الحالي');
+  };
+
+  const handleClearPriceHistory = () => {
+    setConfirmState({
+      open: true,
+      title: 'مسح سجل تعديل الأسعار؟',
+      message: 'سيتم حذف سجل توثيق تعديلات الأسعار السابقة مع الإبقاء على الأسعار المعتمدة الحالية.',
+      confirmLabel: 'مسح السجل',
+      onConfirm: () => {
+        setWorkspace((prev) => ({ ...prev, priceHistory: [] }));
+        setConfirmState(null);
+        showToast('تم مسح سجل تعديل الأسعار');
+      },
+    });
   };
 
   const handlePasscodeUnlocked = (result: PasscodeVerificationResult) => {
@@ -1014,7 +1193,7 @@ export default function App() {
               <div className="border-t border-slate-800/80 bg-[#0b0f19]/60 px-3.5 sm:px-5 py-2.5 flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleExportJSON}
+                  onClick={() => void handleExportJSON()}
                   className="inline-flex items-center gap-1.5 min-h-[38px] rounded-xl bg-[#111827] border border-slate-800 px-3 text-xs font-medium text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300 transition-colors whitespace-nowrap"
                 >
                   <Download className="h-3.5 w-3.5" />
@@ -1161,6 +1340,9 @@ export default function App() {
                     block={block}
                     blockIndex={idx}
                     projectName={activeProject.name}
+                    unitPrices={effectiveUnitPrices}
+                    currency={activeProject.currency || priceRegistry.currency || 'USD'}
+                    onExportBlockExcel={handleExportBlockExcel}
                     onChange={handleUpdateBlock}
                     onFinishAndAddNew={() => handleFinishAndAddNewBlock(block.id)}
                     onCloseOnly={() => handleCloseBlockOnly(block.id)}
@@ -1207,21 +1389,27 @@ export default function App() {
           <BOQSummaryView
             project={activeProject}
             onExportExcel={() => handleExportProjectExcel(activeProject)}
+            onExportBlockExcel={handleExportBlockExcel}
           />
         )}
 
         {activeTab === 'pricing' && (
           <PricingView
             project={activeProject}
-            onUpdateUnitPrice={(key, price) =>
-              updateActiveProject((p) => ({
-                ...p,
-                unitPrices: { ...p.unitPrices, [key]: price },
-              }))
-            }
+            effectiveUnitPrices={effectiveUnitPrices}
+            priceRegistry={priceRegistry}
+            priceHistory={priceHistory}
+            onSetProjectUnitPriceLive={handleSetProjectUnitPriceLive}
+            onSetMasterUnitPriceLive={handleSetMasterUnitPriceLive}
+            onLogPriceChange={handleLogPriceChange}
             onUpdateCurrency={(currency) =>
               updateActiveProject((p) => ({ ...p, currency }))
             }
+            onUpdateMasterCurrency={handleUpdateMasterCurrency}
+            onTogglePinMasterPrices={handleTogglePinMasterPrices}
+            onPinMasterPricesToAllProjects={handlePinMasterPricesToAllProjects}
+            onApplyMasterPricesToCurrentProject={handleApplyMasterPricesToCurrentProject}
+            onClearPriceHistory={handleClearPriceHistory}
             onExportExcel={() => handleExportProjectExcel(activeProject)}
           />
         )}
@@ -1230,6 +1418,7 @@ export default function App() {
           <ProjectsRegistryView
             projects={workspace.projects}
             activeProjectId={activeProject.id}
+            priceRegistry={priceRegistry}
             onOpenProject={handleOpenProjectFromRegistry}
             onExportProjectExcel={handleExportProjectExcel}
             onCloneProject={handleCloneProjectFromRegistry}

@@ -6,6 +6,8 @@ import {
   CustomItem,
   CustomItemUnit,
   DemolitionEntry,
+  DoorEntry,
+  MasterPriceRegistry,
   MasonryEntry,
   Project,
   Space,
@@ -17,6 +19,11 @@ import {
 export const STANDARD_BOQ_COLUMNS: BOQColumnDef[] = [
   { key: 'floorGrinding', label: 'جلي أرضيات', unit: 'م²', category: 'الأرضيات والدرج' },
   { key: 'floorCeramic', label: 'أرضيات', unit: 'م²', category: 'الأرضيات والدرج' },
+  { key: 'floorTiles', label: 'توريد بلاط', unit: 'م²', category: 'الأرضيات والدرج' },
+  { key: 'floorGranite', label: 'توريد غرانيت', unit: 'م²', category: 'الأرضيات والدرج' },
+  { key: 'skirting', label: 'نعلات', unit: 'م.ط', category: 'الأرضيات والدرج' },
+  { key: 'stairSkirting', label: 'نعلات أدراج', unit: 'م.ط', category: 'الأرضيات والدرج' },
+  { key: 'marbleThresholds', label: 'براطيش رخام', unit: 'م.ط', category: 'الأبواب' },
   { key: 'wallPaint', label: 'دهان جدران', unit: 'م²', category: 'الجدران والأسقف' },
   { key: 'ceilingPaint', label: 'دهان أسقف', unit: 'م²', category: 'الجدران والأسقف' },
   { key: 'wallCeramic', label: 'سيراميك جدران', unit: 'م²', category: 'الجدران والأسقف' },
@@ -39,7 +46,7 @@ export const STANDARD_BOQ_COLUMNS: BOQColumnDef[] = [
   { key: 'doorsMaintSingle', label: 'صيانة أبواب درفة', unit: 'عدد', category: 'الصيانة' },
   { key: 'doorsMaintAluminum', label: 'صيانة أبواب ألمنيوم', unit: 'عدد', category: 'الصيانة' },
   { key: 'windowsMaint', label: 'صيانة نوافذ ألمنيوم', unit: 'عدد', category: 'الصيانة' },
-  { key: 'windowsMaintIron', label: 'صيانة نوافذ حديد', unit: 'عدد', category: 'الصيانة' },
+  { key: 'windowsMaintIron', label: 'صيانة نوافذ حديد', unit: 'م²', category: 'الصيانة' },
   { key: 'block20', label: 'بناء بلوك 20', unit: 'م²', category: 'البلوك والطينة والهدم' },
   { key: 'block15', label: 'بناء بلوك 15', unit: 'م²', category: 'البلوك والطينة والهدم' },
   { key: 'block10', label: 'بناء بلوك 10', unit: 'م²', category: 'البلوك والطينة والهدم' },
@@ -105,7 +112,7 @@ export const WINDOW_TYPE_LABELS: Record<string, { label: string; unit: string }>
   aluminum: { label: 'نوافذ ألمنيوم (×1.3)', unit: 'م²' },
   iron: { label: 'نوافذ حديد (×16)', unit: 'كغ' },
   maint: { label: 'صيانة نوافذ ألمنيوم', unit: 'عدد' },
-  maint_iron: { label: 'صيانة نوافذ حديد', unit: 'عدد' },
+  maint_iron: { label: 'صيانة نوافذ حديد', unit: 'م²' },
 };
 
 export const CEILING_TYPE_LABELS: Record<string, string> = {
@@ -123,6 +130,11 @@ export function createEmptyBOQ(): BOQQuantities {
   return {
     floorGrinding: 0,
     floorCeramic: 0,
+    floorTiles: 0,
+    floorGranite: 0,
+    skirting: 0,
+    stairSkirting: 0,
+    marbleThresholds: 0,
     wallPaint: 0,
     wallCeramic: 0,
     ceilingPaint: 0,
@@ -302,13 +314,111 @@ export function resolveEffectiveSubRooms(subRooms: SubRoom[]): ResolvedSubRoom[]
   });
 }
 
+export function resolveDefaultSkirtingEnabled(type: SpaceType): boolean {
+  return type === 'office_dorm' || type === 'prefab_dorm' || type === 'corridor';
+}
+
+export function calcAutoSkirtingLength(space: Space): number {
+  return 2 * (safeNum(space.length) + safeNum(space.width));
+}
+
+export function calcAutoMarbleThresholdLength(space: Space): number {
+  if (isBathroomSpaceType(space.spaceType)) {
+    return space.subRooms.length * 0.8 + 1;
+  }
+  return 1;
+}
+
+export function calcAutoStairSkirtingLength(space: Space): number {
+  if (space.spaceType !== 'staircase') return 0;
+  return safeNum(space.stairStepsCount) * 2 * 0.3;
+}
+
+function isUntouchedDefaultWoodDoor(doors: DoorEntry[]): boolean {
+  if (doors.length !== 1) return false;
+  const d = doors[0];
+  return (
+    d.type === 'wood' &&
+    safeNum(d.width) === 1 &&
+    safeNum(d.height) === 2 &&
+    safeNum(d.count) === 1 &&
+    !d.hasIronGrille
+  );
+}
+
+export function syncBathroomAluminumDoors(
+  doors: DoorEntry[],
+  oldSubCount: number,
+  newSubCount: number
+): DoorEntry[] {
+  const safeNewCount = Math.max(0, Math.floor(newSubCount));
+
+  // Replace untouched default placeholder wood door with bathroom aluminum door (0.8 × 2.0 × subRooms)
+  if (isUntouchedDefaultWoodDoor(doors)) {
+    return [
+      {
+        ...doors[0],
+        type: 'aluminum',
+        width: 0.8,
+        height: 2,
+        count: safeNewCount,
+      },
+    ];
+  }
+
+  const alumDoors = doors.filter(
+    (d) => d.type === 'aluminum' || d.type === 'maint_aluminum'
+  );
+
+  // If no aluminum door exists yet and sub-rooms > 0, prepend one automatically
+  if (alumDoors.length === 0) {
+    if (safeNewCount <= 0) return doors;
+    return [
+      {
+        id: createId('dr'),
+        type: 'aluminum',
+        width: 0.8,
+        height: 2,
+        count: safeNewCount,
+        hasIronGrille: false,
+      },
+      ...doors,
+    ];
+  }
+
+  // Otherwise sync existing aluminum door(s) tracking the sub-room count
+  return doors.map((d) => {
+    if (d.type !== 'aluminum' && d.type !== 'maint_aluminum') return d;
+    const matchesOld =
+      safeNum(d.count) === oldSubCount ||
+      (oldSubCount === 0 && safeNum(d.count) <= 1) ||
+      alumDoors.length === 1;
+    if (!matchesOld) return d;
+    return {
+      ...d,
+      width: safeNum(d.width) > 0 ? d.width : 0.8,
+      height: safeNum(d.height) > 0 ? d.height : 2,
+      count: safeNewCount,
+    };
+  });
+}
+
 export function applySpaceTypePreset(space: Space, nextType: SpaceType): Space {
-  const base: Space = { ...space, spaceType: nextType };
+  const base: Space = {
+    ...space,
+    spaceType: nextType,
+    marbleThresholdEnabled: space.marbleThresholdEnabled ?? true,
+    marbleThresholdMode: space.marbleThresholdMode || 'auto',
+  };
   if (nextType === 'office_dorm' || nextType === 'prefab_dorm') {
     return {
       ...base,
       floorGrinding: true,
       floorCeramic: false,
+      floorTiles: false,
+      floorGranite: false,
+      skirtingEnabled: true,
+      skirtingMode: 'auto',
       wallPaint: true,
       wallCeramic: false,
       ceilingType: 'paint',
@@ -319,12 +429,21 @@ export function applySpaceTypePreset(space: Space, nextType: SpaceType): Space {
       base.subRooms.length > 0
         ? base.subRooms
         : [{ id: createId('sub'), label: 'فراغ فرعي 1', length: 0, width: 0, height: 2 }];
+    const syncedDoors = syncBathroomAluminumDoors(
+      base.doors,
+      base.subRooms.length,
+      subRooms.length
+    );
     return {
       ...base,
       height: base.height || 3,
       subRooms,
+      doors: syncedDoors,
       floorGrinding: false,
       floorCeramic: true,
+      floorTiles: false,
+      floorGranite: false,
+      skirtingEnabled: false,
       wallPaint: false,
       wallCeramic: true,
       ceilingType: 'tiles_60x60',
@@ -335,6 +454,9 @@ export function applySpaceTypePreset(space: Space, nextType: SpaceType): Space {
       ...base,
       floorGrinding: false,
       floorCeramic: true,
+      floorTiles: false,
+      floorGranite: false,
+      skirtingEnabled: false,
       wallPaint: false,
       wallCeramic: true,
       ceilingType: 'tiles_60x60',
@@ -345,6 +467,10 @@ export function applySpaceTypePreset(space: Space, nextType: SpaceType): Space {
       ...base,
       floorGrinding: true,
       floorCeramic: false,
+      floorTiles: false,
+      floorGranite: false,
+      skirtingEnabled: true,
+      skirtingMode: 'auto',
       wallPaint: true,
       wallCeramic: false,
       ceilingType: 'tiles_60x60',
@@ -355,6 +481,11 @@ export function applySpaceTypePreset(space: Space, nextType: SpaceType): Space {
       ...base,
       floorGrinding: false,
       floorCeramic: false,
+      floorTiles: false,
+      floorGranite: false,
+      skirtingEnabled: false,
+      stairSkirtingEnabled: true,
+      stairSkirtingMode: 'auto',
       wallPaint: true,
       wallCeramic: false,
       ceilingType: 'paint',
@@ -362,7 +493,10 @@ export function applySpaceTypePreset(space: Space, nextType: SpaceType): Space {
       stairStepLength: base.stairStepLength || 1.2,
     };
   }
-  return base;
+  return {
+    ...base,
+    skirtingEnabled: base.skirtingEnabled ?? false,
+  };
 }
 
 export function createNewSpace(name = 'فراغ جديد', spaceType: SpaceType = 'office_dorm'): Space {
@@ -382,9 +516,21 @@ export function createNewSpace(name = 'فراغ جديد', spaceType: SpaceType 
     landingWidth: 0,
     floorGrinding: false,
     floorCeramic: false,
+    floorTiles: false,
+    floorTileRepairPercent: 100,
+    floorGranite: false,
     wallPaint: false,
     wallCeramic: false,
     wallFullPlaster: false,
+    skirtingEnabled: resolveDefaultSkirtingEnabled(spaceType),
+    skirtingMode: 'auto',
+    skirtingLength: 0,
+    marbleThresholdEnabled: true,
+    marbleThresholdMode: 'auto',
+    marbleThresholdLength: 0,
+    stairSkirtingEnabled: spaceType === 'staircase',
+    stairSkirtingMode: 'auto',
+    stairSkirtingLength: 0,
     ceilingType: 'none',
     sinkLength: 0,
     doors: [
@@ -495,7 +641,7 @@ export function calculateSpace(space: Space): SpaceCalculationResult {
         boq.windowsMaint += n * mult;
         break;
       case 'maint_iron':
-        boq.windowsMaintIron += n * mult;
+        boq.windowsMaintIron += area * mult;
         break;
     }
 
@@ -510,12 +656,41 @@ export function calculateSpace(space: Space): SpaceCalculationResult {
   const singleOpeningsArea = singleDoorsArea + singleWindowsArea;
   const singleNetWallArea = Math.max(0, singleGrossWallArea - singleOpeningsArea);
 
-  // 3. Floor Finishes
+  // 3. Floor Finishes, Skirting (نعلات), and Marble Thresholds (براطيش رخام)
   if (space.floorGrinding) {
     boq.floorGrinding += singleFloorArea * mult;
   }
   if (space.floorCeramic) {
     boq.floorCeramic += singleFloorArea * mult;
+  }
+  if (space.floorTiles) {
+    const repairPercent =
+      space.floorGrinding
+        ? Math.min(100, Math.max(0, space.floorTileRepairPercent ?? 100))
+        : 100;
+    boq.floorTiles += singleFloorArea * (repairPercent / 100) * mult;
+  }
+  if (space.floorGranite) {
+    boq.floorGranite += singleFloorArea * mult;
+  }
+
+  const isSkirtingOn =
+    space.skirtingEnabled ?? resolveDefaultSkirtingEnabled(space.spaceType);
+  if (isSkirtingOn) {
+    const singleSkirting =
+      space.skirtingMode === 'manual'
+        ? safeNum(space.skirtingLength)
+        : calcAutoSkirtingLength(space);
+    boq.skirting += singleSkirting * mult;
+  }
+
+  const isThresholdOn = space.marbleThresholdEnabled ?? true;
+  if (isThresholdOn) {
+    const singleThreshold =
+      space.marbleThresholdMode === 'manual'
+        ? safeNum(space.marbleThresholdLength)
+        : calcAutoMarbleThresholdLength(space);
+    boq.marbleThresholds += singleThreshold * mult;
   }
 
   // 4. Ceilings
@@ -538,7 +713,7 @@ export function calculateSpace(space: Space): SpaceCalculationResult {
       break;
   }
 
-  // 5. Staircase Calculator
+  // 5. Staircase Calculator & Stair Skirting (نعلات أدراج = عدد الدرجات × 2 × 0.3)
   if (space.spaceType === 'staircase') {
     const stepsCount = safeNum(space.stairStepsCount);
     const stepLen = safeNum(space.stairStepLength);
@@ -547,6 +722,14 @@ export function calculateSpace(space: Space): SpaceCalculationResult {
     const landingArea = safeNum(space.landingLength) * safeNum(space.landingWidth);
     boq.stairSteps += stepsArea * mult;
     boq.stairLanding += landingArea * mult;
+
+    if (space.stairSkirtingEnabled !== false) {
+      const singleStairSkirting =
+        space.stairSkirtingMode === 'manual'
+          ? safeNum(space.stairSkirtingLength)
+          : calcAutoStairSkirtingLength(space);
+      boq.stairSkirting += singleStairSkirting * mult;
+    }
   }
 
   // 6. Sink
@@ -800,4 +983,123 @@ export function calculateBOQCost(
     total += qty * price;
   }
   return total;
+}
+
+export function getEffectiveUnitPrices(
+  project: Project,
+  priceRegistry?: MasterPriceRegistry
+): Record<string, number> {
+  const base: Record<string, number> = { ...(priceRegistry?.unitPrices || {}) };
+  for (const [k, v] of Object.entries(project.unitPrices || {})) {
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      base[k] = v;
+    }
+  }
+  return base;
+}
+
+export function buildBlockWorksDescription(
+  boq: BOQQuantities,
+  customCols: CustomColumnMeta[]
+): string {
+  const works: string[] = [];
+
+  if (boq.demolition > 0) works.push('هدم بلوك');
+  if (boq.block20 > 0 || boq.block15 > 0 || boq.block10 > 0) {
+    const types: string[] = [];
+    if (boq.block20 > 0) types.push('20');
+    if (boq.block15 > 0) types.push('15');
+    if (boq.block10 > 0) types.push('10');
+    works.push(`بناء بلوك (${types.join(' / ')})`);
+  }
+  if (boq.plaster > 0) works.push('طينة');
+  if (boq.wallPaint > 0) works.push('دهان جدران');
+  if (boq.ceilingPaint > 0) works.push('دهان أسقف');
+
+  const doorSupplyTypes: string[] = [];
+  if (boq.doorsWood > 0) doorSupplyTypes.push('خشب');
+  if (boq.doorsAluminum > 0) doorSupplyTypes.push('ألمنيوم');
+  if (boq.doorsIronSingle > 0 || boq.doorsIronDouble > 0) doorSupplyTypes.push('حديد');
+  if (doorSupplyTypes.length > 0) {
+    works.push(`توريد أبواب (${doorSupplyTypes.join(' / ')})`);
+  }
+
+  if (boq.doorsMaintSingle > 0 || boq.doorsMaintDouble > 0 || boq.doorsMaintAluminum > 0) {
+    works.push('صيانة أبواب');
+  }
+
+  const windowSupplyTypes: string[] = [];
+  if (boq.windowsAluminum > 0) windowSupplyTypes.push('ألمنيوم');
+  if (boq.windowsIron > 0) windowSupplyTypes.push('حديد');
+  if (windowSupplyTypes.length > 0) {
+    works.push(`توريد نوافذ (${windowSupplyTypes.join(' / ')})`);
+  }
+
+  if (boq.windowsMaint > 0 || boq.windowsMaintIron > 0) {
+    works.push('صيانة نوافذ');
+  }
+
+  if (boq.ironGrilles > 0) works.push('توريد حمايات');
+  if (boq.marbleSills > 0) works.push('ملابن رخام');
+  if (boq.marbleThresholds > 0) works.push('براطيش رخام');
+  if (boq.floorGrinding > 0) works.push('جلي أرضيات');
+  if (boq.floorCeramic > 0) works.push('استبدال أرضيات (سيراميك أرضيات)');
+  if (boq.floorTiles > 0) works.push('توريد بلاط');
+  if (boq.floorGranite > 0) works.push('توريد غرانيت');
+  if (boq.skirting > 0) works.push('نعلات');
+  if (boq.wallCeramic > 0) works.push('توريد سيراميك جدران');
+  if (boq.ceilingCeramic > 0) works.push('سيراميك أسقف');
+  if (boq.ceilingTiles60 > 0) works.push('بلاطات جيبسن بورد 60*60');
+  if (boq.ceilingGypsum > 0) works.push('جيبسن بورد');
+  if (boq.sink > 0) works.push('توريد وتركيب مجلى');
+  if (boq.stairSteps > 0 || boq.stairLanding > 0) works.push('تأهيل بيت الدرج');
+  if (boq.stairSkirting > 0) works.push('نعلات أدراج');
+  if (boq.roofWaterproofing > 0) works.push('عزل أسطح');
+  if (boq.roofTiles > 0) works.push('قرميد');
+  if (boq.tyrolean > 0) works.push('رشة تيرولية');
+
+  for (const col of customCols) {
+    if ((boq.custom[col.key] || 0) > 0) {
+      works.push(col.name);
+    }
+  }
+
+  if (works.length === 0) {
+    return 'تم التأهيل بالكامل يتضمن ما يلي : لم يتم تسجيل أعمال بعد.';
+  }
+  return `تم التأهيل بالكامل يتضمن ما يلي : ${works.join(' - ')}`;
+}
+
+export interface BlockCostSummary {
+  floorsCount: number;
+  singleFloorArea: number;
+  totalFloorArea: number;
+  totalCost: number;
+  costPerSqm: number;
+  worksDescription: string;
+  summary: BlockSummary;
+}
+
+export function calculateBlockCostSummary(
+  block: Block,
+  unitPrices: Record<string, number>,
+  customCols: CustomColumnMeta[]
+): BlockCostSummary {
+  const summary = calculateBlockSummary(block);
+  const floorsCount = Math.max(1, block.floors.length);
+  const totalFloorArea = round2(summary.totalFloorArea);
+  const singleFloorArea = floorsCount > 0 ? round2(totalFloorArea / floorsCount) : 0;
+  const totalCost = round2(calculateBOQCost(summary.boq, unitPrices, customCols));
+  const costPerSqm = totalFloorArea > 0 ? round2(totalCost / totalFloorArea) : 0;
+  const worksDescription = buildBlockWorksDescription(summary.boq, customCols);
+
+  return {
+    floorsCount,
+    singleFloorArea,
+    totalFloorArea,
+    totalCost,
+    costPerSqm,
+    worksDescription,
+    summary,
+  };
 }
