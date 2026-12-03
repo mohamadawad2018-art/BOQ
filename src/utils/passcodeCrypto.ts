@@ -107,3 +107,89 @@ export function isDateExpired(expiresAt?: string): boolean {
   if (!expiresAt || !/^\d{4}-\d{2}-\d{2}$/.test(expiresAt)) return false;
   return getTodayIsoDate() > expiresAt;
 }
+
+export function generateInviteToken(): string {
+  return `lnk_${generateRandomHex(12)}`;
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+export async function generateOwnerRsaKeyPair(): Promise<{
+  publicKeyJwk: string;
+  privateKeyJwk: string;
+}> {
+  const pair = await crypto.subtle.generateKey(
+    {
+      name: 'RSA-OAEP',
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: 'SHA-256',
+    },
+    true,
+    ['encrypt', 'decrypt']
+  );
+  const pub = await crypto.subtle.exportKey('jwk', pair.publicKey);
+  const priv = await crypto.subtle.exportKey('jwk', pair.privateKey);
+  return {
+    publicKeyJwk: JSON.stringify(pub),
+    privateKeyJwk: JSON.stringify(priv),
+  };
+}
+
+export async function encryptPasscodeForOwner(
+  rawPasscode: string,
+  publicKeyJwkStr: string
+): Promise<string> {
+  const jwk = JSON.parse(publicKeyJwkStr) as JsonWebKey;
+  const key = await crypto.subtle.importKey(
+    'jwk',
+    jwk,
+    { name: 'RSA-OAEP', hash: 'SHA-256' },
+    false,
+    ['encrypt']
+  );
+  const encoded = new TextEncoder().encode(normalizePasscode(rawPasscode));
+  const encrypted = await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, key, encoded);
+  return uint8ToBase64(new Uint8Array(encrypted));
+}
+
+export async function decryptPasscodeForOwner(
+  cipherBase64: string,
+  privateKeyJwkStr: string
+): Promise<string | null> {
+  if (!cipherBase64 || !privateKeyJwkStr) return null;
+  try {
+    const jwk = JSON.parse(privateKeyJwkStr) as JsonWebKey;
+    const key = await crypto.subtle.importKey(
+      'jwk',
+      jwk,
+      { name: 'RSA-OAEP', hash: 'SHA-256' },
+      false,
+      ['decrypt']
+    );
+    const cipherBytes = base64ToUint8(cipherBase64);
+    const cipherBuf = cipherBytes.buffer.slice(
+      cipherBytes.byteOffset,
+      cipherBytes.byteOffset + cipherBytes.byteLength
+    ) as ArrayBuffer;
+    const decrypted = await crypto.subtle.decrypt({ name: 'RSA-OAEP' }, key, cipherBuf);
+    return new TextDecoder().decode(decrypted);
+  } catch {
+    return null;
+  }
+}

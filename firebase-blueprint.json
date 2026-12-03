@@ -33,6 +33,16 @@
           "maxLength": 128,
           "description": "PBKDF2-SHA256 hex digest of the global master passcode (never plaintext)."
         },
+        "ownerPasscodeSalt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Optional random hex salt for PBKDF2-SHA256 verification of the owner passcode."
+        },
+        "ownerPasscodeHash": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional PBKDF2-SHA256 hex digest of the owner passcode (never plaintext)."
+        },
         "passcodeVersion": {
           "type": "integer",
           "description": "Monotonically increasing session version incremented to immediately lock and revoke all active sessions."
@@ -79,6 +89,12 @@
           "maxLength": 32,
           "pattern": "^[a-f0-9]+$",
           "description": "32-character hex SHA-256 lookup ID referencing /access_passes/{passLookupId}."
+        },
+        "linkToken": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^(|lnk_[a-f0-9]{24})$",
+          "description": "Optional invite link token referencing /invite_links/{linkToken}."
         },
         "active": {
           "type": "boolean",
@@ -228,6 +244,148 @@
         "createdAt",
         "lastSeenAt"
       ]
+    },
+    "OwnerVault": {
+      "title": "OwnerVault",
+      "description": "Owner-only asymmetric RSA-OAEP keypair storage so the verified owner can decrypt engineer passwords inside the Control Panel.",
+      "type": "object",
+      "properties": {
+        "publicKeyJwk": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "JSON-serialized RSA-OAEP public key JWK."
+        },
+        "privateKeyJwk": {
+          "type": "string",
+          "maxLength": 4096,
+          "description": "JSON-serialized RSA-OAEP private key JWK (owner-read only)."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the verified owner."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of keypair update."
+        }
+      },
+      "required": [
+        "publicKeyJwk",
+        "privateKeyJwk",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "InviteLink": {
+      "title": "InviteLink",
+      "description": "Shareable per-engineer invite link with device binding, user-changeable PBKDF2 password, owner-readable RSA ciphertext copy, direct blocking, and permanent revocation.",
+      "type": "object",
+      "properties": {
+        "active": {
+          "type": "boolean",
+          "description": "Whether the invite link is currently active."
+        },
+        "revoked": {
+          "type": "boolean",
+          "description": "Whether the owner permanently cancelled/revoked this invite link."
+        },
+        "isBlocked": {
+          "type": "boolean",
+          "description": "Whether this engineer account has been blocked directly by the owner."
+        },
+        "expiresAt": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^(|[0-9]{4}-[0-9]{2}-[0-9]{2})$",
+          "description": "Optional YYYY-MM-DD expiration date."
+        },
+        "version": {
+          "type": "integer",
+          "description": "Session revocation version."
+        },
+        "verifySalt": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]+$",
+          "description": "PBKDF2-SHA256 hex salt."
+        },
+        "verifyHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 128,
+          "pattern": "^[a-f0-9]+$",
+          "description": "PBKDF2-SHA256 hex digest of the engineer's current password."
+        },
+        "ownerPublicKey": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "RSA-OAEP public key JWK embedded for encrypting password updates for the owner."
+        },
+        "encryptedPasscode": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Base64 RSA-OAEP ciphertext decryptable exclusively by the verified owner."
+        },
+        "boundDeviceId": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Device ID locked to this engineer invite link after first sign-in."
+        },
+        "boundDeviceName": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Non-PII browser/OS name of the bound device."
+        },
+        "passwordChangedByUser": {
+          "type": "boolean",
+          "description": "Whether the engineer has customized their password from inside the app."
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Immutable UID of the owner who issued this invite link."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp of invite creation."
+        },
+        "lastUsedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last access or password change."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last modification."
+        }
+      },
+      "required": [
+        "active",
+        "revoked",
+        "isBlocked",
+        "expiresAt",
+        "version",
+        "verifySalt",
+        "verifyHash",
+        "ownerPublicKey",
+        "encryptedPasscode",
+        "boundDeviceId",
+        "boundDeviceName",
+        "passwordChangedByUser",
+        "createdBy",
+        "createdAt",
+        "lastUsedAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -237,7 +395,7 @@
     },
     "/owner_access_keys/{keyId}": {
       "schema": { "$ref": "#/entities/OwnerAccessKey" },
-      "description": "Owner-only private registry of named per-user access keys."
+      "description": "Owner-only private registry of named per-user access keys and invite link labels."
     },
     "/access_passes/{passLookupId}": {
       "schema": { "$ref": "#/entities/AccessPass" },
@@ -246,6 +404,14 @@
     "/devices/{deviceId}": {
       "schema": { "$ref": "#/entities/DeviceSession" },
       "description": "Connected device presence and owner-only blocklist. Devices can only get/heartbeat their own random dev_<16hex> doc while unblocked; only the verified owner can list, block/unblock, label, or delete devices."
+    },
+    "/owner_vault/{docId}": {
+      "schema": { "$ref": "#/entities/OwnerVault" },
+      "description": "Owner-exclusive cryptographic keypair storage (/owner_vault/keys)."
+    },
+    "/invite_links/{linkToken}": {
+      "schema": { "$ref": "#/entities/InviteLink" },
+      "description": "Per-engineer shareable invite links with device binding, self-service password update, blocking, and revocation."
     }
   }
 }

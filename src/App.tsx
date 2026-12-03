@@ -25,6 +25,8 @@ import {
   AppPasscodeGate,
   AppPausedScreen,
   DeviceBlockedScreen,
+  EngineerPasswordChangeModal,
+  InviteLinkStatusScreen,
   OwnerLoginModal,
   PasswordsAdminView,
 } from './components/OwnerAccessControl';
@@ -36,14 +38,19 @@ import { TrashDrawer } from './components/TrashDrawer';
 import { exportBlockToExcel, exportProjectToExcel } from './services/excelExportService';
 import {
   type AppAccessState,
+  captureInviteTokenFromUrl,
   fetchAccessControlFromServer,
+  fetchActiveInviteLinkFromServer,
   fetchCurrentDeviceBlockedFromServer,
   fetchPersonalPassStatusFromServer,
+  type InviteLinkGateInfo,
   loadCachedAccessState,
   loadCachedDeviceBlocked,
   type PasscodeVerificationResult,
   registerAndWatchCurrentDevice,
+  saveStoredInviteToken,
   subscribeToAccessControl,
+  subscribeToActiveInviteLink,
   subscribeToOwnerAuth,
   subscribeToPersonalPassStatus,
 } from './services/firebaseService';
@@ -83,15 +90,22 @@ export default function App() {
   });
   const [toolsExpanded, setToolsExpanded] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
-  const [isOwner, setIsOwner] = useState(false);
+  const [isFirebaseOwner, setIsFirebaseOwner] = useState(false);
   const [ownerLoginOpen, setOwnerLoginOpen] = useState(false);
   const [accessState, setAccessState] = useState<AppAccessState>(() => loadCachedAccessState());
   const [isDeviceBlocked, setIsDeviceBlocked] = useState<boolean>(() => loadCachedDeviceBlocked());
+  const [activeInviteToken, setActiveInviteToken] = useState<string | null>(() =>
+    captureInviteTokenFromUrl()
+  );
+  const [inviteGateInfo, setInviteGateInfo] = useState<InviteLinkGateInfo | null>(null);
+  const [changePassModalOpen, setChangePassModalOpen] = useState(false);
   // In-memory only: every fresh open (online OR offline) requires passcode when enabled
   const [unlockedSession, setUnlockedSession] = useState<{
-    mode: 'global' | 'personal';
+    mode: 'owner' | 'global' | 'personal' | 'invite';
     version: number;
+    inviteVersion?: number;
     passLookupId?: string;
+    linkToken?: string;
   } | null>(null);
   const [revokedNotice, setRevokedNotice] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<{
@@ -102,11 +116,21 @@ export default function App() {
     onConfirm: () => void;
   } | null>(null);
 
+  const isOwnerSession = unlockedSession?.mode === 'owner';
+  const isOwner =
+    isOwnerSession ||
+    (!unlockedSession && !activeInviteToken && !accessState.passcodeEnabled && isFirebaseOwner);
+
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const secretTapCountRef = useRef<number>(0);
   const secretTapTimerRef = useRef<number | null>(null);
   const unlockedSessionRef = useRef(unlockedSession);
+  const activeInviteTokenRef = useRef(activeInviteToken);
+
+  useEffect(() => {
+    activeInviteTokenRef.current = activeInviteToken;
+  }, [activeInviteToken]);
 
   useEffect(() => {
     unlockedSessionRef.current = unlockedSession;
@@ -127,7 +151,7 @@ export default function App() {
   // Subscribe to Firebase owner auth, global remote access control, and current device silent presence/block status
   useEffect(() => {
     const unsubAuth = subscribeToOwnerAuth((_user, ownerFlag) => {
-      setIsOwner(ownerFlag);
+      setIsFirebaseOwner(ownerFlag);
     });
     const unsubAccess = subscribeToAccessControl((nextState) => {
       setAccessState(nextState);
@@ -161,7 +185,11 @@ export default function App() {
       if (freshPolicy) {
         setAccessState(freshPolicy);
         const currentSession = unlockedSessionRef.current;
-        if (currentSession && freshPolicy.passcodeVersion > currentSession.version) {
+        if (
+          currentSession &&
+          currentSession.mode !== 'owner' &&
+          freshPolicy.passcodeVersion > currentSession.version
+        ) {
           setUnlockedSession(null);
           setRevokedNotice('تم إخراج جميع المستخدمين من التطبيق — يُرجى إدخال كلمة السر للمتابعة.');
           return;
@@ -176,6 +204,26 @@ export default function App() {
           setRevokedNotice(
             passCheck.reason || 'تم إخراجك من التطبيق — يُرجى إدخال كلمة السر للمتابعة.'
           );
+          return;
+        }
+      }
+
+      const inviteToken = activeInviteTokenRef.current;
+      if (inviteToken) {
+        const freshInvite = await fetchActiveInviteLinkFromServer(inviteToken);
+        if (freshInvite) {
+          setInviteGateInfo(freshInvite);
+          if (
+            currentSession &&
+            currentSession.mode === 'invite' &&
+            ((freshInvite.status !== 'ready' && freshInvite.status !== 'loading') ||
+              (currentSession.inviteVersion &&
+                freshInvite.version &&
+                freshInvite.version > currentSession.inviteVersion))
+          ) {
+            setUnlockedSession(null);
+            setRevokedNotice('تم إيقاف الحساب أو تحديث كلمة السر من قِبل المالك.');
+          }
         }
       }
     };
@@ -207,9 +255,30 @@ export default function App() {
     };
   }, []);
 
-  // Immediately lock active sessions whenever owner clicks "إخراج جميع المستخدمين" or changes password
+  // Live subscription to active invite link (instant revocation/blocking/device-unbind enforcement)
   useEffect(() => {
-    if (!unlockedSession) return;
+    if (!activeInviteToken) {
+      setInviteGateInfo(null);
+      return;
+    }
+    return subscribeToActiveInviteLink(activeInviteToken, (info) => {
+      setInviteGateInfo(info);
+      const current = unlockedSessionRef.current;
+      if (!current || current.mode !== 'invite') return;
+
+      if (info.status !== 'ready' && info.status !== 'loading') {
+        setUnlockedSession(null);
+        setRevokedNotice('تم إيقاف هذا الرابط أو حظر الحساب من قِبل المالك.');
+      } else if (current.inviteVersion && info.version && info.version > current.inviteVersion) {
+        setUnlockedSession(null);
+        setRevokedNotice('تم تعديل كلمة سر حسابك من قِبل المالك — أدخل كلمة السر الجديدة.');
+      }
+    });
+  }, [activeInviteToken]);
+
+  // Immediately lock non-owner sessions whenever owner clicks "إخراج جميع المستخدمين" or changes password
+  useEffect(() => {
+    if (!unlockedSession || unlockedSession.mode === 'owner') return;
     if (accessState.passcodeVersion > unlockedSession.version) {
       setUnlockedSession(null);
       setRevokedNotice('تم إخراج جميع المستخدمين من التطبيق — يُرجى إدخال كلمة السر للمتابعة.');
@@ -950,16 +1019,27 @@ export default function App() {
 
   const handlePasscodeUnlocked = (result: PasscodeVerificationResult) => {
     setRevokedNotice(null);
+    const mode = result.mode || 'global';
     setUnlockedSession({
-      mode: result.mode || 'global',
+      mode,
       version: accessState.passcodeVersion,
+      inviteVersion: result.version,
       passLookupId: result.passLookupId,
+      linkToken: result.linkToken,
     });
+    if (mode === 'owner') {
+      showToast('تم التعرف عليك كمالك للبرنامج وتفعيل لوحة «كلمات السر»');
+    }
   };
 
   const handleOwnerLoginSuccess = () => {
+    setRevokedNotice(null);
+    setUnlockedSession({
+      mode: 'owner',
+      version: accessState.passcodeVersion,
+    });
     setActiveTab('passwords');
-    showToast('تم تفعيل لوحة «كلمات السر» الخاصة بحسابك على هذا الجهاز');
+    showToast('تم تفعيل لوحة «كلمات السر» الخاصة بك على هذا الجهاز');
   };
 
   // Enforce per-device permanent block (works real-time online AND cached offline)
@@ -972,6 +1052,7 @@ export default function App() {
         />
         <OwnerLoginModal
           open={ownerLoginOpen}
+          accessState={accessState}
           onClose={() => setOwnerLoginOpen(false)}
           onSuccess={handleOwnerLoginSuccess}
         />
@@ -987,9 +1068,11 @@ export default function App() {
           message={accessState.pauseMessage}
           ownerSignature={accessState.ownerSignature}
           onSecretOwnerTrigger={handleSecretOwnerTap}
+          onOpenOwnerLogin={() => setOwnerLoginOpen(true)}
         />
         <OwnerLoginModal
           open={ownerLoginOpen}
+          accessState={accessState}
           onClose={() => setOwnerLoginOpen(false)}
           onSuccess={handleOwnerLoginSuccess}
         />
@@ -997,18 +1080,48 @@ export default function App() {
     );
   }
 
-  // Enforce online + offline passcode gate whenever enabled by owner (owner bypasses automatically)
-  if (accessState.passcodeEnabled && !isOwner && !unlockedSession) {
+  // Enforce invite link status (revoked / blocked / paused / expired / wrong device)
+  if (
+    !isOwner &&
+    activeInviteToken &&
+    inviteGateInfo &&
+    inviteGateInfo.status !== 'ready' &&
+    inviteGateInfo.status !== 'loading'
+  ) {
+    return (
+      <>
+        <InviteLinkStatusScreen
+          status={inviteGateInfo.status}
+          expiresAt={inviteGateInfo.expiresAt}
+          boundDeviceName={inviteGateInfo.boundDeviceName}
+          ownerSignature={accessState.ownerSignature}
+          onOpenOwnerLogin={() => setOwnerLoginOpen(true)}
+        />
+        <OwnerLoginModal
+          open={ownerLoginOpen}
+          accessState={accessState}
+          onClose={() => setOwnerLoginOpen(false)}
+          onSuccess={handleOwnerLoginSuccess}
+        />
+      </>
+    );
+  }
+
+  // Enforce online + offline passcode gate whenever enabled OR opened via invite link
+  if ((accessState.passcodeEnabled || Boolean(activeInviteToken)) && !isOwner && !unlockedSession) {
     return (
       <>
         <AppPasscodeGate
           accessState={accessState}
+          activeInviteToken={activeInviteToken}
+          inviteGateInfo={inviteGateInfo}
           revokedNotice={revokedNotice}
           onUnlocked={handlePasscodeUnlocked}
           onOpenOwnerLogin={() => setOwnerLoginOpen(true)}
         />
         <OwnerLoginModal
           open={ownerLoginOpen}
+          accessState={accessState}
           onClose={() => setOwnerLoginOpen(false)}
           onSuccess={handleOwnerLoginSuccess}
         />
@@ -1107,8 +1220,19 @@ export default function App() {
             )}
           </nav>
 
-          {/* Zone 3: Single primary action CTA */}
-          <div className="shrink-0">
+          {/* Zone 3: Primary action + engineer password self-service button when inside invite account */}
+          <div className="shrink-0 flex items-center gap-2">
+            {unlockedSession?.mode === 'invite' && unlockedSession.linkToken && (
+              <button
+                type="button"
+                onClick={() => setChangePassModalOpen(true)}
+                className="inline-flex items-center gap-1.5 min-h-[40px] rounded-xl border border-cyan-500/40 bg-cyan-500/12 px-3 py-2 text-xs font-bold text-cyan-300 hover:bg-cyan-500/20 transition-colors whitespace-nowrap shrink-0"
+                title="تعديل كلمة السر الخاصة بك"
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">كلمة سري</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => handleExportProjectExcel(activeProject)}
@@ -1211,17 +1335,29 @@ export default function App() {
 
                 <PWAInstallButton />
 
-                {accessState.passcodeEnabled && !isOwner && (
+                {(accessState.passcodeEnabled || Boolean(activeInviteToken)) && (
                   <button
                     type="button"
                     onClick={() => {
                       setUnlockedSession(null);
                       setRevokedNotice(null);
+                      setActiveTab('survey');
                     }}
                     className="inline-flex items-center gap-1.5 min-h-[38px] rounded-xl bg-amber-500/10 border border-amber-500/35 px-3 text-xs font-semibold text-amber-300 hover:bg-amber-500/20 transition-colors whitespace-nowrap"
                   >
                     <Lock className="h-3.5 w-3.5" />
                     <span>قفل التطبيق</span>
+                  </button>
+                )}
+
+                {unlockedSession?.mode === 'invite' && unlockedSession.linkToken && (
+                  <button
+                    type="button"
+                    onClick={() => setChangePassModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 min-h-[38px] rounded-xl bg-cyan-500/10 border border-cyan-500/35 px-3 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/20 transition-colors whitespace-nowrap"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    <span>تغيير كلمة سري</span>
                   </button>
                 )}
               </div>
@@ -1430,8 +1566,19 @@ export default function App() {
         {activeTab === 'passwords' && isOwner && (
           <PasswordsAdminView
             accessState={accessState}
+            isFirebaseOwner={isFirebaseOwner}
+            activeInviteToken={activeInviteToken}
+            onClearLocalInviteToken={() => {
+              saveStoredInviteToken(null);
+              setActiveInviteToken(null);
+              setInviteGateInfo(null);
+              showToast('تم فصل رابط التجربة عن جهازك والعودة للوضع العام');
+            }}
             onStatusChanged={(msg) => showToast(msg)}
-            onSignedOut={() => setActiveTab('survey')}
+            onSignedOut={() => {
+              setUnlockedSession(null);
+              setActiveTab('survey');
+            }}
           />
         )}
 
@@ -1567,8 +1714,17 @@ export default function App() {
       {/* Hidden Owner Login Modal */}
       <OwnerLoginModal
         open={ownerLoginOpen}
+        accessState={accessState}
         onClose={() => setOwnerLoginOpen(false)}
         onSuccess={handleOwnerLoginSuccess}
+      />
+
+      {/* Engineer Self-Service Change Password Modal */}
+      <EngineerPasswordChangeModal
+        open={changePassModalOpen && Boolean(unlockedSession?.linkToken)}
+        linkToken={unlockedSession?.linkToken || ''}
+        onClose={() => setChangePassModalOpen(false)}
+        onSuccess={() => showToast('تم تحديث كلمة السر الخاصة بك وتأمين حسابك بنجاح')}
       />
 
       {/* Non-intrusive Offline Indicator */}

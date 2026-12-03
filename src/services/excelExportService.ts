@@ -221,22 +221,38 @@ export function exportProjectToExcel(
   };
   const customCols = collectProjectCustomColumns(project);
 
+  // Aggregate project-wide quantities so zero-value items are omitted from all sheets
+  const projectTotals = new Map<string, number>();
+  for (const block of project.blocks) {
+    const bSum = calculateBlockSummary(block);
+    for (const col of STANDARD_BOQ_COLUMNS) {
+      projectTotals.set(col.key, (projectTotals.get(col.key) || 0) + safeNum(bSum.boq[col.key]));
+    }
+    for (const c of customCols) {
+      projectTotals.set(c.key, (projectTotals.get(c.key) || 0) + safeNum(bSum.boq.custom[c.key]));
+    }
+  }
+
+  const activeStandardCols = STANDARD_BOQ_COLUMNS.filter(
+    (c) => round2(projectTotals.get(c.key) || 0) > 0
+  );
+  const activeCustomCols = customCols.filter(
+    (c) => round2(projectTotals.get(c.key) || 0) > 0
+  );
+
   // =========================================================================
   // WORKSHEET 1: تفاصيل الفراغات
-  // Exact Right-to-Left Column Order (Columns 1 to 37):
-  // 1. البناء | 2. الفراغ | 3. الطول | 4. العرض | 5. الارتفاع
-  // 6..35: Exact 30 standard BOQ columns
-  // 36+: Dynamic columns for Quick Contingency Items
-  // Last (37+): ملاحظات الفراغ
+  // Starts Left-to-Right (LTR): البناء | الفراغ | الطول | العرض | الارتفاع
+  // Followed ONLY by non-zero standard BOQ columns + non-zero custom columns + ملاحظات الفراغ
   // =========================================================================
   const fixedHeaders = ['البناء', 'الفراغ', 'الطول', 'العرض', 'الارتفاع'];
-  const boqHeaders = STANDARD_BOQ_COLUMNS.map((c) => c.label);
-  const customHeaders = customCols.map((c) => `${c.name}\n(${c.unit})`);
+  const boqHeaders = activeStandardCols.map((c) => c.label);
+  const customHeaders = activeCustomCols.map((c) => `${c.name}\n(${c.unit})`);
   const headers = [...fixedHeaders, ...boqHeaders, ...customHeaders, 'ملاحظات الفراغ'];
 
   const totalCols = headers.length;
-  const qtyStartCol = fixedHeaders.length; // 5 (Column F = جلي أرضيات)
-  const qtyEndCol = qtyStartCol + STANDARD_BOQ_COLUMNS.length + customCols.length - 1;
+  const qtyStartCol = fixedHeaders.length;
+  const qtyEndCol = qtyStartCol + activeStandardCols.length + activeCustomCols.length - 1;
 
   const ws1Rows: StyledCell[][] = [];
   const ws1RowHeights: { hpt: number }[] = [];
@@ -253,21 +269,33 @@ export function exportProjectToExcel(
   ws1RowHeights.push({ hpt: 36 });
   ws1Merges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: Math.min(11, totalCols - 1) } });
 
-  // Row 1: Project Metadata Bar
-  const metaRow: StyledCell[] = [
-    strCell('اسم المشروع', STYLES.metaLabel),
-    strCell(project.name || '-', STYLES.metaValue),
-    strCell('الموقع', STYLES.metaLabel),
-    strCell(project.location || '-', STYLES.metaValue),
-    strCell('', STYLES.metaValue),
-    strCell('التاريخ', STYLES.metaLabel),
-    strCell(project.date || '-', STYLES.metaValue),
-    strCell('', STYLES.metaValue),
-  ];
+  // Row 1: Project Metadata Bar (fits compactly even if very few columns)
+  const metaRow: StyledCell[] =
+    totalCols >= 8
+      ? [
+          strCell('اسم المشروع', STYLES.metaLabel),
+          strCell(project.name || '-', STYLES.metaValue),
+          strCell('الموقع', STYLES.metaLabel),
+          strCell(project.location || '-', STYLES.metaValue),
+          strCell('', STYLES.metaValue),
+          strCell('التاريخ', STYLES.metaLabel),
+          strCell(project.date || '-', STYLES.metaValue),
+          strCell('', STYLES.metaValue),
+        ]
+      : [
+          strCell('اسم المشروع', STYLES.metaLabel),
+          strCell(project.name || '-', STYLES.metaValue),
+          strCell('الموقع', STYLES.metaLabel),
+          strCell(project.location || '-', STYLES.metaValue),
+          strCell('التاريخ', STYLES.metaLabel),
+          strCell(project.date || '-', STYLES.metaValue),
+        ];
   ws1Rows.push(metaRow);
   ws1RowHeights.push({ hpt: 26 });
-  ws1Merges.push({ s: { r: 1, c: 3 }, e: { r: 1, c: 4 } });
-  ws1Merges.push({ s: { r: 1, c: 6 }, e: { r: 1, c: 7 } });
+  if (totalCols >= 8) {
+    ws1Merges.push({ s: { r: 1, c: 3 }, e: { r: 1, c: 4 } });
+    ws1Merges.push({ s: { r: 1, c: 6 }, e: { r: 1, c: 7 } });
+  }
 
   // Row 2: Spacer
   ws1Rows.push([]);
@@ -288,8 +316,8 @@ export function exportProjectToExcel(
     'م',
     'م',
     'م',
-    ...STANDARD_BOQ_COLUMNS.map((c) => c.unit),
-    ...customCols.map((c) => c.unit),
+    ...activeStandardCols.map((c) => c.unit),
+    ...activeCustomCols.map((c) => c.unit),
     '',
   ];
   ws1Rows.push(unitsText.map((u) => strCell(u, STYLES.unitsHeader)));
@@ -321,11 +349,11 @@ export function exportProjectToExcel(
           numCell(round2(safeNum(space.height)), STYLES.dimCell(zebra)),
         ];
 
-        for (const col of STANDARD_BOQ_COLUMNS) {
+        for (const col of activeStandardCols) {
           const val = round2(calc.boq[col.key]);
           row.push(numCell(val > 0 ? val : 0, STYLES.qtyCell(zebra, val > 0)));
         }
-        for (const c of customCols) {
+        for (const c of activeCustomCols) {
           const val = round2(calc.boq.custom[c.key] || 0);
           row.push(numCell(val > 0 ? val : 0, STYLES.qtyCell(zebra, val > 0)));
         }
@@ -377,11 +405,11 @@ export function exportProjectToExcel(
         strCell('-', STYLES.dimCell(zebra)),
       ];
 
-      for (const col of STANDARD_BOQ_COLUMNS) {
+      for (const col of activeStandardCols) {
         const val = round2(gw.boq[col.key]);
         gwRow.push(numCell(val > 0 ? val : 0, STYLES.qtyCell(zebra, val > 0)));
       }
-      for (const c of customCols) {
+      for (const c of activeCustomCols) {
         const val = round2(gw.boq.custom[c.key] || 0);
         gwRow.push(numCell(val > 0 ? val : 0, STYLES.qtyCell(zebra, val > 0)));
       }
@@ -456,7 +484,7 @@ export function exportProjectToExcel(
   }
 
   const ws1 = XLSX.utils.aoa_to_sheet(ws1Rows);
-  ws1['!views'] = [{ rightToLeft: true, state: 'frozen', xSplit: 2, ySplit: 5 }];
+  ws1['!views'] = [{ rightToLeft: false, state: 'frozen', xSplit: 2, ySplit: 5 }];
   ws1['!merges'] = ws1Merges;
   ws1['!rows'] = ws1RowHeights;
   ws1['!cols'] = Array.from({ length: totalCols }, (_, i) => {
@@ -541,58 +569,74 @@ export function exportProjectToExcel(
   const firstItemExcelRow = ws2Rows.length + 1;
 
   const allItems: { key: string; label: string; unit: string; sheet1ColIdx: number }[] = [
-    ...STANDARD_BOQ_COLUMNS.map((c, idx) => ({
+    ...activeStandardCols.map((c, idx) => ({
       key: c.key,
       label: c.label,
       unit: c.unit,
       sheet1ColIdx: qtyStartCol + idx,
     })),
-    ...customCols.map((c, idx) => ({
+    ...activeCustomCols.map((c, idx) => ({
       key: c.key,
       label: c.name,
       unit: c.unit,
-      sheet1ColIdx: qtyStartCol + STANDARD_BOQ_COLUMNS.length + idx,
+      sheet1ColIdx: qtyStartCol + activeStandardCols.length + idx,
     })),
   ];
 
-  allItems.forEach((item, idx) => {
-    const zebra = idx % 2 === 1;
-    const excelRow = ws2Rows.length + 1;
-    const sheet1ColL = colLetter(item.sheet1ColIdx);
+  const hasActiveSummaryItems = allItems.length > 0;
 
-    const row: StyledCell[] = [
-      numCell(idx + 1, STYLES.dimCell(zebra)),
-      strCell(item.label, STYLES.textCell(zebra)),
-      strCell(item.unit, STYLES.unitsHeader),
+  if (!hasActiveSummaryItems) {
+    const emptyRow: StyledCell[] = [
+      numCell(1, STYLES.dimCell(false)),
+      strCell('لا توجد بنود بكميات مسجّلة في هذا المشروع', STYLES.textCell(false)),
+      strCell('-', STYLES.unitsHeader),
+      ...blockSubtotalRowMap.map(() => numCell(0, STYLES.qtyCell(false, false))),
+      numCell(0, STYLES.summaryTotalCol(false)),
+      numCell(0, STYLES.qtyCell(false, false)),
+      numCell(0, STYLES.summaryTotalCol(false)),
     ];
+    ws2Rows.push(emptyRow);
+    ws2RowHeights.push({ hpt: 28 });
+  } else {
+    allItems.forEach((item, idx) => {
+      const zebra = idx % 2 === 1;
+      const excelRow = ws2Rows.length + 1;
+      const sheet1ColL = colLetter(item.sheet1ColIdx);
 
-    for (const b of blockSubtotalRowMap) {
-      row.push(formulaCell(`'تفاصيل الفراغات'!${sheet1ColL}${b.excelRow}`, STYLES.qtyCell(zebra, true)));
-    }
+      const row: StyledCell[] = [
+        numCell(idx + 1, STYLES.dimCell(zebra)),
+        strCell(item.label, STYLES.textCell(zebra)),
+        strCell(item.unit, STYLES.unitsHeader),
+      ];
 
-    if (blockSubtotalRowMap.length > 0) {
+      for (const b of blockSubtotalRowMap) {
+        row.push(formulaCell(`'تفاصيل الفراغات'!${sheet1ColL}${b.excelRow}`, STYLES.qtyCell(zebra, true)));
+      }
+
+      if (blockSubtotalRowMap.length > 0) {
+        row.push(
+          formulaCell(
+            `SUM(${colLetter(firstBlockColIdx)}${excelRow}:${colLetter(lastBlockColIdx)}${excelRow})`,
+            STYLES.summaryTotalCol(zebra)
+          )
+        );
+      } else {
+        row.push(numCell(0, STYLES.summaryTotalCol(zebra)));
+      }
+
+      const unitPrice = round2(safeNum(resolvedUnitPrices[item.key]));
+      row.push(numCell(unitPrice, STYLES.qtyCell(zebra, unitPrice > 0)));
       row.push(
         formulaCell(
-          `SUM(${colLetter(firstBlockColIdx)}${excelRow}:${colLetter(lastBlockColIdx)}${excelRow})`,
+          `${colLetter(totalQtyColIdx)}${excelRow}*${colLetter(unitPriceColIdx)}${excelRow}`,
           STYLES.summaryTotalCol(zebra)
         )
       );
-    } else {
-      row.push(numCell(0, STYLES.summaryTotalCol(zebra)));
-    }
 
-    const unitPrice = round2(safeNum(resolvedUnitPrices[item.key]));
-    row.push(numCell(unitPrice, STYLES.qtyCell(zebra, unitPrice > 0)));
-    row.push(
-      formulaCell(
-        `${colLetter(totalQtyColIdx)}${excelRow}*${colLetter(unitPriceColIdx)}${excelRow}`,
-        STYLES.summaryTotalCol(zebra)
-      )
-    );
-
-    ws2Rows.push(row);
-    ws2RowHeights.push({ hpt: estimateRowHeight([item.label], 24, 24) });
-  });
+      ws2Rows.push(row);
+      ws2RowHeights.push({ hpt: estimateRowHeight([item.label], 24, 24) });
+    });
+  }
 
   const lastItemExcelRow = ws2Rows.length;
 
@@ -605,7 +649,7 @@ export function exportProjectToExcel(
     ...blockSubtotalRowMap.map(() => strCell('', STYLES.grandTotalLabel)),
     strCell('', STYLES.grandTotalLabel),
     strCell('', STYLES.grandTotalLabel),
-    lastItemExcelRow >= firstItemExcelRow
+    hasActiveSummaryItems && lastItemExcelRow >= firstItemExcelRow
       ? formulaCell(
           `SUM(${colLetter(totalCostColIdx)}${firstItemExcelRow}:${colLetter(
             totalCostColIdx
@@ -652,7 +696,7 @@ export function exportProjectToExcel(
   ws2RowHeights.push({ hpt: 24 });
 
   const ws2 = XLSX.utils.aoa_to_sheet(ws2Rows);
-  ws2['!views'] = [{ rightToLeft: true, state: 'frozen', xSplit: 3, ySplit: 4 }];
+  ws2['!views'] = [{ rightToLeft: false, state: 'frozen', xSplit: 3, ySplit: 4 }];
   ws2['!merges'] = ws2Merges;
   ws2['!rows'] = ws2RowHeights;
   ws2['!cols'] = [
@@ -727,7 +771,7 @@ export function exportProjectToExcel(
     const blockColLetter = colLetter(firstBlockColIdx + bIdx);
 
     const totalCostCell =
-      lastItemExcelRow >= firstItemExcelRow
+      hasActiveSummaryItems && lastItemExcelRow >= firstItemExcelRow
         ? formulaCell(
             `SUMPRODUCT('الخلاصة الإجمالية'!${blockColLetter}${firstItemExcelRow}:${blockColLetter}${lastItemExcelRow},'الخلاصة الإجمالية'!${priceColLetter}${firstItemExcelRow}:${priceColLetter}${lastItemExcelRow})`,
             STYLES.summaryTotalCol(zebra)
@@ -787,7 +831,7 @@ export function exportProjectToExcel(
   ws3Heights.push({ hpt: 24 });
 
   const ws3 = XLSX.utils.aoa_to_sheet(ws3Rows);
-  ws3['!views'] = [{ rightToLeft: true, state: 'frozen', xSplit: 1, ySplit: 4 }];
+  ws3['!views'] = [{ rightToLeft: false, state: 'frozen', xSplit: 1, ySplit: 4 }];
   ws3['!merges'] = ws3Merges;
   ws3['!rows'] = ws3Heights;
   ws3['!cols'] = [
@@ -929,7 +973,7 @@ export function exportBlockToExcel(
   pricingMerges.push({ s: { r: totalCostExcelRow - 1, c: 3 }, e: { r: totalCostExcelRow - 1, c: 4 } });
 
   const wsPricing = XLSX.utils.aoa_to_sheet(pricingRows);
-  wsPricing['!views'] = [{ rightToLeft: true, state: 'frozen', xSplit: 2, ySplit: 4 }];
+  wsPricing['!views'] = [{ rightToLeft: false, state: 'frozen', xSplit: 2, ySplit: 4 }];
   wsPricing['!merges'] = pricingMerges;
   wsPricing['!rows'] = pricingHeights;
   wsPricing['!cols'] = [
@@ -1029,7 +1073,7 @@ export function exportBlockToExcel(
   summaryHeights.push({ hpt: 24 });
 
   const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
-  wsSummary['!views'] = [{ rightToLeft: true }];
+  wsSummary['!views'] = [{ rightToLeft: false }];
   wsSummary['!merges'] = summaryMerges;
   wsSummary['!rows'] = summaryHeights;
   wsSummary['!cols'] = [
@@ -1043,9 +1087,25 @@ export function exportBlockToExcel(
   ];
 
   // =========================================================================
-  // SHEET 3: تفاصيل الفراغات للكتلة
+  // SHEET 3: تفاصيل الفراغات للكتلة (فقط البنود ذات الكمية > 0)
   // =========================================================================
-  const spaceHeaders = ['الطابق', 'الفراغ', 'الطول', 'العرض', 'الارتفاع', ...STANDARD_BOQ_COLUMNS.map((c) => c.label), ...customCols.map((c) => `${c.name}\n(${c.unit})`), 'ملاحظات'];
+  const blockActiveStandardCols = STANDARD_BOQ_COLUMNS.filter(
+    (c) => round2(blockSummary.boq[c.key]) > 0
+  );
+  const blockActiveCustomCols = customCols.filter(
+    (c) => round2(blockSummary.boq.custom[c.key] || 0) > 0
+  );
+
+  const spaceHeaders = [
+    'الطابق',
+    'الفراغ',
+    'الطول',
+    'العرض',
+    'الارتفاع',
+    ...blockActiveStandardCols.map((c) => c.label),
+    ...blockActiveCustomCols.map((c) => `${c.name}\n(${c.unit})`),
+    'ملاحظات',
+  ];
   const spaceRows: StyledCell[][] = [];
   const spaceHeights: { hpt: number }[] = [];
 
@@ -1065,11 +1125,11 @@ export function exportBlockToExcel(
         numCell(round2(safeNum(sp.width)), STYLES.dimCell(zebra)),
         numCell(round2(safeNum(sp.height)), STYLES.dimCell(zebra)),
       ];
-      for (const col of STANDARD_BOQ_COLUMNS) {
+      for (const col of blockActiveStandardCols) {
         const val = round2(calc.boq[col.key]);
         row.push(numCell(val > 0 ? val : 0, STYLES.qtyCell(zebra, val > 0)));
       }
-      for (const c of customCols) {
+      for (const c of blockActiveCustomCols) {
         const val = round2(calc.boq.custom[c.key] || 0);
         row.push(numCell(val > 0 ? val : 0, STYLES.qtyCell(zebra, val > 0)));
       }
@@ -1080,7 +1140,7 @@ export function exportBlockToExcel(
   }
 
   const wsSpaces = XLSX.utils.aoa_to_sheet(spaceRows);
-  wsSpaces['!views'] = [{ rightToLeft: true, state: 'frozen', xSplit: 2, ySplit: 1 }];
+  wsSpaces['!views'] = [{ rightToLeft: false, state: 'frozen', xSplit: 2, ySplit: 1 }];
   wsSpaces['!rows'] = spaceHeights;
   wsSpaces['!cols'] = Array.from({ length: spaceHeaders.length }, (_, i) => {
     if (i === 0) return { wch: 18 };

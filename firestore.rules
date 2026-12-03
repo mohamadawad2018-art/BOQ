@@ -19,6 +19,10 @@ service cloud.firestore {
       return id is string && id.size() == 20 && id.matches('^dev_[a-f0-9]{16}$');
     }
 
+    function isValidInviteToken(id) {
+      return id is string && id.size() == 28 && id.matches('^lnk_[a-f0-9]{24}$');
+    }
+
     function isValidOptionalDate(val) {
       return val is string && val.size() <= 10 && val.matches('^(|[0-9]{4}-[0-9]{2}-[0-9]{2})$');
     }
@@ -67,6 +71,8 @@ service cloud.firestore {
           'passcodeEnabled',
           'passcodeSalt',
           'passcodeHash',
+          'ownerPasscodeSalt',
+          'ownerPasscodeHash',
           'passcodeVersion',
           'updatedBy',
           'updatedAt'
@@ -79,6 +85,8 @@ service cloud.firestore {
         && data.passcodeEnabled is bool
         && isValidHexOrEmpty(data.passcodeSalt, 64)
         && isValidHexOrEmpty(data.passcodeHash, 128)
+        && (!('ownerPasscodeSalt' in data) || isValidHexOrEmpty(data.ownerPasscodeSalt, 64))
+        && (!('ownerPasscodeHash' in data) || isValidHexOrEmpty(data.ownerPasscodeHash, 128))
         && data.passcodeVersion is int
         && data.passcodeVersion >= 1
         && data.passcodeVersion <= 1000000
@@ -102,6 +110,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'label',
           'passLookupId',
+          'linkToken',
           'active',
           'expiresAt',
           'version',
@@ -113,6 +122,7 @@ service cloud.firestore {
         && data.label.size() >= 1
         && data.label.size() <= 80
         && isValidPassLookupId(data.passLookupId)
+        && (!('linkToken' in data) || (data.linkToken is string && (data.linkToken == '' || isValidInviteToken(data.linkToken))))
         && data.active is bool
         && isValidOptionalDate(data.expiresAt)
         && data.version is int
@@ -217,6 +227,8 @@ service cloud.firestore {
           'passcodeEnabled',
           'passcodeSalt',
           'passcodeHash',
+          'ownerPasscodeSalt',
+          'ownerPasscodeHash',
           'passcodeVersion',
           'updatedBy',
           'updatedAt'
@@ -236,26 +248,39 @@ service cloud.firestore {
         && isValidOwnerAccessKey(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && existsAfter(/databases/$(database)/documents/access_passes/$(incoming().passLookupId));
+        && (
+          ('linkToken' in incoming()
+            && incoming().linkToken != ''
+            && existsAfter(/databases/$(database)/documents/invite_links/$(incoming().linkToken)))
+          ||
+          existsAfter(/databases/$(database)/documents/access_passes/$(incoming().passLookupId))
+        );
 
       allow update: if isOwnerAdmin()
         && isValidId(keyId)
         && isValidOwnerAccessKey(incoming())
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
-        && incoming().passLookupId == existing().passLookupId
+        && (!('linkToken' in existing()) || incoming().linkToken == existing().linkToken)
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'label',
           'active',
           'expiresAt',
           'version',
+          'passLookupId',
           'updatedAt'
         ])
         && incoming().updatedAt == request.time;
 
       allow delete: if isOwnerAdmin()
         && isValidId(keyId)
-        && !existsAfter(/databases/$(database)/documents/access_passes/$(existing().passLookupId));
+        && (
+          ('linkToken' in existing()
+            && existing().linkToken != ''
+            && !existsAfter(/databases/$(database)/documents/invite_links/$(existing().linkToken)))
+          ||
+          !existsAfter(/databases/$(database)/documents/access_passes/$(existing().passLookupId))
+        );
     }
 
     // 3. Blind-lookup zero-PII verification passes (/access_passes/{passLookupId})
@@ -327,6 +352,188 @@ service cloud.firestore {
         );
 
       allow delete: if isOwnerAdmin() && isValidDeviceId(deviceId);
+    }
+
+    function isValidOwnerVault(data) {
+      return data.keys().hasAll([
+          'publicKeyJwk',
+          'privateKeyJwk',
+          'updatedBy',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'publicKeyJwk',
+          'privateKeyJwk',
+          'updatedBy',
+          'updatedAt'
+        ])
+        && data.publicKeyJwk is string
+        && data.publicKeyJwk.size() >= 10
+        && data.publicKeyJwk.size() <= 2048
+        && data.privateKeyJwk is string
+        && data.privateKeyJwk.size() >= 10
+        && data.privateKeyJwk.size() <= 4096
+        && data.updatedBy is string
+        && data.updatedBy == request.auth.uid
+        && isValidId(data.updatedBy)
+        && data.updatedAt is timestamp;
+    }
+
+    // 5. Owner-exclusive RSA-OAEP keypair storage (/owner_vault/keys)
+    match /owner_vault/{docId} {
+      allow get: if isOwnerAdmin() && isValidId(docId) && docId == 'keys';
+      allow list: if false;
+
+      allow create, update: if isOwnerAdmin()
+        && isValidId(docId)
+        && docId == 'keys'
+        && isValidOwnerVault(incoming())
+        && incoming().updatedAt == request.time;
+
+      allow delete: if false;
+    }
+
+    function isValidInviteLink(data) {
+      return data.keys().hasAll([
+          'active',
+          'revoked',
+          'isBlocked',
+          'expiresAt',
+          'version',
+          'verifySalt',
+          'verifyHash',
+          'ownerPublicKey',
+          'encryptedPasscode',
+          'boundDeviceId',
+          'boundDeviceName',
+          'passwordChangedByUser',
+          'createdBy',
+          'createdAt',
+          'lastUsedAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'active',
+          'revoked',
+          'isBlocked',
+          'expiresAt',
+          'version',
+          'verifySalt',
+          'verifyHash',
+          'ownerPublicKey',
+          'encryptedPasscode',
+          'boundDeviceId',
+          'boundDeviceName',
+          'passwordChangedByUser',
+          'createdBy',
+          'createdAt',
+          'lastUsedAt',
+          'updatedAt'
+        ])
+        && data.active is bool
+        && data.revoked is bool
+        && data.isBlocked is bool
+        && isValidOptionalDate(data.expiresAt)
+        && data.version is int
+        && data.version >= 1
+        && data.version <= 1000000
+        && data.verifySalt is string
+        && data.verifySalt.size() >= 16
+        && data.verifySalt.size() <= 64
+        && data.verifySalt.matches('^[a-f0-9]+$')
+        && data.verifyHash is string
+        && data.verifyHash.size() >= 64
+        && data.verifyHash.size() <= 128
+        && data.verifyHash.matches('^[a-f0-9]+$')
+        && data.ownerPublicKey is string
+        && data.ownerPublicKey.size() >= 10
+        && data.ownerPublicKey.size() <= 2048
+        && data.encryptedPasscode is string
+        && data.encryptedPasscode.size() >= 1
+        && data.encryptedPasscode.size() <= 1024
+        && data.boundDeviceId is string
+        && (data.boundDeviceId == '' || isValidDeviceId(data.boundDeviceId))
+        && data.boundDeviceName is string
+        && data.boundDeviceName.size() <= 64
+        && data.passwordChangedByUser is bool
+        && data.createdBy is string
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.lastUsedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // 6. Shareable per-engineer invite links (/invite_links/{linkToken})
+    match /invite_links/{linkToken} {
+      // Capability get by exact 96-bit unguessable token; zero PII stored
+      allow get: if isValidInviteToken(linkToken);
+      allow list: if isOwnerAdmin() && resource.data.createdBy == request.auth.uid;
+
+      allow create: if isOwnerAdmin()
+        && isValidInviteToken(linkToken)
+        && isValidInviteLink(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().lastUsedAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidInviteToken(linkToken)
+        && isValidInviteLink(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().ownerPublicKey == existing().ownerPublicKey
+        && incoming().updatedAt == request.time
+        && (
+          (isOwnerAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'active',
+              'revoked',
+              'isBlocked',
+              'expiresAt',
+              'version',
+              'verifySalt',
+              'verifyHash',
+              'encryptedPasscode',
+              'boundDeviceId',
+              'boundDeviceName',
+              'passwordChangedByUser',
+              'updatedAt'
+            ]))
+          ||
+          (existing().active == true
+            && existing().revoked == false
+            && existing().isBlocked == false
+            && incoming().active == true
+            && incoming().revoked == false
+            && incoming().isBlocked == false
+            && incoming().expiresAt == existing().expiresAt
+            && incoming().version == existing().version
+            && incoming().boundDeviceId != ''
+            && (existing().boundDeviceId == '' || existing().boundDeviceId == incoming().boundDeviceId)
+            && incoming().lastUsedAt == request.time
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'boundDeviceId',
+                'boundDeviceName',
+                'lastUsedAt',
+                'updatedAt'
+              ])
+              ||
+              (existing().boundDeviceId != ''
+                && existing().boundDeviceId == incoming().boundDeviceId
+                && incoming().passwordChangedByUser == true
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'verifySalt',
+                  'verifyHash',
+                  'encryptedPasscode',
+                  'passwordChangedByUser',
+                  'lastUsedAt',
+                  'updatedAt'
+                ]))
+            ))
+        );
+
+      allow delete: if isOwnerAdmin() && isValidInviteToken(linkToken);
     }
   }
 }

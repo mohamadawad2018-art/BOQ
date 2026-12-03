@@ -30,7 +30,11 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
+  decryptPasscodeForOwner,
   derivePassLookupId,
+  encryptPasscodeForOwner,
+  generateInviteToken,
+  generateOwnerRsaKeyPair,
   generateRandomHex,
   hashPasscodePBKDF2,
   isDateExpired,
@@ -84,12 +88,19 @@ const ACCESS_CACHE_KEY = 'boq_remote_access_cache_v3';
 const PERSONAL_PASS_CACHE_KEY = 'boq_personal_pass_cache_v1';
 const DEVICE_ID_STORAGE_KEY = 'boq_device_id_v1';
 const DEVICE_BLOCKED_CACHE_KEY = 'boq_device_blocked_v1';
+const ACTIVE_INVITE_TOKEN_KEY = 'boq_invite_token_v1';
+const INVITE_CACHE_KEY = 'boq_invite_cache_v1';
 const ACCESS_DOC_PATH = 'app_config/access_control';
 
 // Pre-derived PBKDF2-SHA256 (100k iterations) initial passcode hash & salt (never plaintext)
 const INITIAL_PASSCODE_SALT = 'e3cb1fb0de687c8fccb7c90ba7b0d64a';
 const INITIAL_PASSCODE_HASH =
   'be8b90e4615dda92d640e29f17b5ee3ed304a5664375a56642b930603f37b6ef';
+
+// Pre-derived PBKDF2-SHA256 (100k iterations) initial owner passcode hash & salt (never plaintext)
+const INITIAL_OWNER_PASSCODE_SALT = 'ac3c2efa8f158495bb0c6693699f1402';
+const INITIAL_OWNER_PASSCODE_HASH =
+  '1118dfca9969ffa04dccd6499a383d42bdc4cf034cf6807495199989559f9adb';
 
 export const DEFAULT_OWNER_SIGNATURE = '© م. محمد عواد — جميع الحقوق محفوظة';
 const LEGACY_OWNER_SIGNATURE = '© م. محمد عوض — جميع الحقوق محفوظة';
@@ -158,6 +169,8 @@ export interface AppAccessState {
   passcodeEnabled: boolean;
   passcodeSalt: string;
   passcodeHash: string;
+  ownerPasscodeSalt: string;
+  ownerPasscodeHash: string;
   passcodeVersion: number;
   synced: boolean;
 }
@@ -166,9 +179,43 @@ export interface OwnerAccessKeyRecord {
   id: string;
   label: string;
   passLookupId: string;
+  linkToken: string;
   active: boolean;
   expiresAt: string;
   version: number;
+}
+
+export interface OwnerInviteLinkRecord {
+  linkToken: string;
+  active: boolean;
+  revoked: boolean;
+  isBlocked: boolean;
+  expiresAt: string;
+  version: number;
+  boundDeviceId: string;
+  boundDeviceName: string;
+  passwordChangedByUser: boolean;
+  lastUsedMs: number;
+  createdMs: number;
+  decryptedPasscode: string | null;
+}
+
+export type InviteLinkGateStatus =
+  | 'loading'
+  | 'ready'
+  | 'revoked'
+  | 'blocked'
+  | 'paused'
+  | 'expired'
+  | 'wrong_device'
+  | 'not_found';
+
+export interface InviteLinkGateInfo {
+  linkToken: string;
+  status: InviteLinkGateStatus;
+  version?: number;
+  expiresAt?: string;
+  boundDeviceName?: string;
 }
 
 export interface DeviceSessionRecord {
@@ -192,10 +239,25 @@ interface CachedPersonalPass {
   version: number;
 }
 
+interface CachedInvitePass {
+  linkToken: string;
+  active: boolean;
+  revoked: boolean;
+  isBlocked: boolean;
+  expiresAt: string;
+  version: number;
+  verifySalt: string;
+  verifyHash: string;
+  ownerPublicKey: string;
+  boundDeviceId: string;
+  boundDeviceName: string;
+}
+
 export interface PasscodeVerificationResult {
   ok: boolean;
-  mode?: 'global' | 'personal';
+  mode?: 'owner' | 'global' | 'personal' | 'invite';
   passLookupId?: string;
+  linkToken?: string;
   version?: number;
   error?: string;
 }
@@ -208,6 +270,8 @@ function defaultAccessState(): AppAccessState {
     passcodeEnabled: true,
     passcodeSalt: INITIAL_PASSCODE_SALT,
     passcodeHash: INITIAL_PASSCODE_HASH,
+    ownerPasscodeSalt: INITIAL_OWNER_PASSCODE_SALT,
+    ownerPasscodeHash: INITIAL_OWNER_PASSCODE_HASH,
     passcodeVersion: 1,
     synced: false,
   };
@@ -220,6 +284,11 @@ export function loadCachedAccessState(): AppAccessState {
     const parsed = JSON.parse(raw) as Partial<AppAccessState>;
     const hasConfiguredPasscode =
       typeof parsed.passcodeSalt === 'string' && typeof parsed.passcodeHash === 'string';
+    const hasConfiguredOwnerPasscode =
+      typeof parsed.ownerPasscodeSalt === 'string' &&
+      parsed.ownerPasscodeSalt.length > 0 &&
+      typeof parsed.ownerPasscodeHash === 'string' &&
+      parsed.ownerPasscodeHash.length > 0;
     return {
       isActive: typeof parsed.isActive === 'boolean' ? parsed.isActive : true,
       pauseMessage:
@@ -236,6 +305,12 @@ export function loadCachedAccessState(): AppAccessState {
         typeof parsed.passcodeEnabled === 'boolean' ? parsed.passcodeEnabled : true,
       passcodeSalt: hasConfiguredPasscode ? (parsed.passcodeSalt as string) : INITIAL_PASSCODE_SALT,
       passcodeHash: hasConfiguredPasscode ? (parsed.passcodeHash as string) : INITIAL_PASSCODE_HASH,
+      ownerPasscodeSalt: hasConfiguredOwnerPasscode
+        ? (parsed.ownerPasscodeSalt as string)
+        : INITIAL_OWNER_PASSCODE_SALT,
+      ownerPasscodeHash: hasConfiguredOwnerPasscode
+        ? (parsed.ownerPasscodeHash as string)
+        : INITIAL_OWNER_PASSCODE_HASH,
       passcodeVersion:
         typeof parsed.passcodeVersion === 'number' && parsed.passcodeVersion >= 1
           ? Math.floor(parsed.passcodeVersion)
@@ -258,6 +333,8 @@ function saveCachedAccessState(state: AppAccessState): void {
         passcodeEnabled: state.passcodeEnabled,
         passcodeSalt: state.passcodeSalt,
         passcodeHash: state.passcodeHash,
+        ownerPasscodeSalt: state.ownerPasscodeSalt,
+        ownerPasscodeHash: state.ownerPasscodeHash,
         passcodeVersion: state.passcodeVersion,
       })
     );
@@ -351,6 +428,8 @@ function parseAccessControlData(data: Record<string, unknown>): AppAccessState {
       : 1;
   const rawSalt = typeof data.passcodeSalt === 'string' ? data.passcodeSalt : '';
   const rawHash = typeof data.passcodeHash === 'string' ? data.passcodeHash : '';
+  const rawOwnerSalt = typeof data.ownerPasscodeSalt === 'string' ? data.ownerPasscodeSalt : '';
+  const rawOwnerHash = typeof data.ownerPasscodeHash === 'string' ? data.ownerPasscodeHash : '';
   // If Firestore still has a legacy v1 doc created before passcode lock was enabled, enforce initial 0000 lock
   const isLegacyUnconfigured = version === 1 && !rawHash && data.passcodeEnabled !== true;
 
@@ -379,6 +458,8 @@ function parseAccessControlData(data: Record<string, unknown>): AppAccessState {
       isLegacyUnconfigured || typeof data.passcodeHash !== 'string'
         ? INITIAL_PASSCODE_HASH
         : rawHash,
+    ownerPasscodeSalt: rawOwnerSalt || INITIAL_OWNER_PASSCODE_SALT,
+    ownerPasscodeHash: rawOwnerHash || INITIAL_OWNER_PASSCODE_HASH,
     passcodeVersion: version,
     synced: true,
   };
@@ -429,17 +510,22 @@ export async function saveAccessControlPolicy(
     ownerSignature: string;
     passcodeEnabled: boolean;
     newMasterPasscode: string;
+    newOwnerPasscode: string;
     clearMasterPasscode: boolean;
     bumpVersion: boolean;
   }>
 ): Promise<void> {
   const currentUser = auth.currentUser;
   if (!isOwnerUser(currentUser) || !currentUser) {
-    throw new Error('غير مصرح — يتطلب تسجيل دخول المالك.');
+    throw new Error(
+      'يتطلب حفظ هذا التغيير على السحابة ربط حساب Google للمالك لمرة واحدة على هذا الجهاز (اضغط على زر ربط الحساب أعلى اللوحة).'
+    );
   }
 
   let passcodeSalt = current.passcodeSalt;
   let passcodeHash = current.passcodeHash;
+  let ownerPasscodeSalt = current.ownerPasscodeSalt || INITIAL_OWNER_PASSCODE_SALT;
+  let ownerPasscodeHash = current.ownerPasscodeHash || INITIAL_OWNER_PASSCODE_HASH;
   let passcodeVersion = Math.max(1, Math.floor(current.passcodeVersion || 1));
 
   if (patch.clearMasterPasscode) {
@@ -451,11 +537,34 @@ export async function saveAccessControlPolicy(
     if (clean.length < 4) {
       throw new Error('يجب أن تتكون كلمة السر من 4 أحرف أو أرقام على الأقل.');
     }
+    const matchesOwner = await verifyPasscodePBKDF2(
+      clean,
+      ownerPasscodeSalt,
+      ownerPasscodeHash
+    );
+    if (matchesOwner) {
+      throw new Error('لا يمكن أن تطابق كلمة سر المستخدمين رمز المالك السري — اختر رمزاً مختلفاً.');
+    }
     passcodeSalt = generateRandomHex(16);
     passcodeHash = await hashPasscodePBKDF2(clean, passcodeSalt);
     passcodeVersion += 1;
   } else if (patch.bumpVersion || patch.passcodeEnabled !== undefined) {
     passcodeVersion += 1;
+  }
+
+  if (patch.newOwnerPasscode !== undefined) {
+    const cleanOwner = normalizePasscode(patch.newOwnerPasscode);
+    if (cleanOwner.length < 4) {
+      throw new Error('يجب أن يتكون رمز المالك السري من 4 أحرف أو أرقام على الأقل.');
+    }
+    if (passcodeSalt && passcodeHash) {
+      const matchesUser = await verifyPasscodePBKDF2(cleanOwner, passcodeSalt, passcodeHash);
+      if (matchesUser) {
+        throw new Error('لا يمكن أن يطابق رمز المالك كلمة سر المستخدمين العاديين.');
+      }
+    }
+    ownerPasscodeSalt = generateRandomHex(16);
+    ownerPasscodeHash = await hashPasscodePBKDF2(cleanOwner, ownerPasscodeSalt);
   }
 
   const sanitizedMessage = (
@@ -480,6 +589,8 @@ export async function saveAccessControlPolicy(
           : Boolean(current.passcodeEnabled),
       passcodeSalt,
       passcodeHash,
+      ownerPasscodeSalt,
+      ownerPasscodeHash,
       passcodeVersion: Math.min(1_000_000, passcodeVersion),
       updatedBy: currentUser.uid,
       updatedAt: serverTimestamp(),
@@ -794,8 +905,125 @@ export async function deleteDeviceRecord(deviceId: string): Promise<void> {
 }
 
 // =========================================================================
-// OWNER-ONLY INDIVIDUAL ACCESS KEYS MANAGEMENT
+// OWNER VAULT (RSA-OAEP) & ENGINEER INVITE LINKS MANAGEMENT
 // =========================================================================
+
+export function buildInviteUrl(linkToken: string): string {
+  if (typeof window === 'undefined') return `?invite=${linkToken}`;
+  const base = `${window.location.origin}${window.location.pathname}`;
+  return `${base}?invite=${linkToken}`;
+}
+
+export function getStoredInviteToken(): string | null {
+  try {
+    const val = window.localStorage.getItem(ACTIVE_INVITE_TOKEN_KEY);
+    if (val && /^lnk_[a-f0-9]{24}$/.test(val)) return val;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveStoredInviteToken(linkToken: string | null): void {
+  try {
+    if (linkToken && /^lnk_[a-f0-9]{24}$/.test(linkToken)) {
+      window.localStorage.setItem(ACTIVE_INVITE_TOKEN_KEY, linkToken);
+    } else {
+      window.localStorage.removeItem(ACTIVE_INVITE_TOKEN_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function captureInviteTokenFromUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const paramToken = params.get('invite')?.trim() || '';
+    if (paramToken && /^lnk_[a-f0-9]{24}$/.test(paramToken)) {
+      saveStoredInviteToken(paramToken);
+      params.delete('invite');
+      const remaining = params.toString();
+      const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', cleanUrl);
+      return paramToken;
+    }
+  } catch {
+    // ignore URL errors
+  }
+  return getStoredInviteToken();
+}
+
+function loadCachedInvitePass(linkToken: string): CachedInvitePass | null {
+  try {
+    const raw = window.localStorage.getItem(INVITE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedInvitePass>;
+    if (parsed.linkToken === linkToken && typeof parsed.verifySalt === 'string') {
+      return {
+        linkToken,
+        active: parsed.active === true,
+        revoked: parsed.revoked === true,
+        isBlocked: parsed.isBlocked === true,
+        expiresAt: typeof parsed.expiresAt === 'string' ? parsed.expiresAt : '',
+        version: typeof parsed.version === 'number' ? parsed.version : 1,
+        verifySalt: parsed.verifySalt,
+        verifyHash: typeof parsed.verifyHash === 'string' ? parsed.verifyHash : '',
+        ownerPublicKey: typeof parsed.ownerPublicKey === 'string' ? parsed.ownerPublicKey : '',
+        boundDeviceId: typeof parsed.boundDeviceId === 'string' ? parsed.boundDeviceId : '',
+        boundDeviceName: typeof parsed.boundDeviceName === 'string' ? parsed.boundDeviceName : '',
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedInvitePass(pass: CachedInvitePass): void {
+  try {
+    window.localStorage.setItem(INVITE_CACHE_KEY, JSON.stringify(pass));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function ensureOwnerVaultKeys(): Promise<{ publicKeyJwk: string; privateKeyJwk: string }> {
+  const currentUser = auth.currentUser;
+  if (!isOwnerUser(currentUser) || !currentUser) {
+    throw new Error('غير مصرح — يتطلب ربط حساب Google للمالك.');
+  }
+
+  const ref = doc(db, 'owner_vault', 'keys');
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const data = snap.data();
+      if (typeof data.publicKeyJwk === 'string' && typeof data.privateKeyJwk === 'string') {
+        return {
+          publicKeyJwk: data.publicKeyJwk,
+          privateKeyJwk: data.privateKeyJwk,
+        };
+      }
+    }
+  } catch {
+    // fall through to generate if doc doesn't exist
+  }
+
+  const pair = await generateOwnerRsaKeyPair();
+  try {
+    await setDoc(ref, {
+      publicKeyJwk: pair.publicKeyJwk,
+      privateKeyJwk: pair.privateKeyJwk,
+      updatedBy: currentUser.uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'owner_vault/keys');
+  }
+  return pair;
+}
 
 export function subscribeToOwnerAccessKeys(
   onUpdate: (keys: OwnerAccessKeyRecord[]) => void
@@ -820,6 +1048,7 @@ export function subscribeToOwnerAccessKeys(
           id: d.id,
           label: typeof data.label === 'string' ? data.label : '',
           passLookupId: typeof data.passLookupId === 'string' ? data.passLookupId : '',
+          linkToken: typeof data.linkToken === 'string' ? data.linkToken : '',
           active: data.active === true,
           expiresAt: typeof data.expiresAt === 'string' ? data.expiresAt : '',
           version: typeof data.version === 'number' ? data.version : 1,
@@ -834,54 +1063,142 @@ export function subscribeToOwnerAccessKeys(
   );
 }
 
+export function subscribeToOwnerInviteLinks(
+  onUpdate: (links: Record<string, OwnerInviteLinkRecord>) => void
+): () => void {
+  const currentUser = auth.currentUser;
+  if (!isOwnerUser(currentUser) || !currentUser) {
+    onUpdate({});
+    return () => {};
+  }
+
+  let disposed = false;
+  let cachedPrivKey: string | null = null;
+  void ensureOwnerVaultKeys()
+    .then((pair) => {
+      cachedPrivKey = pair.privateKeyJwk;
+    })
+    .catch(() => {
+      // Ignore offline errors
+    });
+
+  const q = query(
+    collection(db, 'invite_links'),
+    where('createdBy', '==', currentUser.uid)
+  );
+
+  return onSnapshot(
+    q,
+    async (snapshot) => {
+      if (!cachedPrivKey) {
+        try {
+          const snap = await getDoc(doc(db, 'owner_vault', 'keys'));
+          if (snap.exists() && typeof snap.data().privateKeyJwk === 'string') {
+            cachedPrivKey = snap.data().privateKeyJwk;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      const entries = await Promise.all(
+        snapshot.docs.map(async (d) => {
+          const data = d.data();
+          const cipher = typeof data.encryptedPasscode === 'string' ? data.encryptedPasscode : '';
+          const decryptedPasscode =
+            cachedPrivKey && cipher ? await decryptPasscodeForOwner(cipher, cachedPrivKey) : null;
+
+          const record: OwnerInviteLinkRecord = {
+            linkToken: d.id,
+            active: data.active === true,
+            revoked: data.revoked === true,
+            isBlocked: data.isBlocked === true,
+            expiresAt: typeof data.expiresAt === 'string' ? data.expiresAt : '',
+            version: typeof data.version === 'number' ? data.version : 1,
+            boundDeviceId: typeof data.boundDeviceId === 'string' ? data.boundDeviceId : '',
+            boundDeviceName: typeof data.boundDeviceName === 'string' ? data.boundDeviceName : '',
+            passwordChangedByUser: data.passwordChangedByUser === true,
+            lastUsedMs: timestampToMs(data.lastUsedAt),
+            createdMs: timestampToMs(data.createdAt),
+            decryptedPasscode,
+          };
+          return [d.id, record] as const;
+        })
+      );
+
+      if (!disposed) {
+        onUpdate(Object.fromEntries(entries));
+      }
+    },
+    () => {
+      // Offline — retain cached list
+    }
+  );
+}
+
 export async function createPersonalAccessKey(params: {
   label: string;
   passcode: string;
   expiresAt: string;
   policyVersion: number;
-}): Promise<void> {
+}): Promise<{ linkToken: string; inviteUrl: string }> {
   const currentUser = auth.currentUser;
   if (!isOwnerUser(currentUser) || !currentUser) {
-    throw new Error('غير مصرح — يتطلب تسجيل دخول المالك.');
+    throw new Error(
+      'يتطلب إنشاء رابط للمهندس ربط حساب Google للمالك لمرة واحدة على هذا الجهاز.'
+    );
   }
 
   const cleanLabel = params.label.trim().slice(0, MAX_KEY_LABEL_LENGTH);
   if (!cleanLabel) {
-    throw new Error('أدخل اسم الشخص أو الموقع أولاً.');
+    throw new Error('أدخل اسم المهندس أو الموقع أولاً.');
   }
 
   const cleanCode = normalizePasscode(params.passcode);
   if (cleanCode.length < 4) {
-    throw new Error('رمز الدخول يجب أن يكون 4 أحرف أو أرقام على الأقل.');
+    throw new Error('كلمة السر يجب أن تكون 4 أحرف أو أرقام على الأقل.');
   }
 
   const cleanExpiry = /^\d{4}-\d{2}-\d{2}$/.test(params.expiresAt.trim())
     ? params.expiresAt.trim()
     : '';
 
+  const { publicKeyJwk } = await ensureOwnerVaultKeys();
+  const encryptedPasscode = await encryptPasscodeForOwner(cleanCode, publicKeyJwk);
   const passLookupId = await derivePassLookupId(cleanCode);
   const verifySalt = generateRandomHex(16);
   const verifyHash = await hashPasscodePBKDF2(cleanCode, verifySalt);
   const keyId = `key_${generateRandomHex(8)}`;
+  const linkToken = generateInviteToken();
   const version = Math.max(1, Math.min(1_000_000, Math.floor(params.policyVersion || 1)));
 
   const batch = writeBatch(db);
-  const passRef = doc(db, 'access_passes', passLookupId);
+  const inviteRef = doc(db, 'invite_links', linkToken);
   const ownerKeyRef = doc(db, 'owner_access_keys', keyId);
 
-  batch.set(passRef, {
+  batch.set(inviteRef, {
     active: true,
+    revoked: false,
+    isBlocked: false,
     expiresAt: cleanExpiry,
     version,
     verifySalt,
     verifyHash,
-    updatedBy: currentUser.uid,
+    ownerPublicKey: publicKeyJwk,
+    encryptedPasscode,
+    boundDeviceId: '',
+    boundDeviceName: '',
+    passwordChangedByUser: false,
+    createdBy: currentUser.uid,
+    createdAt: serverTimestamp(),
+    lastUsedAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
 
   batch.set(ownerKeyRef, {
     label: cleanLabel,
     passLookupId,
+    linkToken,
     active: true,
     expiresAt: cleanExpiry,
     version,
@@ -893,8 +1210,10 @@ export async function createPersonalAccessKey(params: {
   try {
     await batch.commit();
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `owner_access_keys/${keyId}`);
+    handleFirestoreError(error, OperationType.CREATE, `invite_links/${linkToken}`);
   }
+
+  return { linkToken, inviteUrl: buildInviteUrl(linkToken) };
 }
 
 export async function togglePersonalAccessKey(
@@ -911,16 +1230,188 @@ export async function togglePersonalAccessKey(
     active: Boolean(nextActive),
     updatedAt: serverTimestamp(),
   });
-  batch.update(doc(db, 'access_passes', key.passLookupId), {
-    active: Boolean(nextActive),
-    updatedBy: currentUser.uid,
+
+  if (key.linkToken) {
+    batch.update(doc(db, 'invite_links', key.linkToken), {
+      active: Boolean(nextActive),
+      isBlocked: !nextActive,
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    batch.update(doc(db, 'access_passes', key.passLookupId), {
+      active: Boolean(nextActive),
+      updatedBy: currentUser.uid,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `owner_access_keys/${key.id}`);
+  }
+}
+
+export async function setEngineerAccountBlocked(params: {
+  key: OwnerAccessKeyRecord;
+  nextBlocked: boolean;
+  boundDeviceId?: string;
+}): Promise<void> {
+  const currentUser = auth.currentUser;
+  if (!isOwnerUser(currentUser) || !currentUser) {
+    throw new Error('غير مصرح — يتطلب تسجيل دخول المالك.');
+  }
+
+  const { key, nextBlocked, boundDeviceId } = params;
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'owner_access_keys', key.id), {
+    active: !nextBlocked,
+    updatedAt: serverTimestamp(),
+  });
+
+  if (key.linkToken) {
+    batch.update(doc(db, 'invite_links', key.linkToken), {
+      isBlocked: Boolean(nextBlocked),
+      active: !nextBlocked,
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    batch.update(doc(db, 'access_passes', key.passLookupId), {
+      active: !nextBlocked,
+      updatedBy: currentUser.uid,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `invite_links/${key.linkToken || key.id}`);
+  }
+
+  if (boundDeviceId && /^dev_[a-f0-9]{16}$/.test(boundDeviceId)) {
+    try {
+      await updateDoc(doc(db, 'devices', boundDeviceId), {
+        isBlocked: Boolean(nextBlocked),
+        isOnline: nextBlocked ? false : true,
+        lastSeenAt: serverTimestamp(),
+      });
+    } catch {
+      // Ignore if device record doesn't exist
+    }
+  }
+}
+
+export async function revokeEngineerInviteLink(params: {
+  key: OwnerAccessKeyRecord;
+  boundDeviceId?: string;
+}): Promise<void> {
+  const currentUser = auth.currentUser;
+  if (!isOwnerUser(currentUser) || !currentUser) {
+    throw new Error('غير مصرح — يتطلب تسجيل دخول المالك.');
+  }
+
+  const { key, boundDeviceId } = params;
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'owner_access_keys', key.id), {
+    active: false,
+    updatedAt: serverTimestamp(),
+  });
+
+  if (key.linkToken) {
+    batch.update(doc(db, 'invite_links', key.linkToken), {
+      revoked: true,
+      active: false,
+      isBlocked: true,
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    batch.update(doc(db, 'access_passes', key.passLookupId), {
+      active: false,
+      updatedBy: currentUser.uid,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `invite_links/${key.linkToken || key.id}`);
+  }
+
+  if (boundDeviceId && /^dev_[a-f0-9]{16}$/.test(boundDeviceId)) {
+    try {
+      await updateDoc(doc(db, 'devices', boundDeviceId), {
+        isBlocked: true,
+        isOnline: false,
+        lastSeenAt: serverTimestamp(),
+      });
+    } catch {
+      // Ignore if device doc doesn't exist
+    }
+  }
+}
+
+export async function unbindInviteLinkDevice(linkToken: string): Promise<void> {
+  const currentUser = auth.currentUser;
+  if (!isOwnerUser(currentUser) || !currentUser) {
+    throw new Error('غير مصرح — يتطلب تسجيل دخول المالك.');
+  }
+
+  try {
+    await updateDoc(doc(db, 'invite_links', linkToken), {
+      boundDeviceId: '',
+      boundDeviceName: '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `invite_links/${linkToken}`);
+  }
+}
+
+export async function ownerResetEngineerPassword(params: {
+  key: OwnerAccessKeyRecord;
+  newPasscode: string;
+}): Promise<void> {
+  const currentUser = auth.currentUser;
+  if (!isOwnerUser(currentUser) || !currentUser) {
+    throw new Error('غير مصرح — يتطلب تسجيل دخول المالك.');
+  }
+
+  const cleanCode = normalizePasscode(params.newPasscode);
+  if (cleanCode.length < 4) {
+    throw new Error('كلمة السر يجب أن تكون 4 أحرف أو أرقام على الأقل.');
+  }
+
+  const { publicKeyJwk } = await ensureOwnerVaultKeys();
+  const encryptedPasscode = await encryptPasscodeForOwner(cleanCode, publicKeyJwk);
+  const verifySalt = generateRandomHex(16);
+  const verifyHash = await hashPasscodePBKDF2(cleanCode, verifySalt);
+  const passLookupId = await derivePassLookupId(cleanCode);
+
+  if (!params.key.linkToken) {
+    throw new Error('هذا المفتاح قديم ولا يملك رابط دعوة — أنشئ رابط مهندس جديد.');
+  }
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'invite_links', params.key.linkToken), {
+    verifySalt,
+    verifyHash,
+    encryptedPasscode,
+    passwordChangedByUser: false,
+    version: Math.min(1_000_000, Math.max(1, params.key.version + 1)),
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'owner_access_keys', params.key.id), {
+    passLookupId,
+    version: Math.min(1_000_000, Math.max(1, params.key.version + 1)),
     updatedAt: serverTimestamp(),
   });
 
   try {
     await batch.commit();
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `owner_access_keys/${key.id}`);
+    handleFirestoreError(error, OperationType.UPDATE, `invite_links/${params.key.linkToken}`);
   }
 }
 
@@ -931,7 +1422,11 @@ export async function deletePersonalAccessKey(key: OwnerAccessKeyRecord): Promis
   }
 
   const batch = writeBatch(db);
-  batch.delete(doc(db, 'access_passes', key.passLookupId));
+  if (key.linkToken) {
+    batch.delete(doc(db, 'invite_links', key.linkToken));
+  } else {
+    batch.delete(doc(db, 'access_passes', key.passLookupId));
+  }
   batch.delete(doc(db, 'owner_access_keys', key.id));
 
   try {
@@ -942,8 +1437,331 @@ export async function deletePersonalAccessKey(key: OwnerAccessKeyRecord): Promis
 }
 
 // =========================================================================
+// INVITE LINK VERIFICATION, REAL-TIME REVOCATION & SELF-SERVICE PASSWORD
+// =========================================================================
+
+function evaluateInviteGateStatus(
+  data: {
+    active: boolean;
+    revoked: boolean;
+    isBlocked: boolean;
+    expiresAt: string;
+    boundDeviceId: string;
+  },
+  thisDeviceId: string
+): InviteLinkGateStatus {
+  if (data.revoked) return 'revoked';
+  if (data.isBlocked) return 'blocked';
+  if (!data.active) return 'paused';
+  if (isDateExpired(data.expiresAt)) return 'expired';
+  if (data.boundDeviceId && data.boundDeviceId !== thisDeviceId) return 'wrong_device';
+  return 'ready';
+}
+
+export function subscribeToActiveInviteLink(
+  linkToken: string,
+  onUpdate: (info: InviteLinkGateInfo) => void
+): () => void {
+  const thisDeviceId = getOrCreateLocalDeviceId();
+  const ref = doc(db, 'invite_links', linkToken);
+
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate({ linkToken, status: 'not_found' });
+        return;
+      }
+      const data = snap.data();
+      const parsed: CachedInvitePass = {
+        linkToken,
+        active: data.active === true,
+        revoked: data.revoked === true,
+        isBlocked: data.isBlocked === true,
+        expiresAt: typeof data.expiresAt === 'string' ? data.expiresAt : '',
+        version: typeof data.version === 'number' ? data.version : 1,
+        verifySalt: typeof data.verifySalt === 'string' ? data.verifySalt : '',
+        verifyHash: typeof data.verifyHash === 'string' ? data.verifyHash : '',
+        ownerPublicKey: typeof data.ownerPublicKey === 'string' ? data.ownerPublicKey : '',
+        boundDeviceId: typeof data.boundDeviceId === 'string' ? data.boundDeviceId : '',
+        boundDeviceName: typeof data.boundDeviceName === 'string' ? data.boundDeviceName : '',
+      };
+      saveCachedInvitePass(parsed);
+      onUpdate({
+        linkToken,
+        status: evaluateInviteGateStatus(parsed, thisDeviceId),
+        version: parsed.version,
+        expiresAt: parsed.expiresAt,
+        boundDeviceName: parsed.boundDeviceName,
+      });
+    },
+    () => {
+      const cached = loadCachedInvitePass(linkToken);
+      if (cached) {
+        onUpdate({
+          linkToken,
+          status: evaluateInviteGateStatus(cached, thisDeviceId),
+          version: cached.version,
+          expiresAt: cached.expiresAt,
+          boundDeviceName: cached.boundDeviceName,
+        });
+      }
+    }
+  );
+}
+
+export async function fetchActiveInviteLinkFromServer(
+  linkToken: string
+): Promise<InviteLinkGateInfo | null> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+  const thisDeviceId = getOrCreateLocalDeviceId();
+  try {
+    const snap = await getDocFromServer(doc(db, 'invite_links', linkToken));
+    if (!snap.exists()) {
+      return { linkToken, status: 'not_found' };
+    }
+    const data = snap.data();
+    const parsed: CachedInvitePass = {
+      linkToken,
+      active: data.active === true,
+      revoked: data.revoked === true,
+      isBlocked: data.isBlocked === true,
+      expiresAt: typeof data.expiresAt === 'string' ? data.expiresAt : '',
+      version: typeof data.version === 'number' ? data.version : 1,
+      verifySalt: typeof data.verifySalt === 'string' ? data.verifySalt : '',
+      verifyHash: typeof data.verifyHash === 'string' ? data.verifyHash : '',
+      ownerPublicKey: typeof data.ownerPublicKey === 'string' ? data.ownerPublicKey : '',
+      boundDeviceId: typeof data.boundDeviceId === 'string' ? data.boundDeviceId : '',
+      boundDeviceName: typeof data.boundDeviceName === 'string' ? data.boundDeviceName : '',
+    };
+    saveCachedInvitePass(parsed);
+    return {
+      linkToken,
+      status: evaluateInviteGateStatus(parsed, thisDeviceId),
+      version: parsed.version,
+      expiresAt: parsed.expiresAt,
+      boundDeviceName: parsed.boundDeviceName,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function verifyInviteLinkPasscode(
+  inputCode: string,
+  linkToken: string,
+  ownerAccessState: AppAccessState
+): Promise<PasscodeVerificationResult> {
+  const clean = normalizePasscode(inputCode);
+  if (!clean) {
+    return { ok: false, error: 'يُرجى إدخال كلمة السر الخاصة بحسابك.' };
+  }
+
+  // Allow owner passcode override even when testing on a device that opened an invite link
+  const isOwnerMatch = await verifyOwnerPasscode(clean, ownerAccessState);
+  if (isOwnerMatch) {
+    return {
+      ok: true,
+      mode: 'owner',
+      version: ownerAccessState.passcodeVersion,
+    };
+  }
+
+  const thisDeviceId = getOrCreateLocalDeviceId();
+  const { deviceName } = detectDeviceInfo();
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+
+  let inviteData: CachedInvitePass | null = null;
+
+  if (isOnline) {
+    try {
+      const snap = await getDocFromServer(doc(db, 'invite_links', linkToken));
+      if (!snap.exists()) {
+        return { ok: false, error: 'هذا الرابط غير صالح أو تم حذفه نهائياً.' };
+      }
+      const data = snap.data();
+      inviteData = {
+        linkToken,
+        active: data.active === true,
+        revoked: data.revoked === true,
+        isBlocked: data.isBlocked === true,
+        expiresAt: typeof data.expiresAt === 'string' ? data.expiresAt : '',
+        version: typeof data.version === 'number' ? data.version : 1,
+        verifySalt: typeof data.verifySalt === 'string' ? data.verifySalt : '',
+        verifyHash: typeof data.verifyHash === 'string' ? data.verifyHash : '',
+        ownerPublicKey: typeof data.ownerPublicKey === 'string' ? data.ownerPublicKey : '',
+        boundDeviceId: typeof data.boundDeviceId === 'string' ? data.boundDeviceId : '',
+        boundDeviceName: typeof data.boundDeviceName === 'string' ? data.boundDeviceName : '',
+      };
+      saveCachedInvitePass(inviteData);
+    } catch {
+      inviteData = loadCachedInvitePass(linkToken);
+    }
+  } else {
+    inviteData = loadCachedInvitePass(linkToken);
+  }
+
+  if (!inviteData) {
+    return {
+      ok: false,
+      error: 'يتطلب الدخول الأول عبر رابط الدعوة اتصالاً بالإنترنت للتحقق من الرابط.',
+    };
+  }
+
+  const gateStatus = evaluateInviteGateStatus(inviteData, thisDeviceId);
+  if (gateStatus === 'revoked') {
+    return { ok: false, error: 'هذا الرابط ملغى وموقوف نهائياً من قِبل المالك.' };
+  }
+  if (gateStatus === 'blocked') {
+    return { ok: false, error: 'تم حظر هذا الحساب من الدخول من قِبل المالك.' };
+  }
+  if (gateStatus === 'paused') {
+    return { ok: false, error: 'تم إيقاف هذا الحساب مؤقتاً من قِبل المالك.' };
+  }
+  if (gateStatus === 'expired') {
+    return { ok: false, error: `انتهت صلاحية هذا الرابط بتاريخ ${inviteData.expiresAt}.` };
+  }
+  if (gateStatus === 'wrong_device') {
+    return {
+      ok: false,
+      error: 'هذا الحساب والرابط مرتبطان بجهاز آخر بالفعل ولا يمكن استخدامهما من هذا الجهاز.',
+    };
+  }
+
+  const matches = await verifyPasscodePBKDF2(clean, inviteData.verifySalt, inviteData.verifyHash);
+  if (!matches) {
+    return { ok: false, error: 'كلمة السر غير صحيحة لهذا الحساب.' };
+  }
+
+  // Bind device & update lastUsedAt on server if online
+  if (isOnline) {
+    try {
+      await updateDoc(doc(db, 'invite_links', linkToken), {
+        boundDeviceId: thisDeviceId,
+        boundDeviceName: deviceName,
+        lastUsedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      saveCachedInvitePass({
+        ...inviteData,
+        boundDeviceId: thisDeviceId,
+        boundDeviceName: deviceName,
+      });
+    } catch {
+      // Ignore transient network hiccup; offline cache remains valid
+    }
+  }
+
+  return {
+    ok: true,
+    mode: 'invite',
+    linkToken,
+    version: inviteData.version,
+  };
+}
+
+export async function changeOwnInvitePassword(params: {
+  linkToken: string;
+  currentPasscode: string;
+  newPasscode: string;
+}): Promise<void> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw new Error('يتطلب تغيير كلمة السر اتصالاً بالإنترنت لتحديث حسابك وحفظها.');
+  }
+
+  const cleanCurrent = normalizePasscode(params.currentPasscode);
+  const cleanNew = normalizePasscode(params.newPasscode);
+
+  if (!cleanCurrent) {
+    throw new Error('أدخل كلمة السر الحالية أولاً.');
+  }
+  if (cleanNew.length < 4) {
+    throw new Error('يجب أن تتكون كلمة السر الجديدة من 4 أحرف أو أرقام على الأقل.');
+  }
+
+  const thisDeviceId = getOrCreateLocalDeviceId();
+  const ref = doc(db, 'invite_links', params.linkToken);
+  const snap = await getDocFromServer(ref);
+  if (!snap.exists()) {
+    throw new Error('الرابط غير موجود أو تم إلغاؤه.');
+  }
+
+  const data = snap.data();
+  const active = data.active === true;
+  const revoked = data.revoked === true;
+  const isBlocked = data.isBlocked === true;
+  const expiresAt = typeof data.expiresAt === 'string' ? data.expiresAt : '';
+  const boundDeviceId = typeof data.boundDeviceId === 'string' ? data.boundDeviceId : '';
+  const verifySalt = typeof data.verifySalt === 'string' ? data.verifySalt : '';
+  const verifyHash = typeof data.verifyHash === 'string' ? data.verifyHash : '';
+  const ownerPublicKey = typeof data.ownerPublicKey === 'string' ? data.ownerPublicKey : '';
+
+  if (revoked || isBlocked || !active || isDateExpired(expiresAt)) {
+    throw new Error('هذا الحساب موقوف أو محظور ولا يمكن تعديل كلمة سره.');
+  }
+  if (boundDeviceId && boundDeviceId !== thisDeviceId) {
+    throw new Error('هذا الحساب مرتبط بجهاز آخر.');
+  }
+
+  const validCurrent = await verifyPasscodePBKDF2(cleanCurrent, verifySalt, verifyHash);
+  if (!validCurrent) {
+    throw new Error('كلمة السر الحالية غير صحيحة.');
+  }
+
+  if (!ownerPublicKey) {
+    throw new Error('تعذر تشفير كلمة السر الجديدة — تواصل مع المالك.');
+  }
+
+  const newSalt = generateRandomHex(16);
+  const newHash = await hashPasscodePBKDF2(cleanNew, newSalt);
+  const encryptedPasscode = await encryptPasscodeForOwner(cleanNew, ownerPublicKey);
+
+  try {
+    if (!boundDeviceId) {
+      const { deviceName } = detectDeviceInfo();
+      await updateDoc(ref, {
+        boundDeviceId: thisDeviceId,
+        boundDeviceName: deviceName,
+        lastUsedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await updateDoc(ref, {
+      verifySalt: newSalt,
+      verifyHash: newHash,
+      encryptedPasscode,
+      passwordChangedByUser: true,
+      lastUsedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `invite_links/${params.linkToken}`);
+  }
+
+  const cached = loadCachedInvitePass(params.linkToken);
+  if (cached) {
+    saveCachedInvitePass({
+      ...cached,
+      verifySalt: newSalt,
+      verifyHash: newHash,
+    });
+  }
+}
+
+// =========================================================================
 // ONLINE + OFFLINE PASSCODE GATE VERIFICATION
 // =========================================================================
+
+export async function verifyOwnerPasscode(
+  inputCode: string,
+  accessState: AppAccessState
+): Promise<boolean> {
+  const clean = normalizePasscode(inputCode);
+  if (!clean) return false;
+  const ownerSalt = accessState.ownerPasscodeSalt || INITIAL_OWNER_PASSCODE_SALT;
+  const ownerHash = accessState.ownerPasscodeHash || INITIAL_OWNER_PASSCODE_HASH;
+  return verifyPasscodePBKDF2(clean, ownerSalt, ownerHash);
+}
 
 export async function verifyAccessPasscode(
   inputCode: string,
@@ -954,7 +1772,21 @@ export async function verifyAccessPasscode(
     return { ok: false, error: 'يُرجى إدخال كلمة السر أو رمز الدخول.' };
   }
 
-  // 1. Check Global Master Passcode (works 100% online & offline via cached PBKDF2 hash)
+  // 0. Check Owner Secret Passcode FIRST (grants full Owner Control Panel automatically, online & offline)
+  const ownerSalt = accessState.ownerPasscodeSalt || INITIAL_OWNER_PASSCODE_SALT;
+  const ownerHash = accessState.ownerPasscodeHash || INITIAL_OWNER_PASSCODE_HASH;
+  if (ownerSalt && ownerHash) {
+    const matchesOwner = await verifyPasscodePBKDF2(clean, ownerSalt, ownerHash);
+    if (matchesOwner) {
+      return {
+        ok: true,
+        mode: 'owner',
+        version: accessState.passcodeVersion,
+      };
+    }
+  }
+
+  // 1. Check Global Master User Passcode (works 100% online & offline via cached PBKDF2 hash)
   if (accessState.passcodeSalt && accessState.passcodeHash) {
     const matchesGlobal = await verifyPasscodePBKDF2(
       clean,

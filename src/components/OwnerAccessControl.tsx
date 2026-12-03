@@ -9,16 +9,20 @@ import {
   EyeOff,
   KeyRound,
   Laptop,
+  Link2,
   Lock,
   LogOut,
   Plus,
   Power,
   RefreshCw,
+  Share2,
   ShieldAlert,
   ShieldCheck,
+  ShieldOff,
   Smartphone,
   Tablet,
   Trash2,
+  Unlink,
   UserCheck,
   UserX,
   Users,
@@ -26,27 +30,38 @@ import {
 } from 'lucide-react';
 import {
   AppAccessState,
+  buildInviteUrl,
+  changeOwnInvitePassword,
   createPersonalAccessKey,
   deleteDeviceRecord,
   deletePersonalAccessKey,
   DeviceSessionRecord,
   getOrCreateLocalDeviceId,
+  InviteLinkGateInfo,
+  InviteLinkGateStatus,
   MAX_DEVICE_LABEL_LENGTH,
   MAX_KEY_LABEL_LENGTH,
   MAX_PAUSE_MESSAGE_LENGTH,
   MAX_SIGNATURE_LENGTH,
   OWNER_EMAIL,
   OwnerAccessKeyRecord,
+  OwnerInviteLinkRecord,
+  ownerResetEngineerPassword,
   PasscodeVerificationResult,
   renameDeviceLabel,
+  revokeEngineerInviteLink,
   saveAccessControlPolicy,
   setDeviceBlockedStatus,
+  setEngineerAccountBlocked,
   signInOwnerWithGoogle,
   signOutOwner,
   subscribeToConnectedDevices,
   subscribeToOwnerAccessKeys,
-  togglePersonalAccessKey,
+  subscribeToOwnerInviteLinks,
+  unbindInviteLinkDevice,
   verifyAccessPasscode,
+  verifyInviteLinkPasscode,
+  verifyOwnerPasscode,
 } from '../services/firebaseService';
 import { generateReadableAccessCode, isDateExpired } from '../utils/passcodeCrypto';
 
@@ -65,12 +80,18 @@ function formatRelativeTime(ms: number, nowMs: number): string {
 
 interface PasswordsAdminViewProps {
   accessState: AppAccessState;
+  isFirebaseOwner: boolean;
+  activeInviteToken?: string | null;
+  onClearLocalInviteToken?: () => void;
   onStatusChanged: (msg: string) => void;
   onSignedOut: () => void;
 }
 
 export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
   accessState,
+  isFirebaseOwner,
+  activeInviteToken,
+  onClearLocalInviteToken,
   onStatusChanged,
   onSignedOut,
 }) => {
@@ -85,14 +106,21 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
   const [deviceLabelDraft, setDeviceLabelDraft] = useState('');
   const localDeviceId = getOrCreateLocalDeviceId();
 
-  // Master password control state
+  // Master user password control state
   const [newMasterCode, setNewMasterCode] = useState('');
   const [showMasterCode, setShowMasterCode] = useState(true);
   const [lastSavedMasterCode, setLastSavedMasterCode] = useState<string | null>(null);
   const [copiedMaster, setCopiedMaster] = useState(false);
 
-  // Personal access keys state
+  // Owner secret password control state
+  const [newOwnerCode, setNewOwnerCode] = useState('');
+  const [showOwnerCode, setShowOwnerCode] = useState(true);
+  const [lastSavedOwnerCode, setLastSavedOwnerCode] = useState<string | null>(null);
+  const [copiedOwnerCode, setCopiedOwnerCode] = useState(false);
+
+  // Personal invite links & access keys state
   const [personalKeys, setPersonalKeys] = useState<OwnerAccessKeyRecord[]>([]);
+  const [inviteLinksMap, setInviteLinksMap] = useState<Record<string, OwnerInviteLinkRecord>>({});
   const [newKeyLabel, setNewKeyLabel] = useState('');
   const [newKeyCode, setNewKeyCode] = useState(() => generateReadableAccessCode());
   const [newKeyExpiry, setNewKeyExpiry] = useState('');
@@ -100,8 +128,13 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
     label: string;
     code: string;
     expiresAt: string;
+    inviteUrl: string;
   } | null>(null);
-  const [copiedPersonal, setCopiedPersonal] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [visiblePassMap, setVisiblePassMap] = useState<Record<string, boolean>>({});
+  const [editingPassKeyId, setEditingPassKeyId] = useState<string | null>(null);
+  const [draftResetPass, setDraftResetPass] = useState('');
+  const [confirmRevokeKeyId, setConfirmRevokeKeyId] = useState<string | null>(null);
 
   // Copyright & pause message state
   const [draftMessage, setDraftMessage] = useState(accessState.pauseMessage);
@@ -122,32 +155,57 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
   }, []);
 
   useEffect(() => {
+    if (!isFirebaseOwner) {
+      setPersonalKeys([]);
+      setInviteLinksMap({});
+      setDevices([]);
+      return;
+    }
     const unsubKeys = subscribeToOwnerAccessKeys((list) => {
       setPersonalKeys(list);
+    });
+    const unsubInvites = subscribeToOwnerInviteLinks((map) => {
+      setInviteLinksMap(map);
     });
     const unsubDevices = subscribeToConnectedDevices((list) => {
       setDevices(list);
     });
     return () => {
       unsubKeys();
+      unsubInvites();
       unsubDevices();
     };
-  }, []);
+  }, [isFirebaseOwner]);
 
-  const copyText = async (text: string, which: 'master' | 'personal') => {
+  const copyText = async (text: string, which: string) => {
     try {
       await navigator.clipboard.writeText(text);
       if (which === 'master') {
         setCopiedMaster(true);
         window.setTimeout(() => setCopiedMaster(false), 2000);
+      } else if (which === 'owner') {
+        setCopiedOwnerCode(true);
+        window.setTimeout(() => setCopiedOwnerCode(false), 2000);
       } else {
-        setCopiedPersonal(true);
-        window.setTimeout(() => setCopiedPersonal(false), 2000);
+        setCopiedId(which);
+        window.setTimeout(() => setCopiedId((prev) => (prev === which ? null : prev)), 2000);
       }
       onStatusChanged('تم النسخ إلى الحافظة');
     } catch {
-      onStatusChanged('تعذر النسخ تلقائياً — انسخ الرمز يدوياً');
+      onStatusChanged('تعذر النسخ تلقائياً — انسخ النص يدوياً');
     }
+  };
+
+  const shareInviteMessage = async (title: string, message: string, fallbackKey: string) => {
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title, text: message });
+        return;
+      } catch {
+        // User cancelled or share unsupported — fallback to clipboard
+      }
+    }
+    await copyText(message, fallbackKey);
   };
 
   // Force logout ALL users immediately (online now + offline upon reconnect)
@@ -240,6 +298,29 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
     }
   };
 
+  const handleSaveOwnerPasscode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newOwnerCode.trim();
+    if (trimmed.length < 4) {
+      setErrorText('يجب أن يتكون رمز المالك السري من 4 أحرف أو أرقام على الأقل.');
+      return;
+    }
+    setBusy(true);
+    setErrorText(null);
+    try {
+      await saveAccessControlPolicy(accessState, {
+        newOwnerPasscode: trimmed,
+      });
+      setLastSavedOwnerCode(trimmed);
+      setNewOwnerCode('');
+      onStatusChanged('تم تحديث رمز المالك السري بنجاح على جميع أجهزتك');
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : 'تعذر حفظ رمز المالك.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleClearMasterPasscode = async () => {
     setBusy(true);
     setErrorText(null);
@@ -312,7 +393,7 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
       const labelToSave = newKeyLabel.trim();
       const expiryToSave = newKeyExpiry.trim();
 
-      await createPersonalAccessKey({
+      const { inviteUrl } = await createPersonalAccessKey({
         label: labelToSave,
         passcode: codeToSave,
         expiresAt: expiryToSave,
@@ -327,30 +408,94 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
         label: labelToSave,
         code: codeToSave,
         expiresAt: expiryToSave,
+        inviteUrl,
       });
       setNewKeyLabel('');
       setNewKeyCode(generateReadableAccessCode());
       setNewKeyExpiry('');
-      onStatusChanged(`تم إنشاء رمز الدخول الخاص بـ "${labelToSave}" بنجاح`);
+      onStatusChanged(`تم إنشاء رابط وكلمة سر "${labelToSave}" بنجاح`);
     } catch (err) {
-      setErrorText(err instanceof Error ? err.message : 'تعذر إنشاء رمز الدخول.');
+      setErrorText(err instanceof Error ? err.message : 'تعذر إنشاء رابط المهندس.');
     } finally {
       setBusy(false);
     }
   };
 
-  const handleTogglePersonalKey = async (key: OwnerAccessKeyRecord) => {
+  const handleToggleAccountBlocked = async (
+    key: OwnerAccessKeyRecord,
+    invite?: OwnerInviteLinkRecord
+  ) => {
+    const isCurrentlyBlocked = invite ? invite.isBlocked || !invite.active : !key.active;
+    const nextBlocked = !isCurrentlyBlocked;
     setBusy(true);
     setErrorText(null);
     try {
-      await togglePersonalAccessKey(key, !key.active);
+      await setEngineerAccountBlocked({
+        key,
+        nextBlocked,
+        boundDeviceId: invite?.boundDeviceId,
+      });
       onStatusChanged(
-        !key.active
-          ? `تم إعادة تفعيل دخول "${key.label}"`
-          : `تم إيقاف ومنع دخول "${key.label}" فوراً`
+        nextBlocked
+          ? `تم حظر حساب "${key.label}" وإخراجه مباشرة من التطبيق`
+          : `تم فك الحظر وإعادة تفعيل حساب "${key.label}"`
       );
     } catch (err) {
-      setErrorText(err instanceof Error ? err.message : 'تعذر تعديل صلاحية المستخدم.');
+      setErrorText(err instanceof Error ? err.message : 'تعذر تحديث حالة الحساب.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRevokeInviteLink = async (
+    key: OwnerAccessKeyRecord,
+    invite?: OwnerInviteLinkRecord
+  ) => {
+    setBusy(true);
+    setErrorText(null);
+    try {
+      await revokeEngineerInviteLink({
+        key,
+        boundDeviceId: invite?.boundDeviceId,
+      });
+      setConfirmRevokeKeyId(null);
+      onStatusChanged(`تم إلغاء رابط "${key.label}" نهائياً — سيتوقف فوراً وعند أي محاولة دخول لاحقة`);
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : 'تعذر إلغاء الرابط.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUnbindDevice = async (key: OwnerAccessKeyRecord) => {
+    if (!key.linkToken) return;
+    setBusy(true);
+    setErrorText(null);
+    try {
+      await unbindInviteLinkDevice(key.linkToken);
+      onStatusChanged(`تم فك ارتباط جهاز "${key.label}" — سيتم ربط أول جهاز يدخل بالرابط مجدداً`);
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : 'تعذر فك ارتباط الجهاز.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOwnerResetPass = async (key: OwnerAccessKeyRecord) => {
+    const trimmed = draftResetPass.trim();
+    if (trimmed.length < 4) {
+      setErrorText('يجب أن تتكون كلمة السر الجديدة من 4 أحرف أو أرقام على الأقل.');
+      return;
+    }
+    setBusy(true);
+    setErrorText(null);
+    try {
+      await ownerResetEngineerPassword({ key, newPasscode: trimmed });
+      setEditingPassKeyId(null);
+      setDraftResetPass('');
+      onStatusChanged(`تم تحديث كلمة سر "${key.label}" بنجاح وإخراجه لإدخال الكلمة الجديدة`);
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : 'تعذر تحديث كلمة سر المهندس.');
     } finally {
       setBusy(false);
     }
@@ -361,7 +506,7 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
     setErrorText(null);
     try {
       await deletePersonalAccessKey(key);
-      onStatusChanged(`تم حذف صلاحية "${key.label}" نهائياً`);
+      onStatusChanged(`تم حذف سجل "${key.label}" نهائياً`);
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : 'تعذر حذف صلاحية المستخدم.');
     } finally {
@@ -395,10 +540,27 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
     }
   };
 
+  const handleLinkGoogleCloud = async () => {
+    setBusy(true);
+    setErrorText(null);
+    try {
+      const res = await signInOwnerWithGoogle();
+      if (res.ok) {
+        onStatusChanged('تم ربط حساب المالك السحابي وتفعيل المزامنة وحظر الأجهزة على هذا الجهاز');
+      } else {
+        setErrorText(res.error || 'تعذر ربط حساب Google.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSignOut = async () => {
-    await signOutOwner();
+    if (isFirebaseOwner) {
+      await signOutOwner();
+    }
     onSignedOut();
-    onStatusChanged('تم تسجيل الخروج وإخفاء لوحة كلمات السر عن هذا الجهاز');
+    onStatusChanged('تم إغلاق لوحة المالك وقفل الجلسة');
   };
 
   const liveDevices = devices.map((d) => ({
@@ -432,15 +594,54 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleSignOut}
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-xl border border-slate-700 bg-[#0b0f19] text-xs font-semibold text-slate-300 hover:border-rose-500/40 hover:text-rose-300 transition-colors whitespace-nowrap"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            <span>إخفاء اللوحة</span>
-          </button>
+          <div className="flex items-center gap-2">
+            {activeInviteToken && onClearLocalInviteToken && (
+              <button
+                type="button"
+                onClick={onClearLocalInviteToken}
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-xl border border-amber-500/40 bg-amber-500/10 text-xs font-semibold text-amber-300 hover:bg-amber-500/20 transition-colors whitespace-nowrap"
+              >
+                <Unlink className="h-3.5 w-3.5" />
+                <span>فصل رابط التجربة عن جهازك</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-xl border border-slate-700 bg-[#0b0f19] text-xs font-semibold text-slate-300 hover:border-rose-500/40 hover:text-rose-300 transition-colors whitespace-nowrap"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>إخفاء اللوحة</span>
+            </button>
+          </div>
         </div>
+
+        {!isFirebaseOwner && (
+          <div className="rounded-xl bg-amber-500/10 border border-amber-500/40 p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5 text-xs">
+              <div className="font-bold text-amber-300">
+                تم التعرف عليك كمالك برمز الدخول — يتطلب التحكم السحابي ربطاً لمرة واحدة
+              </div>
+              <p className="text-amber-100/80 leading-relaxed">
+                لإرسال أوامر الحظر، إنشاء روابط المهندسين، أو عرض كلمات السر الخاصة بهم،
+                اربط حسابك{' '}
+                <span className="font-num text-cyan-300" dir="ltr">
+                  {OWNER_EMAIL}
+                </span>{' '}
+                لمرة واحدة على هذا الجهاز.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleLinkGoogleCloud}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white transition-colors whitespace-nowrap disabled:opacity-50"
+            >
+              <ShieldCheck className="h-4 w-4" />
+              <span>ربط حساب المالك (Google)</span>
+            </button>
+          </div>
+        )}
 
         {errorText && (
           <div className="rounded-xl bg-rose-500/10 border border-rose-500/40 px-3.5 py-2.5 text-xs text-rose-300 flex items-center justify-between gap-2">
@@ -625,6 +826,68 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
             </div>
           )}
         </form>
+
+        {/* Owner Secret Passcode Update Form */}
+        <div className="pt-4 border-t border-slate-800/80 space-y-2.5">
+          <div>
+            <h3 className="text-xs sm:text-sm font-bold text-amber-300 flex items-center gap-1.5">
+              <ShieldCheck className="h-4 w-4 text-amber-400" />
+              <span>تغيير رمز المالك السري (يفتح لوحة التحكم تلقائياً)</span>
+            </h3>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              عند إدخال رمز المالك على شاشة القفل يدخل البرنامج تلقائياً بصلاحيات المالك الكاملة،
+              بينما كلمة السر العامة أعلاه تفتح البرنامج كمستخدم عادي فقط.
+            </p>
+          </div>
+
+          <form onSubmit={handleSaveOwnerPasscode} className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[200px]">
+              <input
+                type={showOwnerCode ? 'text' : 'password'}
+                value={newOwnerCode}
+                onChange={(e) => setNewOwnerCode(e.target.value)}
+                placeholder="رمز المالك السري الجديد (4 أحرف أو أرقام على الأقل)..."
+                dir="ltr"
+                className="font-num w-full min-h-[44px] rounded-xl bg-[#0b0f19] border border-slate-700/80 pl-10 pr-3.5 text-sm text-amber-200 placeholder:text-slate-600 focus:border-amber-400/70 outline-none text-left"
+              />
+              <button
+                type="button"
+                onClick={() => setShowOwnerCode((v) => !v)}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
+                aria-label="إظهار أو إخفاء رمز المالك"
+              >
+                {showOwnerCode ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
+
+            <button
+              type="submit"
+              disabled={busy || newOwnerCode.trim().length < 4}
+              className="min-h-[44px] px-5 rounded-xl bg-amber-600 hover:bg-amber-500 text-xs sm:text-sm font-bold text-white transition-colors whitespace-nowrap disabled:opacity-50"
+            >
+              حفظ رمز المالك الجديد
+            </button>
+          </form>
+
+          {lastSavedOwnerCode && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-500/10 border border-amber-500/35 px-3.5 py-2.5 text-xs">
+              <span className="text-amber-200">
+                رمز المالك السري الجديد:{' '}
+                <strong className="font-num text-amber-300 select-all" dir="ltr">
+                  {lastSavedOwnerCode}
+                </strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => copyText(lastSavedOwnerCode, 'owner')}
+                className="inline-flex items-center gap-1 rounded-lg bg-amber-600/30 border border-amber-400/40 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-600/45"
+              >
+                {copiedOwnerCode ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                <span>{copiedOwnerCode ? 'تم النسخ' : 'نسخ'}</span>
+              </button>
+            </div>
+          )}
+        </div>
       </section>
 
       {/* Secondary Detailed Management Section (3 Clean Sub-Tabs) */}
@@ -653,7 +916,7 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
             }`}
           >
             <Users className="h-3.5 w-3.5" />
-            <span>أكواد دخول فردية ({personalKeys.length})</span>
+            <span>روابط وأكواد المهندسين ({personalKeys.length})</span>
           </button>
 
           <button
@@ -834,7 +1097,7 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
             </div>
           )}
 
-          {/* SUB-TAB 2: INDIVIDUAL ACCESS KEYS */}
+          {/* SUB-TAB 2: ENGINEER INVITE LINKS & PASSWORDS */}
           {detailTab === 'users' && (
             <div className="space-y-4">
               <form
@@ -842,12 +1105,14 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
                 className="rounded-xl bg-[#0b0f19] border border-slate-800 p-3.5 space-y-3"
               >
                 <div className="space-y-0.5">
-                  <div className="text-xs sm:text-sm font-bold text-slate-100">
-                    إنشاء رمز دخول خاص لمستخدم محدد
+                  <div className="text-xs sm:text-sm font-bold text-slate-100 flex items-center gap-1.5">
+                    <Link2 className="h-4 w-4 text-cyan-400" />
+                    <span>إنشاء رابط دعوة خاص وكلمة سر لمهندس</span>
                   </div>
                   <p className="text-[11px] text-slate-400">
-                    أعطِ كل مهندس أو مستخدم رمزاً خاصاً به وتاريخ انتهاء اختياري — ويمكنك إيقافه وحده
-                    فوراً دون التأثير على الباقين.
+                    يحصل كل مهندس على رابط خاص وكلمة سر ابتدائية. يرتبط الرابط تلقائياً بأول جهاز
+                    يدخل منه ولا يمكن لأي مهندس الدخول لحساب زميله. كما تظهر هنا كلمة السر الفعلية لكل
+                    مهندس حتى لو قام بتعديلها من داخل حسابه.
                   </p>
                 </div>
 
@@ -858,7 +1123,7 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
                       maxLength={MAX_KEY_LABEL_LENGTH}
                       value={newKeyLabel}
                       onChange={(e) => setNewKeyLabel(e.target.value)}
-                      placeholder="اسم الشخص أو الموقع (مثلاً: م. أحمد)"
+                      placeholder="اسم المهندس أو الموقع (مثلاً: م. أحمد)"
                       className="w-full min-h-[42px] rounded-xl bg-[#111827] border border-slate-700/80 px-3 text-xs sm:text-sm text-slate-100 placeholder:text-slate-600 focus:border-emerald-400/70 outline-none"
                     />
                   </div>
@@ -868,14 +1133,14 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
                       type="text"
                       value={newKeyCode}
                       onChange={(e) => setNewKeyCode(e.target.value)}
-                      placeholder="رمز الدخول"
+                      placeholder="كلمة السر الابتدائية"
                       dir="ltr"
                       className="font-num flex-1 min-w-0 min-h-[42px] rounded-xl bg-[#111827] border border-slate-700/80 px-3 text-xs sm:text-sm text-emerald-300 focus:border-emerald-400/70 outline-none text-left"
                     />
                     <button
                       type="button"
                       onClick={() => setNewKeyCode(generateReadableAccessCode())}
-                      title="توليد رمز عشوائي"
+                      title="توليد كلمة سر عشوائية"
                       className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-[#111827] text-slate-300 hover:border-cyan-400/60 hover:text-cyan-300"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
@@ -903,118 +1168,426 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
                     className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white transition-colors whitespace-nowrap disabled:opacity-50"
                   >
                     <Plus className="h-4 w-4" />
-                    <span>إضافة رمز دخول</span>
+                    <span>إنشاء رابط وكلمة سر</span>
                   </button>
                 </div>
 
                 {lastCreatedKey && (
-                  <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/40 p-3 flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-xs text-emerald-100 space-y-0.5">
-                      <div>
-                        تم إنشاء رمز <strong>{lastCreatedKey.label}</strong> (انسخه الآن لأنه يُشفَّر
-                        ولا يُعرض مجدداً):
+                  <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/40 p-3.5 space-y-2.5">
+                    <div className="text-xs text-emerald-100 space-y-1">
+                      <div className="font-bold text-emerald-300">
+                        تم تجهيز حساب ورابط «{lastCreatedKey.label}» بنجاح:
                       </div>
-                      <div className="font-num text-sm font-bold text-emerald-300 select-all" dir="ltr">
-                        {lastCreatedKey.code}
-                        {lastCreatedKey.expiresAt ? `  (حتى ${lastCreatedKey.expiresAt})` : ''}
+                      <div className="text-[11px] text-slate-300 break-all font-num" dir="ltr">
+                        {lastCreatedKey.inviteUrl}
+                      </div>
+                      <div className="text-xs text-emerald-200">
+                        كلمة السر:{' '}
+                        <strong className="font-num text-emerald-300 select-all" dir="ltr">
+                          {lastCreatedKey.code}
+                        </strong>
+                        {lastCreatedKey.expiresAt ? ` · صالح حتى ${lastCreatedKey.expiresAt}` : ''}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        copyText(
-                          `رمز الدخول الخاص بك لتطبيق حصر الكميات:\n${lastCreatedKey.code}${
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => copyText(lastCreatedKey.inviteUrl, 'created_url')}
+                        className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-bold text-white"
+                      >
+                        {copiedId === 'created_url' ? (
+                          <Check className="h-3.5 w-3.5" />
+                        ) : (
+                          <Link2 className="h-3.5 w-3.5" />
+                        )}
+                        <span>{copiedId === 'created_url' ? 'تم نسخ الرابط' : 'نسخ الرابط فقط'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const msg = `مرحباً ${lastCreatedKey.label}،\nرابط الدخول الخاص بك لتطبيق حصر الكميات الهندسي:\n${lastCreatedKey.inviteUrl}\nكلمة السر الخاصة بك: ${lastCreatedKey.code}${
                             lastCreatedKey.expiresAt
                               ? `\nصالح حتى: ${lastCreatedKey.expiresAt}`
                               : ''
-                          }`,
-                          'personal'
-                        )
-                      }
-                      className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white"
-                    >
-                      {copiedPersonal ? (
-                        <Check className="h-3.5 w-3.5" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                      <span>{copiedPersonal ? 'تم النسخ' : 'نسخ لإرساله'}</span>
-                    </button>
+                          }\n(ملاحظة: يرتبط الرابط بجهازك فقط، ويمكنك تغيير كلمة السر من داخل التطبيق بعد الدخول).`;
+                          void shareInviteMessage(
+                            `دعوة تطبيق حصر الكميات — ${lastCreatedKey.label}`,
+                            msg,
+                            'created_msg'
+                          );
+                        }}
+                        className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white"
+                      >
+                        {copiedId === 'created_msg' ? (
+                          <Check className="h-3.5 w-3.5" />
+                        ) : (
+                          <Share2 className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {copiedId === 'created_msg'
+                            ? 'تم النسخ'
+                            : 'مشاركة الرابط + كلمة السر'}
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 )}
               </form>
 
-              <div className="space-y-2">
+              <div className="space-y-3">
                 {personalKeys.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-slate-800 py-6 px-4 text-center text-xs text-slate-400">
-                    لا توجد أكواد فردية بعد — يمكنك إضافة أشخاص محددين من النموذج أعلاه للتحكم بكل
-                    شخص بشكل مستقل.
+                    لا توجد روابط مهندسين بعد — أنشئ رابطاً من النموذج أعلاه لمشاركته مع أي مهندس
+                    ومتابعة جهازه وكلمة سره وحظره أو إلغاء رابطه مباشرة.
                   </div>
                 ) : (
                   personalKeys.map((k) => {
+                    const invite = k.linkToken ? inviteLinksMap[k.linkToken] : undefined;
                     const expired = isDateExpired(k.expiresAt);
+                    const isRevoked = invite?.revoked === true;
+                    const isBlockedState = invite ? invite.isBlocked || !invite.active : !k.active;
+                    const isActiveUsable = !isRevoked && !isBlockedState && !expired;
+                    const passVisible = !!visiblePassMap[k.id];
+                    const inviteUrl = k.linkToken ? buildInviteUrl(k.linkToken) : '';
+                    const isConfirmingRevoke = confirmRevokeKeyId === k.id;
+                    const isEditingPass = editingPassKeyId === k.id;
+
                     return (
                       <div
                         key={k.id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#0b0f19] border border-slate-800 px-3.5 py-2.5"
+                        className={`rounded-xl border p-3.5 space-y-3 transition-colors ${
+                          isRevoked
+                            ? 'bg-rose-950/30 border-rose-500/50'
+                            : isBlockedState
+                            ? 'bg-rose-950/20 border-rose-500/35'
+                            : 'bg-[#0b0f19] border-slate-800'
+                        }`}
                       >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <UserCheck
-                            className={`h-4 w-4 shrink-0 ${
-                              k.active && !expired ? 'text-emerald-400' : 'text-rose-400'
-                            }`}
-                          />
-                          <div className="min-w-0">
-                            <div className="text-xs sm:text-sm font-bold text-slate-100 truncate">
-                              {k.label}
-                            </div>
-                            <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2">
-                              <span
-                                className={
-                                  !k.active
-                                    ? 'text-rose-400 font-semibold'
-                                    : expired
-                                    ? 'text-amber-400 font-semibold'
-                                    : 'text-emerald-400 font-semibold'
-                                }
-                              >
-                                {!k.active ? 'موقوف' : expired ? 'منتهي الصلاحية' : 'مفعّل'}
-                              </span>
-                              {k.expiresAt && (
-                                <>
-                                  <span aria-hidden="true">·</span>
-                                  <span className="font-num">ينتهي: {k.expiresAt}</span>
-                                </>
+                        {/* Header: Engineer Name + Status + Action Buttons */}
+                        <div className="flex flex-wrap items-start justify-between gap-2.5">
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <div
+                              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${
+                                isActiveUsable
+                                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
+                                  : 'bg-rose-500/15 border-rose-500/40 text-rose-400'
+                              }`}
+                            >
+                              {isRevoked ? (
+                                <ShieldOff className="h-4 w-4" />
+                              ) : isBlockedState ? (
+                                <Ban className="h-4 w-4" />
+                              ) : (
+                                <UserCheck className="h-4 w-4" />
                               )}
                             </div>
+
+                            <div className="min-w-0">
+                              <div className="text-xs sm:text-sm font-bold text-slate-100 truncate">
+                                {k.label}
+                              </div>
+                              <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
+                                <span
+                                  className={
+                                    isRevoked || isBlockedState
+                                      ? 'text-rose-400 font-bold'
+                                      : expired
+                                      ? 'text-amber-400 font-semibold'
+                                      : 'text-emerald-400 font-semibold'
+                                  }
+                                >
+                                  {isRevoked
+                                    ? 'الرابط موقوف وملغى نهائياً'
+                                    : isBlockedState
+                                    ? 'حساب محظور مباشرة'
+                                    : expired
+                                    ? 'منتهي الصلاحية'
+                                    : 'مفعّل'}
+                                </span>
+
+                                {k.expiresAt && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-num">ينتهي: {k.expiresAt}</span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {!isRevoked && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleToggleAccountBlocked(k, invite)}
+                                className={`inline-flex items-center gap-1 min-h-[36px] px-3 rounded-lg text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-50 ${
+                                  isBlockedState
+                                    ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                                    : 'bg-rose-600 hover:bg-rose-500 text-white'
+                                }`}
+                              >
+                                <Ban className="h-3.5 w-3.5" />
+                                <span>{isBlockedState ? 'فك الحظر' : 'حظر الحساب مباشرة'}</span>
+                              </button>
+                            )}
+
+                            {!isRevoked && k.linkToken && !isConfirmingRevoke && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => setConfirmRevokeKeyId(k.id)}
+                                className="inline-flex items-center gap-1 min-h-[36px] px-3 rounded-lg border border-rose-500/45 bg-rose-500/12 text-xs font-bold text-rose-300 hover:bg-rose-500/25 transition-colors whitespace-nowrap disabled:opacity-50"
+                              >
+                                <ShieldOff className="h-3.5 w-3.5" />
+                                <span>إلغاء الرابط نهائياً</span>
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleDeletePersonalKey(k)}
+                              title="حذف السجل نهائياً"
+                              className="flex h-[36px] w-[36px] items-center justify-center rounded-lg border border-slate-700 bg-[#111827] text-slate-400 hover:border-rose-500/45 hover:text-rose-400 disabled:opacity-50"
+                              aria-label="حذف السجل"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleTogglePersonalKey(k)}
-                            className={`min-h-[36px] px-3 rounded-lg text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-50 ${
-                              k.active
-                                ? 'bg-amber-500/15 border border-amber-500/35 text-amber-300 hover:bg-amber-500/25'
-                                : 'bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/25'
-                            }`}
-                          >
-                            {k.active ? 'إيقاف الدخول' : 'تفعيل'}
-                          </button>
+                        {/* Two-step permanent revoke warning */}
+                        {isConfirmingRevoke && (
+                          <div className="rounded-lg bg-rose-500/15 border border-rose-500/50 p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="text-rose-200 font-semibold">
+                              تأكيد إلغاء الرابط نهائياً؟ سيتم إخراج «{k.label}» ولن يعمل الرابط مجدداً أبداً.
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleRevokeInviteLink(k, invite)}
+                                className="min-h-[32px] px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-bold text-white"
+                              >
+                                نعم، أوقف الرابط
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRevokeKeyId(null)}
+                                className="min-h-[32px] px-2.5 rounded-lg border border-slate-700 bg-[#111827] text-xs text-slate-300"
+                              >
+                                تراجع
+                              </button>
+                            </div>
+                          </div>
+                        )}
 
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleDeletePersonalKey(k)}
-                            title="حذف نهائي"
-                            className="flex h-[36px] w-[36px] items-center justify-center rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 disabled:opacity-50"
-                            aria-label="حذف"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
+                        {/* Engineer Details Grid: Current Password, Bound Device, Shareable Invite Link */}
+                        {k.linkToken && (
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-2 border-t border-slate-800/80 text-xs">
+                            {/* Current Password (Auto-decrypted for Owner + Change History Indicator) */}
+                            <div className="rounded-lg bg-[#111827] border border-slate-800/90 p-2.5 space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-semibold text-slate-400 flex items-center gap-1">
+                                  <KeyRound className="h-3.5 w-3.5 text-amber-400" />
+                                  <span>كلمة السر الحالية</span>
+                                  {invite?.passwordChangedByUser && (
+                                    <span className="text-[10px] text-cyan-400">
+                                      (عدّلها المهندس بنفسه)
+                                    </span>
+                                  )}
+                                </span>
+                                {!isRevoked && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isEditingPass) {
+                                        setEditingPassKeyId(null);
+                                      } else {
+                                        setEditingPassKeyId(k.id);
+                                        setDraftResetPass(invite?.decryptedPasscode || '');
+                                      }
+                                    }}
+                                    className="text-[11px] font-semibold text-cyan-400 hover:text-cyan-300"
+                                  >
+                                    {isEditingPass ? 'إلغاء' : 'تعديل'}
+                                  </button>
+                                )}
+                              </div>
+
+                              {isEditingPass ? (
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="text"
+                                    value={draftResetPass}
+                                    onChange={(e) => setDraftResetPass(e.target.value)}
+                                    placeholder="كلمة سر جديدة..."
+                                    dir="ltr"
+                                    className="font-num flex-1 min-w-0 min-h-[34px] rounded-lg bg-[#0b0f19] border border-slate-700 px-2.5 text-xs text-amber-200 focus:border-cyan-400/70 outline-none text-left"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={busy || draftResetPass.trim().length < 4}
+                                    onClick={() => handleOwnerResetPass(k)}
+                                    className="min-h-[34px] px-3 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-[11px] font-bold text-white disabled:opacity-50"
+                                  >
+                                    حفظ
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="flex items-center justify-between gap-2">
+                                  <span
+                                    className="font-num text-sm font-bold text-amber-300 select-all"
+                                    dir="ltr"
+                                  >
+                                    {invite?.decryptedPasscode
+                                      ? passVisible
+                                        ? invite.decryptedPasscode
+                                        : '••••••••'
+                                      : 'جارٍ فك التشفير...'}
+                                  </span>
+
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setVisiblePassMap((prev) => ({
+                                          ...prev,
+                                          [k.id]: !prev[k.id],
+                                        }))
+                                      }
+                                      className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-700 bg-[#0b0f19] text-slate-300 hover:text-white"
+                                      aria-label="إظهار أو إخفاء كلمة السر"
+                                    >
+                                      {passVisible ? (
+                                        <EyeOff className="h-3.5 w-3.5" />
+                                      ) : (
+                                        <Eye className="h-3.5 w-3.5" />
+                                      )}
+                                    </button>
+                                    {invite?.decryptedPasscode && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          copyText(invite.decryptedPasscode!, `pass_${k.id}`)
+                                        }
+                                        className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-700 bg-[#0b0f19] text-slate-300 hover:text-emerald-300"
+                                        aria-label="نسخ كلمة السر"
+                                      >
+                                        {copiedId === `pass_${k.id}` ? (
+                                          <Check className="h-3.5 w-3.5 text-emerald-400" />
+                                        ) : (
+                                          <Copy className="h-3.5 w-3.5" />
+                                        )}
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Bound Device Info */}
+                            <div className="rounded-lg bg-[#111827] border border-slate-800/90 p-2.5 space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-semibold text-slate-400 flex items-center gap-1">
+                                  <Smartphone className="h-3.5 w-3.5 text-emerald-400" />
+                                  <span>الجهاز المرتبط بالحساب</span>
+                                </span>
+                                {invite?.boundDeviceId && !isRevoked && (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => handleUnbindDevice(k)}
+                                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300 hover:text-amber-200"
+                                    title="فك ارتباط الجهاز لتمكين المهندس من الدخول من جهاز جديد"
+                                  >
+                                    <Unlink className="h-3 w-3" />
+                                    <span>فك الارتباط</span>
+                                  </button>
+                                )}
+                              </div>
+
+                              {invite?.boundDeviceId ? (
+                                <div className="space-y-0.5">
+                                  <div className="font-semibold text-slate-100 truncate">
+                                    {invite.boundDeviceName || 'جهاز مهندس'}
+                                  </div>
+                                  <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2">
+                                    <span className="font-num text-slate-500" dir="ltr">
+                                      {invite.boundDeviceId.slice(0, 10)}
+                                    </span>
+                                    {invite.lastUsedMs > 0 && (
+                                      <>
+                                        <span aria-hidden="true">·</span>
+                                        <span>
+                                          آخر دخول: {formatRelativeTime(invite.lastUsedMs, nowMs)}
+                                        </span>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="text-[11px] text-slate-400">
+                                  لم يدخل بعد — سيرتبط تلقائياً بأول جهاز يفتح الرابط
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Shareable Invite Link Strip */}
+                        {k.linkToken && !isRevoked && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#111827] border border-slate-800/80 px-3 py-2 text-[11px]">
+                            <span
+                              className="font-num text-cyan-300/90 truncate max-w-full sm:max-w-[60%]"
+                              dir="ltr"
+                            >
+                              {inviteUrl}
+                            </span>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => copyText(inviteUrl, `link_${k.id}`)}
+                                className="inline-flex items-center gap-1 min-h-[30px] px-2.5 rounded-md border border-cyan-500/35 bg-cyan-500/12 text-[11px] font-bold text-cyan-300 hover:bg-cyan-500/20"
+                              >
+                                {copiedId === `link_${k.id}` ? (
+                                  <Check className="h-3 w-3" />
+                                ) : (
+                                  <Copy className="h-3 w-3" />
+                                )}
+                                <span>
+                                  {copiedId === `link_${k.id}` ? 'تم نسخ الرابط' : 'نسخ الرابط'}
+                                </span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const msg = `مرحباً ${k.label}،\nرابط الدخول الخاص بك لتطبيق حصر الكميات الهندسي:\n${inviteUrl}${
+                                    invite?.decryptedPasscode
+                                      ? `\nكلمة السر: ${invite.decryptedPasscode}`
+                                      : ''
+                                  }\n(الرابط مخصّص لجهازك فقط، ويمكنك تغيير كلمة السر من داخل التطبيق).`;
+                                  void shareInviteMessage(
+                                    `رابط دخول — ${k.label}`,
+                                    msg,
+                                    `share_${k.id}`
+                                  );
+                                }}
+                                className="inline-flex items-center gap-1 min-h-[30px] px-2.5 rounded-md border border-emerald-500/35 bg-emerald-500/12 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/20"
+                              >
+                                <Share2 className="h-3 w-3" />
+                                <span>
+                                  {copiedId === `share_${k.id}` ? 'تم النسخ' : 'مشاركة'}
+                                </span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })
@@ -1092,21 +1665,44 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
 
 interface OwnerLoginModalProps {
   open: boolean;
+  accessState: AppAccessState;
   onClose: () => void;
   onSuccess: () => void;
 }
 
 export const OwnerLoginModal: React.FC<OwnerLoginModalProps> = ({
   open,
+  accessState,
   onClose,
   onSuccess,
 }) => {
+  const [ownerCode, setOwnerCode] = useState('');
+  const [showCode, setShowCode] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   if (!open) return null;
 
-  const handleLogin = async () => {
+  const handlePasscodeLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ownerCode.trim()) {
+      setError('أدخل رمز المالك أولاً.');
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    const ok = await verifyOwnerPasscode(ownerCode, accessState);
+    setLoading(false);
+    if (ok) {
+      setOwnerCode('');
+      onSuccess();
+      onClose();
+    } else {
+      setError('رمز المالك غير صحيح.');
+    }
+  };
+
+  const handleGoogleLogin = async () => {
     setLoading(true);
     setError(null);
     const res = await signInOwnerWithGoogle();
@@ -1148,10 +1744,42 @@ export const OwnerLoginModal: React.FC<OwnerLoginModalProps> = ({
           </button>
         </div>
 
-        <p className="text-xs leading-relaxed text-slate-300">
-          يتم التحقق عبر حساب Google الخاص بك فقط. بعد تسجيل الدخول على كمبيوترك أو موبايلك سيظهر
-          تبويب <strong>«كلمات السر»</strong> داخل التطبيق لديك حصراً ولن يظهر لأي مستخدم آخر.
-        </p>
+        <form onSubmit={handlePasscodeLogin} className="space-y-2.5">
+          <label className="text-xs font-semibold text-slate-300 block">
+            رمز المالك السري (أونلاين وأوفلاين)
+          </label>
+          <div className="relative">
+            <input
+              type={showCode ? 'text' : 'password'}
+              value={ownerCode}
+              onChange={(e) => setOwnerCode(e.target.value)}
+              placeholder="أدخل رمز المالك..."
+              dir="ltr"
+              className="font-num w-full min-h-[44px] rounded-xl bg-[#0b0f19] border border-slate-700/80 pl-10 pr-3.5 text-sm text-slate-100 placeholder:text-slate-600 focus:border-emerald-400/70 outline-none text-left"
+            />
+            <button
+              type="button"
+              onClick={() => setShowCode((v) => !v)}
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
+              aria-label="إظهار أو إخفاء الرمز"
+            >
+              {showCode ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            </button>
+          </div>
+          <button
+            type="submit"
+            disabled={loading || !ownerCode.trim()}
+            className="w-full min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-sm font-bold text-white transition-colors disabled:opacity-50"
+          >
+            {loading ? 'جارٍ التحقق...' : 'دخول المالك بالرمز'}
+          </button>
+        </form>
+
+        <div className="relative flex items-center py-1">
+          <div className="flex-grow border-t border-slate-800" />
+          <span className="shrink mx-3 text-[11px] text-slate-500">أو</span>
+          <div className="flex-grow border-t border-slate-800" />
+        </div>
 
         {error && (
           <div className="rounded-xl bg-rose-500/10 border border-rose-500/35 px-3.5 py-2.5 text-xs text-rose-300">
@@ -1162,10 +1790,10 @@ export const OwnerLoginModal: React.FC<OwnerLoginModalProps> = ({
         <button
           type="button"
           disabled={loading}
-          onClick={handleLogin}
-          className="w-full min-h-[46px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-sm font-bold text-white transition-colors disabled:opacity-50"
+          onClick={handleGoogleLogin}
+          className="w-full min-h-[44px] rounded-xl border border-slate-700 bg-[#0b0f19] hover:border-emerald-500/50 text-xs font-bold text-slate-200 transition-colors disabled:opacity-50"
         >
-          {loading ? 'جارٍ التحقق من الحساب...' : 'تسجيل الدخول بحساب Google للمالك'}
+          تسجيل الدخول بحساب Google للمالك
         </button>
       </div>
     </div>
@@ -1174,6 +1802,8 @@ export const OwnerLoginModal: React.FC<OwnerLoginModalProps> = ({
 
 interface AppPasscodeGateProps {
   accessState: AppAccessState;
+  activeInviteToken?: string | null;
+  inviteGateInfo?: InviteLinkGateInfo | null;
   revokedNotice?: string | null;
   onUnlocked: (result: PasscodeVerificationResult) => void;
   onOpenOwnerLogin: () => void;
@@ -1181,6 +1811,8 @@ interface AppPasscodeGateProps {
 
 export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
   accessState,
+  activeInviteToken,
+  inviteGateInfo,
   revokedNotice,
   onUnlocked,
   onOpenOwnerLogin,
@@ -1218,14 +1850,17 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
     e.preventDefault();
     if (cooldownUntil > Date.now() || checking) return;
     if (!code.trim()) {
-      setError('أدخل كلمة السر أو رمز الدخول أولاً.');
+      setError('أدخل كلمة السر أولاً.');
       return;
     }
 
     setChecking(true);
     setError(null);
     try {
-      const res = await verifyAccessPasscode(code, accessState);
+      const res = activeInviteToken
+        ? await verifyInviteLinkPasscode(code, activeInviteToken, accessState)
+        : await verifyAccessPasscode(code, accessState);
+
       if (res.ok) {
         setFailedAttempts(0);
         setCode('');
@@ -1239,7 +1874,7 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
           setFailedAttempts(0);
           setError('تم إدخال رمز خاطئ عدة مرات — يُرجى الانتظار 30 ثانية قبل المحاولة مجدداً.');
         } else {
-          setError(res.error || 'كلمة السر أو رمز الدخول غير صحيح.');
+          setError(res.error || 'كلمة السر غير صحيحة.');
         }
       }
     } finally {
@@ -1252,22 +1887,29 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
       <div className="w-full max-w-md rounded-2xl bg-[#111827] border border-slate-800 p-6 sm:p-8 shadow-2xl space-y-6">
         <div className="text-center space-y-3">
           <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 shadow-[0_0_24px_-8px_rgba(16,185,129,0.55)]">
-            <Lock className="h-7 w-7" />
+            {activeInviteToken ? <Link2 className="h-7 w-7" /> : <Lock className="h-7 w-7" />}
           </div>
           <div className="space-y-1">
             <h1 className="text-xl font-bold text-slate-100">حصر الكميات الهندسي — BOQ</h1>
             <p className="text-xs font-semibold text-cyan-400">{accessState.ownerSignature}</p>
           </div>
-          <p className="text-xs leading-relaxed text-slate-400">
-            هذا التطبيق محمي بحقوق الملكية وكلمة السر. أدخل كلمة السر أو رمز الدخول الخاص بك
-            للمتابعة (يعمل حتى بدون اتصال بالإنترنت).
-          </p>
+          {activeInviteToken ? (
+            <div className="rounded-xl bg-cyan-500/10 border border-cyan-500/35 px-3 py-2 text-xs text-cyan-200 leading-relaxed">
+              دخول حساب المهندس عبر رابط الدعوة الخاص (يرتبط بهذا الجهاز فقط)
+              {inviteGateInfo?.expiresAt ? ` · صالح حتى ${inviteGateInfo.expiresAt}` : ''}
+            </div>
+          ) : (
+            <p className="text-xs leading-relaxed text-slate-400">
+              هذا التطبيق محمي بحقوق الملكية وكلمة السر. أدخل كلمة السر أو رمز الدخول الخاص بك
+              للمتابعة (يعمل حتى بدون اتصال بالإنترنت).
+            </p>
+          )}
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-slate-300">
-              كلمة السر أو رمز الدخول الخاص
+              {activeInviteToken ? 'كلمة سر حسابك الخاص' : 'كلمة السر أو رمز الدخول الخاص'}
             </label>
             <div className="relative">
               <input
@@ -1366,12 +2008,14 @@ interface AppPausedScreenProps {
   message: string;
   ownerSignature: string;
   onSecretOwnerTrigger: () => void;
+  onOpenOwnerLogin?: () => void;
 }
 
 export const AppPausedScreen: React.FC<AppPausedScreenProps> = ({
   message,
   ownerSignature,
   onSecretOwnerTrigger,
+  onOpenOwnerLogin,
 }) => {
   return (
     <div className="min-h-screen bg-[#0b0f19] text-slate-100 flex items-center justify-center p-6">
@@ -1386,9 +2030,260 @@ export const AppPausedScreen: React.FC<AppPausedScreenProps> = ({
         </button>
         <h1 className="text-xl font-bold text-slate-100">التطبيق متوقف مؤقتاً</h1>
         <p className="text-sm leading-relaxed text-slate-300">{message}</p>
-        <div className="pt-4 border-t border-slate-800/80 text-xs font-semibold text-cyan-400">
-          {ownerSignature}
+        <div className="pt-4 border-t border-slate-800/80 space-y-2">
+          <div className="text-xs font-semibold text-cyan-400">{ownerSignature}</div>
+          {onOpenOwnerLogin && (
+            <button
+              type="button"
+              onClick={onOpenOwnerLogin}
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-emerald-300 transition-colors"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span>دخول المالك</span>
+            </button>
+          )}
         </div>
+      </div>
+    </div>
+  );
+};
+
+interface InviteLinkStatusScreenProps {
+  status: InviteLinkGateStatus;
+  expiresAt?: string;
+  boundDeviceName?: string;
+  ownerSignature: string;
+  onOpenOwnerLogin: () => void;
+}
+
+export const InviteLinkStatusScreen: React.FC<InviteLinkStatusScreenProps> = ({
+  status,
+  expiresAt,
+  boundDeviceName,
+  ownerSignature,
+  onOpenOwnerLogin,
+}) => {
+  const details: Record<
+    Exclude<InviteLinkGateStatus, 'loading' | 'ready'>,
+    { title: string; message: string; isWrongDevice?: boolean }
+  > = {
+    revoked: {
+      title: 'الرابط موقوف وملغى نهائياً',
+      message:
+        'تم إلغاء وإيقاف رابط الدعوة هذا نهائياً من قِبل مالك التطبيق. لم يعد بالإمكان الدخول عبر هذا الرابط مجدداً.',
+    },
+    blocked: {
+      title: 'تم حظر هذا الحساب',
+      message:
+        'تم حظر حسابك وإيقاف صلاحية دخولك مباشرة من قِبل مالك التطبيق. تواصل مع المسؤول لمراجعة الحساب.',
+    },
+    paused: {
+      title: 'الحساب موقوف مؤقتاً',
+      message: 'تم إيقاف صلاحية دخول هذا الحساب مؤقتاً من قِبل مالك التطبيق.',
+    },
+    expired: {
+      title: 'انتهت صلاحية رابط الدعوة',
+      message: expiresAt
+        ? `انتهت صلاحية هذا الرابط بتاريخ ${expiresAt}. تواصل مع المالك لتجديده.`
+        : 'انتهت مدة صلاحية هذا الرابط. تواصل مع المالك لتجديده.',
+    },
+    wrong_device: {
+      title: 'هذا الحساب مرتبط بجهاز آخر',
+      message: boundDeviceName
+        ? `حساب المهندس هذا مرتبط بالجهاز "${boundDeviceName}" ولا يمكن فتحه أو الدخول إليه من جهاز ثانٍ.`
+        : 'حساب المهندس هذا مرتبط بجهاز آخر بالفعل ولا يمكن استخدامه من جهاز مختلف.',
+      isWrongDevice: true,
+    },
+    not_found: {
+      title: 'رابط الدعوة غير صالح',
+      message: 'تعذر العثور على هذا الرابط أو تم حذفه من قِبل مالك التطبيق.',
+    },
+  };
+
+  if (status === 'loading' || status === 'ready') return null;
+  const info = details[status];
+
+  return (
+    <div className="min-h-screen bg-[#0b0f19] text-slate-100 flex items-center justify-center p-6">
+      <div className="w-full max-w-md rounded-2xl bg-[#111827] border border-rose-500/45 p-8 text-center space-y-4 shadow-2xl">
+        <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-rose-500/15 border border-rose-500/45 text-rose-400">
+          {info.isWrongDevice ? <Smartphone className="h-7 w-7" /> : <ShieldOff className="h-7 w-7" />}
+        </div>
+        <h1 className="text-xl font-bold text-slate-100">{info.title}</h1>
+        <p className="text-sm leading-relaxed text-slate-300">{info.message}</p>
+        <div className="pt-4 border-t border-slate-800/80 space-y-2">
+          <p className="text-xs font-semibold text-cyan-400">{ownerSignature}</p>
+          <button
+            type="button"
+            onClick={onOpenOwnerLogin}
+            className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-emerald-300 transition-colors"
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            <span>دخول المالك</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface EngineerPasswordChangeModalProps {
+  open: boolean;
+  linkToken: string;
+  onClose: () => void;
+  onSuccess: () => void;
+}
+
+export const EngineerPasswordChangeModal: React.FC<EngineerPasswordChangeModalProps> = ({
+  open,
+  linkToken,
+  onClose,
+  onSuccess,
+}) => {
+  const [currentPasscode, setCurrentPasscode] = useState('');
+  const [newPasscode, setNewPasscode] = useState('');
+  const [confirmPasscode, setConfirmPasscode] = useState('');
+  const [showCurrent, setShowCurrent] = useState(false);
+  const [showNew, setShowNew] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  if (!open) return null;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (!currentPasscode.trim()) {
+      setError('أدخل كلمة السر الحالية أولاً.');
+      return;
+    }
+    if (newPasscode.trim().length < 4) {
+      setError('يجب أن تتكون كلمة السر الجديدة من 4 أحرف أو أرقام على الأقل.');
+      return;
+    }
+    if (newPasscode.trim() !== confirmPasscode.trim()) {
+      setError('تأكيد كلمة السر الجديدة غير متطابق.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await changeOwnInvitePassword({
+        linkToken,
+        currentPasscode,
+        newPasscode,
+      });
+      setCurrentPasscode('');
+      setNewPasscode('');
+      setConfirmPasscode('');
+      onSuccess();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر تحديث كلمة السر.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="w-full max-w-sm rounded-2xl bg-[#111827] border border-slate-700/80 p-6 shadow-2xl space-y-4"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-cyan-500/15 border border-cyan-500/35 text-cyan-400">
+              <KeyRound className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-slate-100">تعديل كلمة السر الخاصة بي</h3>
+              <p className="text-xs text-slate-400">
+                غيّر كلمة سر حسابك الخاص في أي وقت لحماية حسابك
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+            aria-label="إغلاق"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-3">
+          <div className="space-y-1">
+            <label className="text-xs font-semibold text-slate-300">كلمة السر الحالية</label>
+            <div className="relative">
+              <input
+                type={showCurrent ? 'text' : 'password'}
+                value={currentPasscode}
+                onChange={(e) => setCurrentPasscode(e.target.value)}
+                placeholder="أدخل كلمة السر الحالية..."
+                dir="ltr"
+                className="font-num w-full min-h-[42px] rounded-xl bg-[#0b0f19] border border-slate-700/80 pl-10 pr-3.5 text-sm text-slate-100 focus:border-cyan-400/70 outline-none text-left"
+              />
+              <button
+                type="button"
+                onClick={() => setShowCurrent((v) => !v)}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
+                aria-label="إظهار أو إخفاء كلمة السر الحالية"
+              >
+                {showCurrent ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label className="text-xs font-semibold text-slate-300">كلمة السر الجديدة</label>
+            <div className="relative">
+              <input
+                type={showNew ? 'text' : 'password'}
+                value={newPasscode}
+                onChange={(e) => setNewPasscode(e.target.value)}
+                placeholder="4 أحرف أو أرقام على الأقل..."
+                dir="ltr"
+                className="font-num w-full min-h-[42px] rounded-xl bg-[#0b0f19] border border-slate-700/80 pl-10 pr-3.5 text-sm text-emerald-300 focus:border-emerald-400/70 outline-none text-left"
+              />
+              <button
+                type="button"
+                onClick={() => setShowNew((v) => !v)}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
+                aria-label="إظهار أو إخفاء كلمة السر الجديدة"
+              >
+                {showNew ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label className="text-xs font-semibold text-slate-300">تأكيد كلمة السر الجديدة</label>
+            <input
+              type={showNew ? 'text' : 'password'}
+              value={confirmPasscode}
+              onChange={(e) => setConfirmPasscode(e.target.value)}
+              placeholder="أعد كتابة كلمة السر الجديدة..."
+              dir="ltr"
+              className="font-num w-full min-h-[42px] rounded-xl bg-[#0b0f19] border border-slate-700/80 px-3.5 text-sm text-emerald-300 focus:border-emerald-400/70 outline-none text-left"
+            />
+          </div>
+
+          {error && (
+            <div className="rounded-xl bg-rose-500/10 border border-rose-500/35 px-3.5 py-2.5 text-xs text-rose-300">
+              {error}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={saving}
+            className="w-full min-h-[44px] rounded-xl bg-cyan-600 hover:bg-cyan-500 text-sm font-bold text-white transition-colors disabled:opacity-50"
+          >
+            {saving ? 'جارٍ الحفظ...' : 'تحديث كلمة السر الخاصة بي'}
+          </button>
+        </form>
       </div>
     </div>
   );
