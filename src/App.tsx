@@ -9,6 +9,7 @@ import {
   Download,
   Edit3,
   FileSpreadsheet,
+  KeyRound,
   Lock,
   Plus,
   RotateCcw,
@@ -24,8 +25,8 @@ import {
   AppPasscodeGate,
   AppPausedScreen,
   DeviceBlockedScreen,
-  OwnerControlBar,
   OwnerLoginModal,
+  PasswordsAdminView,
 } from './components/OwnerAccessControl';
 import { PricingView } from './components/PricingView';
 import { ProjectsRegistryView } from './components/ProjectsRegistryView';
@@ -35,6 +36,9 @@ import { TrashDrawer } from './components/TrashDrawer';
 import { exportProjectToExcel } from './services/excelExportService';
 import {
   type AppAccessState,
+  fetchAccessControlFromServer,
+  fetchCurrentDeviceBlockedFromServer,
+  fetchPersonalPassStatusFromServer,
   loadCachedAccessState,
   loadCachedDeviceBlocked,
   type PasscodeVerificationResult,
@@ -47,7 +51,7 @@ import { createBlankProject, createNewBlock, storageService } from './services/s
 import { AppWorkspaceState, Block, Floor, Project, Space, TrashItem } from './types/boq';
 import { createId } from './utils/calculations';
 
-type ActiveTab = 'survey' | 'summary' | 'pricing' | 'registry';
+type ActiveTab = 'survey' | 'summary' | 'pricing' | 'registry' | 'passwords';
 
 interface ToastMessage {
   id: string;
@@ -89,13 +93,25 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const secretTapCountRef = useRef<number>(0);
   const secretTapTimerRef = useRef<number | null>(null);
+  const unlockedSessionRef = useRef(unlockedSession);
+
+  useEffect(() => {
+    unlockedSessionRef.current = unlockedSession;
+  }, [unlockedSession]);
 
   // Instant 100% offline auto-save on every state change
   useEffect(() => {
     storageService.save(workspace);
   }, [workspace]);
 
-  // Subscribe to Firebase owner auth, global remote access control, and current device presence/block status
+  // Ensure non-owners can never remain on the owner-only passwords tab
+  useEffect(() => {
+    if (!isOwner && activeTab === 'passwords') {
+      setActiveTab('survey');
+    }
+  }, [isOwner, activeTab]);
+
+  // Subscribe to Firebase owner auth, global remote access control, and current device silent presence/block status
   useEffect(() => {
     const unsubAuth = subscribeToOwnerAuth((_user, ownerFlag) => {
       setIsOwner(ownerFlag);
@@ -110,6 +126,60 @@ export default function App() {
       }
     });
 
+    // Force fresh server sync immediately on reconnect (offline -> online) or tab resume
+    // so users who were offline during a "Force Logout All" are kicked out immediately with password prompt
+    const syncFromServerOnReconnect = async () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+      const [freshPolicy, freshBlocked] = await Promise.all([
+        fetchAccessControlFromServer(),
+        fetchCurrentDeviceBlockedFromServer(),
+      ]);
+
+      if (freshBlocked === true) {
+        setIsDeviceBlocked(true);
+        setUnlockedSession(null);
+        return;
+      }
+      if (freshBlocked === false) {
+        setIsDeviceBlocked(false);
+      }
+
+      if (freshPolicy) {
+        setAccessState(freshPolicy);
+        const currentSession = unlockedSessionRef.current;
+        if (currentSession && freshPolicy.passcodeVersion > currentSession.version) {
+          setUnlockedSession(null);
+          setRevokedNotice('تم إخراج جميع المستخدمين من التطبيق — يُرجى إدخال كلمة السر للمتابعة.');
+          return;
+        }
+      }
+
+      const currentSession = unlockedSessionRef.current;
+      if (currentSession?.mode === 'personal' && currentSession.passLookupId) {
+        const passCheck = await fetchPersonalPassStatusFromServer(currentSession.passLookupId);
+        if (passCheck.revoked) {
+          setUnlockedSession(null);
+          setRevokedNotice(
+            passCheck.reason || 'تم إخراجك من التطبيق — يُرجى إدخال كلمة السر للمتابعة.'
+          );
+        }
+      }
+    };
+
+    const handleOnline = () => {
+      void syncFromServerOnReconnect();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void syncFromServerOnReconnect();
+      }
+    };
+
+    void syncFromServerOnReconnect();
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibility);
+
     // Optional secret URL query (?owner=1) for quick activation on owner's device
     if (typeof window !== 'undefined' && window.location.search.includes('owner=1')) {
       setOwnerLoginOpen(true);
@@ -119,15 +189,17 @@ export default function App() {
       unsubAuth();
       unsubAccess();
       unsubDevice();
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, []);
 
-  // Immediately lock active sessions whenever owner bumps passcodeVersion or rotates master password
+  // Immediately lock active sessions whenever owner clicks "إخراج جميع المستخدمين" or changes password
   useEffect(() => {
     if (!unlockedSession) return;
     if (accessState.passcodeVersion > unlockedSession.version) {
       setUnlockedSession(null);
-      setRevokedNotice('تم تحديث كلمة السر أو إغلاق الجلسات من قِبل المالك — أدخل الرمز مجدداً.');
+      setRevokedNotice('تم إخراج جميع المستخدمين من التطبيق — يُرجى إدخال كلمة السر للمتابعة.');
     }
   }, [accessState.passcodeVersion, unlockedSession]);
 
@@ -706,6 +778,11 @@ export default function App() {
     });
   };
 
+  const handleOwnerLoginSuccess = () => {
+    setActiveTab('passwords');
+    showToast('تم تفعيل لوحة «كلمات السر» الخاصة بحسابك على هذا الجهاز');
+  };
+
   // Enforce per-device permanent block (works real-time online AND cached offline)
   if (isDeviceBlocked && !isOwner) {
     return (
@@ -717,7 +794,7 @@ export default function App() {
         <OwnerLoginModal
           open={ownerLoginOpen}
           onClose={() => setOwnerLoginOpen(false)}
-          onSuccess={() => showToast('تم تفعيل لوحة تحكم المالك على جهازك')}
+          onSuccess={handleOwnerLoginSuccess}
         />
       </>
     );
@@ -735,7 +812,7 @@ export default function App() {
         <OwnerLoginModal
           open={ownerLoginOpen}
           onClose={() => setOwnerLoginOpen(false)}
-          onSuccess={() => showToast('تم تفعيل لوحة تحكم المالك على جهازك')}
+          onSuccess={handleOwnerLoginSuccess}
         />
       </>
     );
@@ -754,7 +831,7 @@ export default function App() {
         <OwnerLoginModal
           open={ownerLoginOpen}
           onClose={() => setOwnerLoginOpen(false)}
-          onSuccess={() => showToast('تم تفعيل لوحة تحكم المالك على جهازك')}
+          onSuccess={handleOwnerLoginSuccess}
         />
       </>
     );
@@ -835,6 +912,20 @@ export default function App() {
             >
               المحذوفات{workspace.trash.length > 0 ? ` (${workspace.trash.length})` : ''}
             </button>
+            {isOwner && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('passwords')}
+                className={`inline-flex items-center gap-1.5 py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                  activeTab === 'passwords'
+                    ? 'border-amber-400 text-amber-300 font-bold'
+                    : 'border-transparent text-amber-400/85 hover:text-amber-300'
+                }`}
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                <span>كلمات السر</span>
+              </button>
+            )}
           </nav>
 
           {/* Zone 3: Single primary action CTA */}
@@ -853,16 +944,8 @@ export default function App() {
 
       {/* Main Content Container */}
       <main className="mx-auto max-w-7xl px-3.5 sm:px-6 pt-4 sm:pt-5 space-y-5">
-        {/* Owner-Only Remote ON/OFF Control Panel (strictly invisible to non-owners) */}
-        {isOwner && (
-          <OwnerControlBar
-            accessState={accessState}
-            onStatusChanged={(msg) => showToast(msg)}
-          />
-        )}
-
         {/* Compact Mobile-First Project & Quick Actions Bar */}
-        {activeTab !== 'registry' && (
+        {activeTab !== 'registry' && activeTab !== 'passwords' && (
           <section className="rounded-2xl bg-[#111827] border border-slate-800/90 overflow-hidden">
             {/* Always-visible 1-row summary bar */}
             <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 sm:px-5 py-3">
@@ -1155,6 +1238,14 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'passwords' && isOwner && (
+          <PasswordsAdminView
+            accessState={accessState}
+            onStatusChanged={(msg) => showToast(msg)}
+            onSignedOut={() => setActiveTab('survey')}
+          />
+        )}
+
         {/* Intellectual Property & Ownership Attribution Footer */}
         <footer className="pt-4 pb-2 border-t border-slate-800/70 text-center">
           <p className="text-[11px] font-medium text-slate-500">
@@ -1163,9 +1254,9 @@ export default function App() {
         </footer>
       </main>
 
-      {/* Mobile Bottom Navigation Bar (5 thumb-zone destinations, compact height) */}
+      {/* Mobile Bottom Navigation Bar (5 destinations normally; 6th "كلمات السر" tab exclusively for owner) */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-slate-800/90 bg-[#0b0f19]/95 backdrop-blur-md pb-safe">
-        <div className="grid grid-cols-5 h-14 items-center">
+        <div className={`grid ${isOwner ? 'grid-cols-6' : 'grid-cols-5'} h-14 items-center`}>
           <button
             type="button"
             onClick={() => setActiveTab('survey')}
@@ -1222,6 +1313,19 @@ export default function App() {
               السلة{workspace.trash.length > 0 ? ` (${workspace.trash.length})` : ''}
             </span>
           </button>
+
+          {isOwner && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('passwords')}
+              className={`flex flex-col items-center justify-center gap-0.5 h-full transition-colors ${
+                activeTab === 'passwords' ? 'text-amber-400' : 'text-amber-400/75'
+              }`}
+            >
+              <KeyRound className="h-5 w-5" />
+              <span className="text-[10px] font-semibold">كلمات السر</span>
+            </button>
+          )}
         </div>
       </nav>
 
@@ -1275,7 +1379,7 @@ export default function App() {
       <OwnerLoginModal
         open={ownerLoginOpen}
         onClose={() => setOwnerLoginOpen(false)}
-        onSuccess={() => showToast('تم تفعيل لوحة تحكم المالك على جهازك بنجاح')}
+        onSuccess={handleOwnerLoginSuccess}
       />
 
       {/* Non-intrusive Offline Indicator */}

@@ -290,8 +290,8 @@ service cloud.firestore {
     match /devices/{deviceId} {
       // Single-doc get by exact random dev_<16hex> ID (for self-block check) or owner
       allow get: if isValidDeviceId(deviceId);
-      // Only verified owner can list all connected devices
-      allow list: if isOwnerAdmin() && resource.data.deviceName is string;
+      // Only verified owner can list all connected devices (matches client `where('platform', 'in', ...)`)
+      allow list: if isOwnerAdmin() && resource.data.platform in ['mobile', 'tablet', 'desktop'];
 
       // Initial device registration: strictly unblocked, empty label, server timestamps
       allow create: if isValidDeviceId(deviceId)

@@ -2,8 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   Ban,
   Check,
-  ChevronDown,
-  ChevronUp,
   Copy,
   Copyright,
   Edit3,
@@ -22,6 +20,7 @@ import {
   Tablet,
   Trash2,
   UserCheck,
+  UserX,
   Users,
   X,
 } from 'lucide-react';
@@ -36,6 +35,7 @@ import {
   MAX_KEY_LABEL_LENGTH,
   MAX_PAUSE_MESSAGE_LENGTH,
   MAX_SIGNATURE_LENGTH,
+  OWNER_EMAIL,
   OwnerAccessKeyRecord,
   PasscodeVerificationResult,
   renameDeviceLabel,
@@ -50,11 +50,11 @@ import {
 } from '../services/firebaseService';
 import { generateReadableAccessCode, isDateExpired } from '../utils/passcodeCrypto';
 
-type OwnerPanelTab = 'devices' | 'passcode' | 'users' | 'copyright' | 'general';
+type AdminDetailTab = 'devices' | 'users' | 'settings';
 
-function formatRelativeTime(ms: number): string {
+function formatRelativeTime(ms: number, nowMs: number): string {
   if (!ms) return 'غير معروف';
-  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  const diffSec = Math.max(0, Math.floor((nowMs - ms) / 1000));
   if (diffSec < 60) return 'الآن';
   const diffMin = Math.floor(diffSec / 60);
   if (diffMin < 60) return `منذ ${diffMin} دقيقة`;
@@ -63,39 +63,35 @@ function formatRelativeTime(ms: number): string {
   return new Date(ms).toLocaleDateString('ar-EG', { month: 'short', day: 'numeric' });
 }
 
-interface OwnerControlBarProps {
+interface PasswordsAdminViewProps {
   accessState: AppAccessState;
   onStatusChanged: (msg: string) => void;
+  onSignedOut: () => void;
 }
 
-export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
+export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
   accessState,
   onStatusChanged,
+  onSignedOut,
 }) => {
-  const [panelOpen, setPanelOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<OwnerPanelTab>('devices');
+  const [detailTab, setDetailTab] = useState<AdminDetailTab>('devices');
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // Connected devices state
+  // Silent connected devices state
   const [devices, setDevices] = useState<DeviceSessionRecord[]>([]);
   const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
   const [deviceLabelDraft, setDeviceLabelDraft] = useState('');
   const localDeviceId = getOrCreateLocalDeviceId();
 
-  // General tab state
-  const [draftMessage, setDraftMessage] = useState(accessState.pauseMessage);
-
-  // Copyright tab state
-  const [draftSignature, setDraftSignature] = useState(accessState.ownerSignature);
-
-  // Master passcode tab state
+  // Master password control state
   const [newMasterCode, setNewMasterCode] = useState('');
   const [showMasterCode, setShowMasterCode] = useState(true);
   const [lastSavedMasterCode, setLastSavedMasterCode] = useState<string | null>(null);
   const [copiedMaster, setCopiedMaster] = useState(false);
 
-  // Personal access keys tab state
+  // Personal access keys state
   const [personalKeys, setPersonalKeys] = useState<OwnerAccessKeyRecord[]>([]);
   const [newKeyLabel, setNewKeyLabel] = useState('');
   const [newKeyCode, setNewKeyCode] = useState(() => generateReadableAccessCode());
@@ -107,6 +103,10 @@ export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
   } | null>(null);
   const [copiedPersonal, setCopiedPersonal] = useState(false);
 
+  // Copyright & pause message state
+  const [draftMessage, setDraftMessage] = useState(accessState.pauseMessage);
+  const [draftSignature, setDraftSignature] = useState(accessState.ownerSignature);
+
   useEffect(() => {
     setDraftMessage(accessState.pauseMessage);
   }, [accessState.pauseMessage]);
@@ -114,6 +114,12 @@ export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
   useEffect(() => {
     setDraftSignature(accessState.ownerSignature);
   }, [accessState.ownerSignature]);
+
+  // Live 30s clock tick so "متصل الآن" & relative times stay accurate
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     const unsubKeys = subscribeToOwnerAccessKeys((list) => {
@@ -144,6 +150,25 @@ export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
     }
   };
 
+  // Force logout ALL users immediately (online now + offline upon reconnect)
+  const handleKickOutAllUsers = async () => {
+    setBusy(true);
+    setErrorText(null);
+    try {
+      await saveAccessControlPolicy(accessState, {
+        passcodeEnabled: true,
+        bumpVersion: true,
+      });
+      onStatusChanged(
+        'تم إخراج جميع المستخدمين فوراً — وسيُطلب منهم إدخال كلمة السر (وكل من كان أوفلاين سيُخرَج فور اتصاله)'
+      );
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : 'تعذر تنفيذ أمر إخراج المستخدمين.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleToggleApp = async () => {
     setBusy(true);
     setErrorText(null);
@@ -153,7 +178,7 @@ export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
       onStatusChanged(
         nextActive
           ? 'تم تشغيل التطبيق للجميع بنجاح'
-          : 'تم إيقاف التطبيق عن جميع المستخدمين (باستثناء جهازك)'
+          : 'تم إيقاف التطبيق عن جميع المستخدمين (باستثناء أجهزتك)'
       );
     } catch (err) {
       setErrorText(
@@ -164,37 +189,9 @@ export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
     }
   };
 
-  const handleSaveMessage = async () => {
-    setBusy(true);
-    setErrorText(null);
-    try {
-      await saveAccessControlPolicy(accessState, { pauseMessage: draftMessage });
-      onStatusChanged('تم حفظ رسالة الإيقاف المخصّصة');
-    } catch (err) {
-      setErrorText(err instanceof Error ? err.message : 'تعذر حفظ الرسالة.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleForceLockAllSessions = async () => {
-    setBusy(true);
-    setErrorText(null);
-    try {
-      await saveAccessControlPolicy(accessState, { bumpVersion: true });
-      onStatusChanged('تم إغلاق جميع الجلسات المفتوحة — سيُطلب الرمز مجدداً من الجميع');
-    } catch (err) {
-      setErrorText(err instanceof Error ? err.message : 'تعذر تنفيذ الأمر.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleTogglePasscodeLock = async () => {
     const nextEnabled = !accessState.passcodeEnabled;
     if (nextEnabled && !accessState.passcodeHash && personalKeys.length === 0) {
-      setPanelOpen(true);
-      setActiveTab('passcode');
       setErrorText('عيّن كلمة سر عامة أو أضف رمز دخول لمستخدم واحد على الأقل قبل تفعيل القفل.');
       return;
     }
@@ -207,7 +204,7 @@ export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
       });
       onStatusChanged(
         nextEnabled
-          ? 'تم تفعيل قفل كلمة السر (يعمل أونلاين وأوفلاين على جميع الأجهزة)'
+          ? 'تم تفعيل قفل كلمة السر (أونلاين وأوفلاين) على جميع الأجهزة'
           : 'تم تعطيل قفل كلمة السر — التطبيق مفتوح الآن بدون رمز'
       );
     } catch (err) {
@@ -233,7 +230,9 @@ export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
       });
       setLastSavedMasterCode(trimmed);
       setNewMasterCode('');
-      onStatusChanged('تم تعديل وحفظ كلمة السر الجديدة وتفعيل القفل فوراً');
+      onStatusChanged(
+        'تم حفظ كلمة السر الجديدة وإخراج جميع المستخدمين تلقائياً لإدخال كلمة السر الجديدة'
+      );
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : 'تعذر حفظ كلمة السر.');
     } finally {
@@ -250,7 +249,7 @@ export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
         passcodeEnabled: personalKeys.length > 0 ? accessState.passcodeEnabled : false,
       });
       setLastSavedMasterCode(null);
-      onStatusChanged('تم إلغاء كلمة السر العامة (يبقى الدخول عبر أكواد المستخدمين الفردية فقط)');
+      onStatusChanged('تم إلغاء كلمة السر العامة (يبقى الدخول عبر الأكواد الفردية فقط)');
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : 'تعذر إلغاء كلمة السر العامة.');
     } finally {
@@ -383,263 +382,331 @@ export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
     }
   };
 
-  const handleSignOut = async () => {
-    await signOutOwner();
-    onStatusChanged('تم إخفاء لوحة المالك وتسجيل الخروج');
+  const handleSaveMessage = async () => {
+    setBusy(true);
+    setErrorText(null);
+    try {
+      await saveAccessControlPolicy(accessState, { pauseMessage: draftMessage });
+      onStatusChanged('تم حفظ رسالة الإيقاف المخصّصة');
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : 'تعذر حفظ الرسالة.');
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const onlineDevicesCount = devices.filter((d) => d.isCurrentlyConnected).length;
-  const blockedDevicesCount = devices.filter((d) => d.isBlocked).length;
+  const handleSignOut = async () => {
+    await signOutOwner();
+    onSignedOut();
+    onStatusChanged('تم تسجيل الخروج وإخفاء لوحة كلمات السر عن هذا الجهاز');
+  };
+
+  const liveDevices = devices.map((d) => ({
+    ...d,
+    isLiveNow: !d.isBlocked && d.isOnline && d.lastSeenMs > 0 && nowMs - d.lastSeenMs < 180_000,
+  }));
+  const onlineCount = liveDevices.filter((d) => d.isLiveNow).length;
+  const blockedCount = liveDevices.filter((d) => d.isBlocked).length;
+  const otherDevicesCount = liveDevices.filter((d) => d.id !== localDeviceId).length;
 
   return (
-    <div
-      className={`rounded-2xl border overflow-hidden transition-colors ${
-        accessState.isActive
-          ? 'bg-[#111827] border-emerald-500/40'
-          : 'bg-rose-950/35 border-rose-500/60'
-      }`}
-    >
-      {/* Compact 1-Row Owner Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 p-3.5 sm:px-4">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${
-              accessState.isActive
-                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
-                : 'bg-rose-500/20 border-rose-500/50 text-rose-300'
-            }`}
-          >
-            <ShieldCheck className="h-5 w-5" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-              <span className="text-xs sm:text-sm font-bold text-slate-100">
-                لوحة المالك والحماية
-              </span>
-              <span
-                className={`text-[11px] font-semibold ${
-                  accessState.isActive ? 'text-emerald-400' : 'text-rose-400'
-                }`}
-              >
-                {accessState.isActive ? 'يعمل' : 'متوقف'}
-              </span>
-              <span className="text-slate-600" aria-hidden="true">
-                ·
-              </span>
-              <span
-                className={`text-[11px] font-semibold ${
-                  accessState.passcodeEnabled ? 'text-cyan-400' : 'text-amber-400'
-                }`}
-              >
-                {accessState.passcodeEnabled ? 'القفل مفعّل' : 'بدون قفل'}
-              </span>
-              <span className="text-slate-600" aria-hidden="true">
-                ·
-              </span>
-              <span
-                className={`text-[11px] font-medium ${
-                  accessState.synced ? 'text-emerald-400/90' : 'text-slate-400'
-                }`}
-              >
-                {accessState.synced ? 'متزامن مع السحابة' : 'جارٍ الاتصال بالسحابة...'}
-              </span>
+    <div className="space-y-4">
+      {/* Owner-Only Header Card */}
+      <section className="rounded-2xl bg-[#111827] border border-emerald-500/35 p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-400">
+              <KeyRound className="h-5 w-5" />
             </div>
-            <p className="text-[11px] text-slate-400 truncate">
-              <strong className="font-num text-emerald-400">{onlineDevicesCount}</strong> متصل الآن
-              {' · '}
-              <strong className="font-num text-slate-200">{devices.length}</strong> جهاز مسجّل
-              {blockedDevicesCount > 0 && (
-                <>
-                  {' · '}
-                  <strong className="font-num text-rose-400">{blockedDevicesCount}</strong> محظور
-                </>
-              )}
-            </p>
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-bold text-slate-100">
+                لوحة كلمات السر والمراقبة الصامتة
+              </h1>
+              <p className="text-[11px] sm:text-xs text-slate-400 truncate">
+                تظهر حصراً على أجهزتك المسجّلة بحساب{' '}
+                <span className="font-num text-cyan-400" dir="ltr">
+                  {OWNER_EMAIL}
+                </span>{' '}
+                — مخفية تماماً عن باقي المستخدمين
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-xl border border-slate-700 bg-[#0b0f19] text-xs font-semibold text-slate-300 hover:border-rose-500/40 hover:text-rose-300 transition-colors whitespace-nowrap"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            <span>إخفاء اللوحة</span>
+          </button>
+        </div>
+
+        {errorText && (
+          <div className="rounded-xl bg-rose-500/10 border border-rose-500/40 px-3.5 py-2.5 text-xs text-rose-300 flex items-center justify-between gap-2">
+            <span>{errorText}</span>
+            <button
+              type="button"
+              onClick={() => setErrorText(null)}
+              className="text-rose-400 hover:text-rose-200"
+              aria-label="إغلاق التنبيه"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* 3 Live Silent Usage KPI Cards */}
+        <div className="grid grid-cols-3 gap-2.5">
+          <div className="rounded-xl bg-[#0b0f19] border border-emerald-500/30 p-3 text-center">
+            <div className="font-num text-xl sm:text-2xl font-bold text-emerald-400">
+              {onlineCount}
+            </div>
+            <div className="text-[11px] text-slate-300 font-medium mt-0.5">متصل الآن</div>
+          </div>
+          <div className="rounded-xl bg-[#0b0f19] border border-cyan-500/30 p-3 text-center">
+            <div className="font-num text-xl sm:text-2xl font-bold text-cyan-300">
+              {devices.length}
+            </div>
+            <div className="text-[11px] text-slate-300 font-medium mt-0.5">
+              إجمالي الأجهزة ({otherDevicesCount} غير جهازك)
+            </div>
+          </div>
+          <div className="rounded-xl bg-[#0b0f19] border border-rose-500/30 p-3 text-center">
+            <div className="font-num text-xl sm:text-2xl font-bold text-rose-400">
+              {blockedCount}
+            </div>
+            <div className="text-[11px] text-slate-300 font-medium mt-0.5">أجهزة محظورة</div>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 w-full sm:w-auto">
+        {/* 2 Primary Instant Action Buttons */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={handleKickOutAllUsers}
+            className="flex flex-col items-center justify-center gap-1 min-h-[60px] rounded-xl bg-amber-600 hover:bg-amber-500 px-4 py-3 text-white shadow-[0_0_20px_-8px_rgba(245,158,11,0.7)] transition-colors disabled:opacity-50"
+          >
+            <div className="inline-flex items-center gap-2 text-sm font-bold">
+              <UserX className="h-4 w-4" />
+              <span>إخراج جميع المستخدمين من التطبيق</span>
+            </div>
+            <span className="text-[11px] text-amber-100/90 font-normal">
+              يُخرج المتصلين فوراً، ومن كان أوفلاين يُخرَج فور اتصاله ويطلب منه كلمة السر
+            </span>
+          </button>
+
           <button
             type="button"
             disabled={busy}
             onClick={handleToggleApp}
-            className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 rounded-xl text-xs font-bold text-white transition-colors whitespace-nowrap disabled:opacity-50 ${
+            className={`flex flex-col items-center justify-center gap-1 min-h-[60px] rounded-xl px-4 py-3 text-white transition-colors disabled:opacity-50 ${
               accessState.isActive
                 ? 'bg-rose-600 hover:bg-rose-500'
                 : 'bg-emerald-600 hover:bg-emerald-500'
             }`}
           >
-            <Power className="h-3.5 w-3.5" />
-            <span>{accessState.isActive ? 'إيقاف التطبيق' : 'تشغيل التطبيق'}</span>
+            <div className="inline-flex items-center gap-2 text-sm font-bold">
+              <Power className="h-4 w-4" />
+              <span>
+                {accessState.isActive ? 'إيقاف التطبيق عن الجميع مؤقتاً' : 'إعادة تشغيل التطبيق للجميع'}
+              </span>
+            </div>
+            <span className="text-[11px] text-white/85 font-normal">
+              {accessState.isActive
+                ? 'الحالة الحالية: التطبيق يعمل للجميع'
+                : 'الحالة الحالية: التطبيق متوقف عن الجميع باستثناء أجهزتك'}
+            </span>
           </button>
+        </div>
+      </section>
+
+      {/* Master Password Control Card (Always Visible for Instant Control) */}
+      <section className="rounded-2xl bg-[#111827] border border-slate-800 p-4 sm:p-5 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-cyan-500/15 border border-cyan-500/35 text-cyan-400">
+              <Lock className="h-4 w-4" />
+            </div>
+            <div>
+              <h2 className="text-sm sm:text-base font-bold text-slate-100">
+                التحكم بكلمة السر العامة (أونلاين وأوفلاين)
+              </h2>
+              <p className="text-[11px] text-slate-400">
+                تُحفظ مشفّرة بالكامل — وعند تغييرها يُخرج التطبيق جميع المستخدمين تلقائياً (إصدار الجلسة{' '}
+                <span className="font-num text-cyan-400">#{accessState.passcodeVersion}</span>)
+              </p>
+            </div>
+          </div>
 
           <button
             type="button"
-            onClick={() => setPanelOpen((v) => !v)}
-            className={`inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap ${
-              panelOpen
-                ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-300'
-                : 'border-slate-700 bg-[#0b0f19] text-slate-200 hover:border-cyan-500/40'
+            disabled={busy}
+            onClick={handleTogglePasscodeLock}
+            className={`min-h-[40px] px-4 rounded-xl text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-50 ${
+              accessState.passcodeEnabled
+                ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
             }`}
           >
-            <KeyRound className="h-3.5 w-3.5" />
-            <span>الأجهزة وكلمة السر</span>
-            {panelOpen ? (
-              <ChevronUp className="h-3.5 w-3.5" />
-            ) : (
-              <ChevronDown className="h-3.5 w-3.5" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleSignOut}
-            title="إخفاء لوحة المالك"
-            className="flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-xl border border-slate-800 bg-[#0b0f19] text-slate-400 hover:border-slate-600 hover:text-slate-100 transition-colors"
-            aria-label="إخفاء لوحة المالك"
-          >
-            <LogOut className="h-4 w-4" />
+            {accessState.passcodeEnabled ? 'قفل كلمة السر: مفعّل' : 'قفل كلمة السر: معطّل'}
           </button>
         </div>
-      </div>
 
-      {errorText && (
-        <div className="mx-3.5 mb-3 rounded-xl bg-rose-500/10 border border-rose-500/40 px-3 py-2 text-xs text-rose-300 flex items-center justify-between gap-2">
-          <span>{errorText}</span>
-          <button
-            type="button"
-            onClick={() => setErrorText(null)}
-            className="text-rose-400 hover:text-rose-200"
-            aria-label="إغلاق التنبيه"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
+        <form onSubmit={handleSaveMasterPasscode} className="space-y-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[200px]">
+              <input
+                type={showMasterCode ? 'text' : 'password'}
+                value={newMasterCode}
+                onChange={(e) => setNewMasterCode(e.target.value)}
+                placeholder="أدخل كلمة السر الجديدة (4 أحرف أو أرقام على الأقل)..."
+                dir="ltr"
+                className="font-num w-full min-h-[44px] rounded-xl bg-[#0b0f19] border border-slate-700/80 pl-10 pr-3.5 text-sm text-slate-100 placeholder:text-slate-600 focus:border-cyan-400/70 outline-none text-left"
+              />
+              <button
+                type="button"
+                onClick={() => setShowMasterCode((v) => !v)}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
+                aria-label="إظهار أو إخفاء كلمة السر"
+              >
+                {showMasterCode ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
 
-      {/* Expandable 5-Tab Security, Devices & Copyright Control Center */}
-      {panelOpen && (
-        <div className="border-t border-slate-800/80 bg-[#0b0f19]/60 p-3.5 sm:p-4 space-y-4">
-          {/* 5-Tab Bar */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
             <button
               type="button"
-              onClick={() => setActiveTab('devices')}
-              className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 border ${
-                activeTab === 'devices'
-                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                  : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-slate-200'
-              }`}
+              onClick={() => setNewMasterCode(generateReadableAccessCode())}
+              className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-xl border border-slate-700 bg-[#0b0f19] text-xs font-semibold text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300 transition-colors whitespace-nowrap"
             >
-              <Smartphone className="h-3.5 w-3.5" />
-              <span>الأجهزة ({devices.length})</span>
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>توليد</span>
             </button>
 
             <button
-              type="button"
-              onClick={() => setActiveTab('passcode')}
-              className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 border ${
-                activeTab === 'passcode'
-                  ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
-                  : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-slate-200'
-              }`}
+              type="submit"
+              disabled={busy || newMasterCode.trim().length < 4}
+              className="min-h-[44px] px-5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-xs sm:text-sm font-bold text-white transition-colors whitespace-nowrap disabled:opacity-50"
             >
-              <Lock className="h-3.5 w-3.5" />
-              <span>كلمة السر</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('users')}
-              className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 border ${
-                activeTab === 'users'
-                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                  : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Users className="h-3.5 w-3.5" />
-              <span>أكواد فردية ({personalKeys.length})</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('copyright')}
-              className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 border ${
-                activeTab === 'copyright'
-                  ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
-                  : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Copyright className="h-3.5 w-3.5" />
-              <span>حقوق الملكية</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('general')}
-              className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 border ${
-                activeTab === 'general'
-                  ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
-                  : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <ShieldAlert className="h-3.5 w-3.5" />
-              <span>الإيقاف والجلسات</span>
+              تغيير وحفظ كلمة السر
             </button>
           </div>
 
-          {/* TAB 0: CONNECTED DEVICES & PER-DEVICE BLOCKING */}
-          {activeTab === 'devices' && (
-            <div className="space-y-3">
-              {/* Live Summary Strip */}
-              <div className="grid grid-cols-3 gap-2">
-                <div className="rounded-xl bg-[#111827] border border-emerald-500/30 p-3 text-center">
-                  <div className="font-num text-lg font-bold text-emerald-400">
-                    {onlineDevicesCount}
-                  </div>
-                  <div className="text-[11px] text-slate-400">متصل الآن</div>
-                </div>
-                <div className="rounded-xl bg-[#111827] border border-slate-800 p-3 text-center">
-                  <div className="font-num text-lg font-bold text-slate-100">{devices.length}</div>
-                  <div className="text-[11px] text-slate-400">إجمالي الأجهزة</div>
-                </div>
-                <div className="rounded-xl bg-[#111827] border border-rose-500/30 p-3 text-center">
-                  <div className="font-num text-lg font-bold text-rose-400">
-                    {blockedDevicesCount}
-                  </div>
-                  <div className="text-[11px] text-slate-400">أجهزة محظورة</div>
-                </div>
-              </div>
+          {lastSavedMasterCode && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-500/10 border border-emerald-500/35 px-3.5 py-2.5 text-xs">
+              <span className="text-emerald-200">
+                كلمة السر الجديدة المحفوظة:{' '}
+                <strong className="font-num text-emerald-300 select-all" dir="ltr">
+                  {lastSavedMasterCode}
+                </strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => copyText(lastSavedMasterCode, 'master')}
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600/30 border border-emerald-400/40 px-2.5 py-1 text-[11px] font-bold text-emerald-200 hover:bg-emerald-600/45"
+              >
+                {copiedMaster ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                <span>{copiedMaster ? 'تم النسخ' : 'نسخ'}</span>
+              </button>
+            </div>
+          )}
 
-              {devices.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-800 py-6 px-4 text-center text-xs text-slate-400">
-                  لم يتم تسجيل أجهزة متصلة بعد — سيظهر هنا كل جهاز يفتح التطبيق تلقائياً مع إمكانية
-                  تسميته أو حظره فوراً.
+          {accessState.passcodeHash && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleClearMasterPasscode}
+                className="text-[11px] text-slate-400 hover:text-rose-400 transition-colors"
+              >
+                إلغاء كلمة السر العامة (والاكتفاء بالأكواد الفردية فقط)
+              </button>
+            </div>
+          )}
+        </form>
+      </section>
+
+      {/* Secondary Detailed Management Section (3 Clean Sub-Tabs) */}
+      <section className="rounded-2xl bg-[#111827] border border-slate-800 overflow-hidden">
+        <div className="flex items-center gap-1.5 overflow-x-auto border-b border-slate-800 bg-[#0b0f19]/60 p-2.5">
+          <button
+            type="button"
+            onClick={() => setDetailTab('devices')}
+            className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 border ${
+              detailTab === 'devices'
+                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Smartphone className="h-3.5 w-3.5" />
+            <span>الأجهزة المستخدمة ({devices.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setDetailTab('users')}
+            className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 border ${
+              detailTab === 'users'
+                ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
+                : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Users className="h-3.5 w-3.5" />
+            <span>أكواد دخول فردية ({personalKeys.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setDetailTab('settings')}
+            className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 border ${
+              detailTab === 'settings'
+                ? 'bg-slate-700/60 text-slate-100 border-slate-600'
+                : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Copyright className="h-3.5 w-3.5" />
+            <span>حقوق الملكية ورسالة الإيقاف</span>
+          </button>
+        </div>
+
+        <div className="p-4 sm:p-5">
+          {/* SUB-TAB 1: SILENT CONNECTED DEVICES MONITOR */}
+          {detailTab === 'devices' && (
+            <div className="space-y-3">
+              <p className="text-xs text-slate-400">
+                يتم تسجيل كل جهاز يستخدم التطبيق بصمت تام دون إظهار أي إشعار للمستخدمين. يمكنك تسمية
+                أي جهاز أو حظره نهائياً بضغطة زر.
+              </p>
+
+              {liveDevices.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-800 py-8 px-4 text-center text-xs text-slate-400">
+                  لا توجد أجهزة مسجّلة حتى الآن — سيظهر هنا كل جهاز يفتح التطبيق تلقائياً.
                 </div>
               ) : (
-                <div className="space-y-2">
-                  {devices.map((dev) => {
+                <div className="space-y-2.5">
+                  {liveDevices.map((dev) => {
                     const isThisDevice = dev.id === localDeviceId;
                     const isEditing = editingDeviceId === dev.id;
 
                     return (
                       <div
                         key={dev.id}
-                        className={`rounded-xl border p-3 space-y-2.5 transition-colors ${
+                        className={`rounded-xl border p-3.5 space-y-2.5 transition-colors ${
                           dev.isBlocked
                             ? 'bg-rose-950/25 border-rose-500/45'
-                            : dev.isCurrentlyConnected
-                            ? 'bg-[#111827] border-emerald-500/35'
-                            : 'bg-[#111827] border-slate-800'
+                            : dev.isLiveNow
+                            ? 'bg-[#0b0f19] border-emerald-500/35'
+                            : 'bg-[#0b0f19] border-slate-800'
                         }`}
                       >
-                        <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="flex flex-wrap items-start justify-between gap-2.5">
                           <div className="flex items-start gap-2.5 min-w-0">
                             <div
                               className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${
                                 dev.isBlocked
                                   ? 'bg-rose-500/15 border-rose-500/40 text-rose-400'
-                                  : dev.isCurrentlyConnected
+                                  : dev.isLiveNow
                                   ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
                                   : 'bg-slate-800/70 border-slate-700 text-slate-400'
                               }`}
@@ -671,16 +738,16 @@ export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
                                   className={
                                     dev.isBlocked
                                       ? 'text-rose-400 font-semibold'
-                                      : dev.isCurrentlyConnected
+                                      : dev.isLiveNow
                                       ? 'text-emerald-400 font-semibold'
                                       : 'text-slate-400'
                                   }
                                 >
                                   {dev.isBlocked
                                     ? 'محظور من الدخول'
-                                    : dev.isCurrentlyConnected
+                                    : dev.isLiveNow
                                     ? 'متصل الآن'
-                                    : `آخر ظهور: ${formatRelativeTime(dev.lastSeenMs)}`}
+                                    : `آخر ظهور: ${formatRelativeTime(dev.lastSeenMs, nowMs)}`}
                                 </span>
                                 <span aria-hidden="true">·</span>
                                 <span className="font-num text-slate-500" dir="ltr">
@@ -702,8 +769,7 @@ export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
                                   setDeviceLabelDraft(dev.customLabel);
                                 }
                               }}
-                              title="تسمية الجهاز"
-                              className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-lg border border-slate-700 bg-[#0b0f19] text-xs font-medium text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300 transition-colors"
+                              className="inline-flex items-center gap-1 min-h-[38px] px-3 rounded-lg border border-slate-700 bg-[#111827] text-xs font-medium text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300 transition-colors"
                             >
                               <Edit3 className="h-3.5 w-3.5" />
                               <span>تسمية</span>
@@ -714,7 +780,7 @@ export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
                                 type="button"
                                 disabled={busy}
                                 onClick={() => handleToggleDeviceBlock(dev)}
-                                className={`inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-50 ${
+                                className={`inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-lg text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-50 ${
                                   dev.isBlocked
                                     ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
                                     : 'bg-rose-600 hover:bg-rose-500 text-white'
@@ -731,7 +797,7 @@ export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
                                 disabled={busy}
                                 onClick={() => handleDeleteDevice(dev)}
                                 title="حذف من القائمة"
-                                className="flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-lg border border-slate-800 bg-[#0b0f19] text-slate-400 hover:border-rose-500/40 hover:text-rose-400 transition-colors"
+                                className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-lg border border-slate-800 bg-[#111827] text-slate-400 hover:border-rose-500/40 hover:text-rose-400 transition-colors"
                                 aria-label="حذف سجل الجهاز"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
@@ -748,13 +814,13 @@ export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
                               value={deviceLabelDraft}
                               onChange={(e) => setDeviceLabelDraft(e.target.value)}
                               placeholder="مثلاً: موبايل م. أحمد — الموقع الشمالي"
-                              className="flex-1 min-h-[38px] rounded-lg bg-[#0b0f19] border border-slate-700 px-3 text-xs text-slate-100 focus:border-cyan-400/70 outline-none"
+                              className="flex-1 min-h-[40px] rounded-lg bg-[#111827] border border-slate-700 px-3 text-xs text-slate-100 focus:border-cyan-400/70 outline-none"
                             />
                             <button
                               type="button"
                               disabled={busy}
                               onClick={() => handleSaveDeviceLabel(dev.id)}
-                              className="min-h-[38px] px-3 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-bold text-white whitespace-nowrap"
+                              className="min-h-[40px] px-4 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-bold text-white whitespace-nowrap"
                             >
                               حفظ
                             </button>
@@ -768,139 +834,20 @@ export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
             </div>
           )}
 
-          {/* TAB 1: MASTER PASSCODE (ONLINE + OFFLINE) */}
-          {activeTab === 'passcode' && (
-            <div className="space-y-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#111827] border border-slate-800 p-3.5">
-                <div className="space-y-0.5">
-                  <div className="text-xs sm:text-sm font-bold text-slate-100">
-                    قفل التطبيق بكلمة سر (أونلاين وأوفلاين)
-                  </div>
-                  <p className="text-[11px] text-slate-400">
-                    عند التفعيل، يُطلب إدخال كلمة السر في كل مرة يُفتح فيها التطبيق حتى بدون اتصال إنترنت.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleTogglePasscodeLock}
-                  className={`min-h-[40px] px-4 rounded-xl text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-50 ${
-                    accessState.passcodeEnabled
-                      ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                      : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
-                  }`}
-                >
-                  {accessState.passcodeEnabled ? 'مفعّل — اضغط للتعطيل' : 'معطّل — اضغط للتفعيل'}
-                </button>
-              </div>
-
-              <form
-                onSubmit={handleSaveMasterPasscode}
-                className="rounded-xl bg-[#111827] border border-slate-800 p-3.5 space-y-3"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-xs font-bold text-slate-200">
-                    تعديل كلمة السر العامة (تُحفظ مشفّرة بالكامل وتُطبَّق فوراً على الجميع)
-                  </label>
-                  <span
-                    className={`text-[11px] font-semibold ${
-                      accessState.passcodeHash ? 'text-emerald-400' : 'text-slate-500'
-                    }`}
-                  >
-                    {accessState.passcodeHash ? 'كلمة السر مفعّلة' : 'غير معيّنة'}
-                  </span>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="relative flex-1 min-w-[180px]">
-                    <input
-                      type={showMasterCode ? 'text' : 'password'}
-                      value={newMasterCode}
-                      onChange={(e) => setNewMasterCode(e.target.value)}
-                      placeholder="أدخل كلمة السر الجديدة (4 أحرف أو أرقام على الأقل)..."
-                      dir="ltr"
-                      className="font-num w-full min-h-[42px] rounded-xl bg-[#0b0f19] border border-slate-700/80 pl-10 pr-3.5 text-sm text-slate-100 placeholder:text-slate-600 focus:border-cyan-400/70 outline-none text-left"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowMasterCode((v) => !v)}
-                      className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
-                      aria-label="إظهار أو إخفاء كلمة السر"
-                    >
-                      {showMasterCode ? (
-                        <EyeOff className="h-4 w-4" />
-                      ) : (
-                        <Eye className="h-4 w-4" />
-                      )}
-                    </button>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => setNewMasterCode(generateReadableAccessCode())}
-                    className="inline-flex items-center gap-1.5 min-h-[42px] px-3 rounded-xl border border-slate-700 bg-[#0b0f19] text-xs font-semibold text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300 transition-colors whitespace-nowrap"
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" />
-                    <span>توليد</span>
-                  </button>
-
-                  <button
-                    type="submit"
-                    disabled={busy || newMasterCode.trim().length < 4}
-                    className="min-h-[42px] px-4 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-xs font-bold text-white transition-colors whitespace-nowrap disabled:opacity-50"
-                  >
-                    حفظ التعديل
-                  </button>
-                </div>
-
-                {lastSavedMasterCode && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-500/10 border border-emerald-500/35 px-3 py-2 text-xs">
-                    <span className="text-emerald-200">
-                      كلمة السر الجديدة:{' '}
-                      <strong className="font-num text-emerald-300 select-all" dir="ltr">
-                        {lastSavedMasterCode}
-                      </strong>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => copyText(lastSavedMasterCode, 'master')}
-                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600/30 border border-emerald-400/40 px-2.5 py-1 text-[11px] font-bold text-emerald-200 hover:bg-emerald-600/45"
-                    >
-                      {copiedMaster ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                      <span>{copiedMaster ? 'تم النسخ' : 'نسخ'}</span>
-                    </button>
-                  </div>
-                )}
-
-                {accessState.passcodeHash && (
-                  <div className="flex justify-end pt-1">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={handleClearMasterPasscode}
-                      className="text-[11px] text-slate-400 hover:text-rose-400 transition-colors"
-                    >
-                      إلغاء كلمة السر العامة (والاكتفاء بأكواد المستخدمين الفردية)
-                    </button>
-                  </div>
-                )}
-              </form>
-            </div>
-          )}
-
-          {/* TAB 2: INDIVIDUAL NAMED ACCESS KEYS */}
-          {activeTab === 'users' && (
-            <div className="space-y-3.5">
+          {/* SUB-TAB 2: INDIVIDUAL ACCESS KEYS */}
+          {detailTab === 'users' && (
+            <div className="space-y-4">
               <form
                 onSubmit={handleCreatePersonalKey}
-                className="rounded-xl bg-[#111827] border border-slate-800 p-3.5 space-y-3"
+                className="rounded-xl bg-[#0b0f19] border border-slate-800 p-3.5 space-y-3"
               >
                 <div className="space-y-0.5">
                   <div className="text-xs sm:text-sm font-bold text-slate-100">
-                    إنشاء رمز دخول خاص لشخص محدد
+                    إنشاء رمز دخول خاص لمستخدم محدد
                   </div>
                   <p className="text-[11px] text-slate-400">
-                    أعطِ كل مهندس أو مستخدم رمزاً خاصاً به وتاريخ انتهاء اختياري — ويمكنك إيقافه وحده فوراً دون التأثير على الباقين.
+                    أعطِ كل مهندس أو مستخدم رمزاً خاصاً به وتاريخ انتهاء اختياري — ويمكنك إيقافه وحده
+                    فوراً دون التأثير على الباقين.
                   </p>
                 </div>
 
@@ -912,7 +859,7 @@ export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
                       value={newKeyLabel}
                       onChange={(e) => setNewKeyLabel(e.target.value)}
                       placeholder="اسم الشخص أو الموقع (مثلاً: م. أحمد)"
-                      className="w-full min-h-[42px] rounded-xl bg-[#0b0f19] border border-slate-700/80 px-3 text-xs sm:text-sm text-slate-100 placeholder:text-slate-600 focus:border-emerald-400/70 outline-none"
+                      className="w-full min-h-[42px] rounded-xl bg-[#111827] border border-slate-700/80 px-3 text-xs sm:text-sm text-slate-100 placeholder:text-slate-600 focus:border-emerald-400/70 outline-none"
                     />
                   </div>
 
@@ -923,13 +870,13 @@ export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
                       onChange={(e) => setNewKeyCode(e.target.value)}
                       placeholder="رمز الدخول"
                       dir="ltr"
-                      className="font-num flex-1 min-w-0 min-h-[42px] rounded-xl bg-[#0b0f19] border border-slate-700/80 px-3 text-xs sm:text-sm text-emerald-300 focus:border-emerald-400/70 outline-none text-left"
+                      className="font-num flex-1 min-w-0 min-h-[42px] rounded-xl bg-[#111827] border border-slate-700/80 px-3 text-xs sm:text-sm text-emerald-300 focus:border-emerald-400/70 outline-none text-left"
                     />
                     <button
                       type="button"
                       onClick={() => setNewKeyCode(generateReadableAccessCode())}
                       title="توليد رمز عشوائي"
-                      className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-[#0b0f19] text-slate-300 hover:border-cyan-400/60 hover:text-cyan-300"
+                      className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-[#111827] text-slate-300 hover:border-cyan-400/60 hover:text-cyan-300"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
                     </button>
@@ -941,14 +888,14 @@ export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
                       value={newKeyExpiry}
                       onChange={(e) => setNewKeyExpiry(e.target.value)}
                       title="تاريخ انتهاء الصلاحية (اختياري)"
-                      className="font-num w-full min-h-[42px] rounded-xl bg-[#0b0f19] border border-slate-700/80 px-2.5 text-xs text-slate-200 focus:border-emerald-400/70 outline-none"
+                      className="font-num w-full min-h-[42px] rounded-xl bg-[#111827] border border-slate-700/80 px-2.5 text-xs text-slate-200 focus:border-emerald-400/70 outline-none"
                     />
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] text-slate-500">
-                    تاريخ الانتهاء اختياري — اتركه فارغاً للصلاحية الدائمة حتى توقفه يدوياً
+                    تاريخ الانتهاء اختياري — اتركه فارغاً للصلاحية الدائمة
                   </span>
                   <button
                     type="submit"
@@ -964,7 +911,8 @@ export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
                   <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/40 p-3 flex flex-wrap items-center justify-between gap-2">
                     <div className="text-xs text-emerald-100 space-y-0.5">
                       <div>
-                        تم إنشاء رمز <strong>{lastCreatedKey.label}</strong> (احفظه الآن لأنه يُشفَّر ولا يُعرض مجدداً):
+                        تم إنشاء رمز <strong>{lastCreatedKey.label}</strong> (انسخه الآن لأنه يُشفَّر
+                        ولا يُعرض مجدداً):
                       </div>
                       <div className="font-num text-sm font-bold text-emerald-300 select-all" dir="ltr">
                         {lastCreatedKey.code}
@@ -996,11 +944,11 @@ export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
                 )}
               </form>
 
-              {/* List of Created Personal Keys */}
               <div className="space-y-2">
                 {personalKeys.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-slate-800 py-6 px-4 text-center text-xs text-slate-400">
-                    لا توجد أكواد فردية بعد — يمكنك إضافة أشخاص محددين من النموذج أعلاه للتحكم بكل شخص بشكل مستقل.
+                    لا توجد أكواد فردية بعد — يمكنك إضافة أشخاص محددين من النموذج أعلاه للتحكم بكل
+                    شخص بشكل مستقل.
                   </div>
                 ) : (
                   personalKeys.map((k) => {
@@ -1008,7 +956,7 @@ export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
                     return (
                       <div
                         key={k.id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#111827] border border-slate-800 px-3.5 py-2.5"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#0b0f19] border border-slate-800 px-3.5 py-2.5"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <UserCheck
@@ -1075,59 +1023,54 @@ export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
             </div>
           )}
 
-          {/* TAB 3: INTELLECTUAL PROPERTY / COPYRIGHT SIGNATURE */}
-          {activeTab === 'copyright' && (
-            <div className="rounded-xl bg-[#111827] border border-slate-800 p-3.5 space-y-3">
-              <div className="space-y-0.5">
-                <div className="text-xs sm:text-sm font-bold text-slate-100">
-                  حقوق الملكية الفكرية وبصمة المبرمج
+          {/* SUB-TAB 3: COPYRIGHT & PAUSE MESSAGE */}
+          {detailTab === 'settings' && (
+            <div className="space-y-4">
+              <div className="rounded-xl bg-[#0b0f19] border border-slate-800 p-3.5 space-y-2.5">
+                <div className="space-y-0.5">
+                  <div className="text-xs sm:text-sm font-bold text-slate-100">
+                    حقوق الملكية الفكرية وبصمة المبرمج
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    يظهر تلقائياً في الشريط العلوي لكل الشاشات الرئيسية، شاشة القفل، التذييل، وخصائص
+                    وتذييل كل ملف Excel يتم تصديره.
+                  </p>
                 </div>
-                <p className="text-[11px] text-slate-400">
-                  يظهر هذا النص تلقائياً في الشريط العلوي لكل الشاشات الرئيسية، شاشة القفل، تذييل التطبيق، وخصائص وتذييل كل ملف Excel يتم تصديره (ولا يمكن لغيرك تعديله).
-                </p>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    maxLength={MAX_SIGNATURE_LENGTH}
+                    value={draftSignature}
+                    onChange={(e) => setDraftSignature(e.target.value)}
+                    placeholder="© م. محمد عواد — جميع الحقوق محفوظة"
+                    className="flex-1 min-h-[42px] rounded-xl bg-[#111827] border border-slate-700/80 px-3.5 text-sm text-slate-100 focus:border-cyan-400/70 outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleSaveSignature}
+                    className="min-h-[42px] px-4 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-xs font-bold text-white transition-colors whitespace-nowrap disabled:opacity-50"
+                  >
+                    حفظ حقوق الملكية
+                  </button>
+                </div>
               </div>
 
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="text"
-                  maxLength={MAX_SIGNATURE_LENGTH}
-                  value={draftSignature}
-                  onChange={(e) => setDraftSignature(e.target.value)}
-                  placeholder="© م. محمد عواد — جميع الحقوق محفوظة"
-                  className="flex-1 min-h-[42px] rounded-xl bg-[#0b0f19] border border-slate-700/80 px-3.5 text-sm text-slate-100 focus:border-cyan-400/70 outline-none"
-                />
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleSaveSignature}
-                  className="min-h-[42px] px-4 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-xs font-bold text-white transition-colors whitespace-nowrap disabled:opacity-50"
-                >
-                  حفظ حقوق الملكية
-                </button>
-              </div>
-
-              <div className="text-[11px] text-slate-500">
-                المعاينة الحالية:{' '}
-                <span className="text-slate-300 font-semibold">{draftSignature}</span>
-              </div>
-            </div>
-          )}
-
-          {/* TAB 4: PAUSE MESSAGE & FORCE LOCK SESSIONS */}
-          {activeTab === 'general' && (
-            <div className="space-y-3">
-              <div className="rounded-xl bg-[#111827] border border-slate-800 p-3.5 space-y-2.5">
-                <label className="text-xs font-bold text-slate-200">
-                  الرسالة التي تظهر للمستخدمين عند إيقاف التطبيق ({draftMessage.length}/
-                  {MAX_PAUSE_MESSAGE_LENGTH})
-                </label>
+              <div className="rounded-xl bg-[#0b0f19] border border-slate-800 p-3.5 space-y-2.5">
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-200">
+                  <ShieldAlert className="h-4 w-4 text-rose-400" />
+                  <span>
+                    الرسالة التي تظهر للمستخدمين عند إيقاف التطبيق ({draftMessage.length}/
+                    {MAX_PAUSE_MESSAGE_LENGTH})
+                  </span>
+                </div>
                 <div className="flex flex-col sm:flex-row gap-2">
                   <input
                     type="text"
                     maxLength={MAX_PAUSE_MESSAGE_LENGTH}
                     value={draftMessage}
                     onChange={(e) => setDraftMessage(e.target.value)}
-                    className="flex-1 min-h-[42px] rounded-xl bg-[#0b0f19] border border-slate-700/80 px-3.5 text-sm text-slate-100 focus:border-cyan-400/70 outline-none"
+                    className="flex-1 min-h-[42px] rounded-xl bg-[#111827] border border-slate-700/80 px-3.5 text-sm text-slate-100 focus:border-cyan-400/70 outline-none"
                   />
                   <button
                     type="button"
@@ -1139,29 +1082,10 @@ export const OwnerControlBar: React.FC<OwnerControlBarProps> = ({
                   </button>
                 </div>
               </div>
-
-              <div className="rounded-xl bg-[#111827] border border-amber-500/30 p-3.5 flex flex-wrap items-center justify-between gap-3">
-                <div className="space-y-0.5">
-                  <div className="text-xs font-bold text-amber-300">
-                    إغلاق جميع الجلسات المفتوحة فوراً (إصدار الجلسة #{accessState.passcodeVersion})
-                  </div>
-                  <p className="text-[11px] text-slate-400">
-                    يُعيد قفل شاشة كل مستخدم متصل حالياً ويُجبره على إدخال كلمة السر مجدداً.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleForceLockAllSessions}
-                  className="min-h-[40px] px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-xs font-bold text-white transition-colors whitespace-nowrap disabled:opacity-50"
-                >
-                  قفل جميع الأجهزة الآن
-                </button>
-              </div>
             </div>
           )}
         </div>
-      )}
+      </section>
     </div>
   );
 };
@@ -1210,7 +1134,7 @@ export const OwnerLoginModal: React.FC<OwnerLoginModalProps> = ({
             <div>
               <h3 className="text-base font-bold text-slate-100">بوابة تحكم المالك</h3>
               <p className="text-xs text-slate-400">
-                مراقبة الأجهزة المتصلة، حظرها، وتعديل كلمة السر وحقوق الملكية
+                تفعيل لوحة «كلمات السر» ومراقبة الأجهزة على هذا الجهاز
               </p>
             </div>
           </div>
@@ -1225,8 +1149,8 @@ export const OwnerLoginModal: React.FC<OwnerLoginModalProps> = ({
         </div>
 
         <p className="text-xs leading-relaxed text-slate-300">
-          يتم التحقق عبر حساب Google الخاص بمالك التطبيق فقط. بعد تسجيل الدخول ستظهر لوحة
-          التحكم الكاملة على جهازك فقط ولن تظهر لأي شخص آخر.
+          يتم التحقق عبر حساب Google الخاص بك فقط. بعد تسجيل الدخول على كمبيوترك أو موبايلك سيظهر
+          تبويب <strong>«كلمات السر»</strong> داخل التطبيق لديك حصراً ولن يظهر لأي مستخدم آخر.
         </p>
 
         {error && (
@@ -1368,7 +1292,7 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
           </div>
 
           {error && (
-            <div className="rounded-xl bg-rose-500/10 border border-rose-500/35 px-3.5 py-2.5 text-xs text-rose-300 leading-relaxed">
+            <div className="rounded-xl bg-rose-500/10 border border-rose-500/35 px-3.5 py-2.5 text-xs text-rose-300 leading-relaxed font-medium">
               {error}
             </div>
           )}

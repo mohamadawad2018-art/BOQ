@@ -5,33 +5,41 @@ import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import './index.css';
 
-// Register offline-first Service Worker and force immediate refresh when a newer security/app build arrives
-let swReloading = false;
-if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+// Register offline-first Service Worker in production builds only (prevents dev-server iframe SW errors)
+if (import.meta.env.PROD && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+  let swReloading = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (swReloading) return;
     swReloading = true;
     window.location.reload();
   });
-}
 
-registerSW({
-  immediate: true,
-  onRegisteredSW(_swUrl, registration) {
-    if (!registration) return;
-    void registration.update();
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
-        void registration.update();
-      }
+  const safeUpdate = (registration: ServiceWorkerRegistration) => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    registration.update().catch(() => {
+      // Silently ignore offline/transient SW update failures
     });
-    window.setInterval(() => {
-      if (navigator.onLine) {
-        void registration.update();
-      }
-    }, 60_000);
-  },
-});
+  };
+
+  registerSW({
+    immediate: true,
+    onRegisterError() {
+      // Silently ignore registration errors in restricted iframes
+    },
+    onRegisteredSW(_swUrl, registration) {
+      if (!registration) return;
+      safeUpdate(registration);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          safeUpdate(registration);
+        }
+      });
+      window.setInterval(() => {
+        safeUpdate(registration);
+      }, 120_000);
+    },
+  });
+}
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

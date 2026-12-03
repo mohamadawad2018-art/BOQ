@@ -15,12 +15,14 @@ import {
   getDocFromServer,
   getFirestore,
   initializeFirestore,
+  memoryLocalCache,
   onSnapshot,
   persistentLocalCache,
-  persistentMultipleTabManager,
+  persistentSingleTabManager,
   query,
   serverTimestamp,
   setDoc,
+  setLogLevel,
   type Timestamp,
   updateDoc,
   where,
@@ -36,6 +38,9 @@ import {
   verifyPasscodePBKDF2,
 } from '../utils/passcodeCrypto';
 
+// Prevent Firestore offline retry loops from flooding the console in offline-first PWA / restricted networks
+setLogLevel('silent');
+
 const app = initializeApp(firebaseConfig);
 
 function createFirestoreDb() {
@@ -43,15 +48,26 @@ function createFirestoreDb() {
     return initializeFirestore(
       app,
       {
-        experimentalForceLongPolling: true,
+        experimentalAutoDetectLongPolling: true,
         localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
+          tabManager: persistentSingleTabManager({ forceOwnership: true }),
         }),
       },
       firebaseConfig.firestoreDatabaseId
     );
   } catch {
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    try {
+      return initializeFirestore(
+        app,
+        {
+          experimentalAutoDetectLongPolling: true,
+          localCache: memoryLocalCache(),
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    }
   }
 }
 
@@ -132,18 +148,8 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-// Validate connection to Firestore on startup (offline-safe)
-async function testConnection(): Promise<void> {
-  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
-}
-void testConnection();
+// Note: Startup connectivity is verified lazily through actual app_config/access_control reads
+// without probing denied paths or spamming offline console errors.
 
 export interface AppAccessState {
   isActive: boolean;
@@ -338,6 +344,64 @@ export async function signOutOwner(): Promise<void> {
   await signOut(auth);
 }
 
+function parseAccessControlData(data: Record<string, unknown>): AppAccessState {
+  const version =
+    typeof data.passcodeVersion === 'number' && data.passcodeVersion >= 1
+      ? Math.floor(data.passcodeVersion)
+      : 1;
+  const rawSalt = typeof data.passcodeSalt === 'string' ? data.passcodeSalt : '';
+  const rawHash = typeof data.passcodeHash === 'string' ? data.passcodeHash : '';
+  // If Firestore still has a legacy v1 doc created before passcode lock was enabled, enforce initial 0000 lock
+  const isLegacyUnconfigured = version === 1 && !rawHash && data.passcodeEnabled !== true;
+
+  return {
+    isActive: typeof data.isActive === 'boolean' ? data.isActive : true,
+    pauseMessage:
+      typeof data.pauseMessage === 'string' && data.pauseMessage.trim()
+        ? data.pauseMessage
+        : DEFAULT_PAUSE_MESSAGE,
+    ownerSignature:
+      typeof data.ownerSignature === 'string' &&
+      data.ownerSignature.trim() &&
+      data.ownerSignature.trim() !== LEGACY_OWNER_SIGNATURE
+        ? data.ownerSignature
+        : DEFAULT_OWNER_SIGNATURE,
+    passcodeEnabled: isLegacyUnconfigured
+      ? true
+      : typeof data.passcodeEnabled === 'boolean'
+      ? data.passcodeEnabled
+      : true,
+    passcodeSalt:
+      isLegacyUnconfigured || typeof data.passcodeSalt !== 'string'
+        ? INITIAL_PASSCODE_SALT
+        : rawSalt,
+    passcodeHash:
+      isLegacyUnconfigured || typeof data.passcodeHash !== 'string'
+        ? INITIAL_PASSCODE_HASH
+        : rawHash,
+    passcodeVersion: version,
+    synced: true,
+  };
+}
+
+/**
+ * Forces a fresh server read of `/app_config/access_control` (bypassing local cache).
+ * Used immediately when an offline device reconnects so force-logout & password changes trigger instantly.
+ */
+export async function fetchAccessControlFromServer(): Promise<AppAccessState | null> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+  try {
+    const snap = await getDocFromServer(doc(db, 'app_config', 'access_control'));
+    const next = snap.exists()
+      ? parseAccessControlData(snap.data() as Record<string, unknown>)
+      : { ...defaultAccessState(), synced: true };
+    saveCachedAccessState(next);
+    return next;
+  } catch {
+    return null;
+  }
+}
+
 export function subscribeToAccessControl(
   onUpdate: (state: AppAccessState) => void
 ): () => void {
@@ -345,60 +409,14 @@ export function subscribeToAccessControl(
   return onSnapshot(
     ref,
     (snapshot) => {
-      if (!snapshot.exists()) {
-        const next: AppAccessState = { ...defaultAccessState(), synced: true };
-        saveCachedAccessState(next);
-        onUpdate(next);
-        return;
-      }
-      const data = snapshot.data();
-      const version =
-        typeof data.passcodeVersion === 'number' && data.passcodeVersion >= 1
-          ? Math.floor(data.passcodeVersion)
-          : 1;
-      const rawSalt = typeof data.passcodeSalt === 'string' ? data.passcodeSalt : '';
-      const rawHash = typeof data.passcodeHash === 'string' ? data.passcodeHash : '';
-      // If Firestore still has a legacy v1 doc created before passcode lock was enabled, enforce initial 0000 lock
-      const isLegacyUnconfigured =
-        version === 1 && !rawHash && data.passcodeEnabled !== true;
-
-      const next: AppAccessState = {
-        isActive: typeof data.isActive === 'boolean' ? data.isActive : true,
-        pauseMessage:
-          typeof data.pauseMessage === 'string' && data.pauseMessage.trim()
-            ? data.pauseMessage
-            : DEFAULT_PAUSE_MESSAGE,
-        ownerSignature:
-          typeof data.ownerSignature === 'string' &&
-          data.ownerSignature.trim() &&
-          data.ownerSignature.trim() !== LEGACY_OWNER_SIGNATURE
-            ? data.ownerSignature
-            : DEFAULT_OWNER_SIGNATURE,
-        passcodeEnabled: isLegacyUnconfigured
-          ? true
-          : typeof data.passcodeEnabled === 'boolean'
-          ? data.passcodeEnabled
-          : true,
-        passcodeSalt:
-          isLegacyUnconfigured || typeof data.passcodeSalt !== 'string'
-            ? INITIAL_PASSCODE_SALT
-            : rawSalt,
-        passcodeHash:
-          isLegacyUnconfigured || typeof data.passcodeHash !== 'string'
-            ? INITIAL_PASSCODE_HASH
-            : rawHash,
-        passcodeVersion: version,
-        synced: true,
-      };
+      const next = snapshot.exists()
+        ? parseAccessControlData(snapshot.data() as Record<string, unknown>)
+        : { ...defaultAccessState(), synced: true };
       saveCachedAccessState(next);
       onUpdate(next);
     },
-    (error) => {
-      if (error.code === 'permission-denied') {
-        handleFirestoreError(error, OperationType.GET, ACCESS_DOC_PATH);
-      } else {
-        console.warn('Access control listener offline, using cached state:', error.message);
-      }
+    () => {
+      // Offline or transient network issue — silently retain cached policy without error spam
     }
   );
 }
@@ -648,6 +666,22 @@ function timestampToMs(ts: unknown): number {
   return 0;
 }
 
+/**
+ * Forces a fresh server read of this device's block status when reconnecting from offline.
+ */
+export async function fetchCurrentDeviceBlockedFromServer(): Promise<boolean | null> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+  try {
+    const deviceId = getOrCreateLocalDeviceId();
+    const snap = await getDocFromServer(doc(db, 'devices', deviceId));
+    const blockedNow = snap.exists() && snap.data().isBlocked === true;
+    saveCachedDeviceBlocked(blockedNow);
+    return blockedNow;
+  } catch {
+    return null;
+  }
+}
+
 export function subscribeToConnectedDevices(
   onUpdate: (devices: DeviceSessionRecord[]) => void
 ): () => void {
@@ -657,8 +691,11 @@ export function subscribeToConnectedDevices(
     return () => {};
   }
 
-  // Filter matches Firestore rule `resource.data.deviceName is string`
-  const q = query(collection(db, 'devices'), where('deviceName', '>=', ''));
+  // Filter matches Firestore rule `resource.data.platform in ['mobile', 'tablet', 'desktop']`
+  const q = query(
+    collection(db, 'devices'),
+    where('platform', 'in', ['mobile', 'tablet', 'desktop'])
+  );
 
   return onSnapshot(
     q,
@@ -701,12 +738,8 @@ export function subscribeToConnectedDevices(
       });
       onUpdate(list);
     },
-    (error) => {
-      if (error.code === 'permission-denied') {
-        handleFirestoreError(error, OperationType.LIST, 'devices');
-      } else {
-        console.warn('Devices listener offline:', error.message);
-      }
+    () => {
+      // Offline or transient network issue — silently retain last known list without spamming console
     }
   );
 }
@@ -795,12 +828,8 @@ export function subscribeToOwnerAccessKeys(
       list.sort((a, b) => a.label.localeCompare(b.label, 'ar'));
       onUpdate(list);
     },
-    (error) => {
-      if (error.code === 'permission-denied') {
-        handleFirestoreError(error, OperationType.LIST, 'owner_access_keys');
-      } else {
-        console.warn('Owner access keys listener offline:', error.message);
-      }
+    () => {
+      // Offline or transient network issue — silently retain last known list without spamming console
     }
   );
 }
@@ -1034,6 +1063,38 @@ export async function verifyAccessPasscode(
   };
 }
 
+/**
+ * Forces a fresh server verification of an unlocked personal pass when reconnecting from offline.
+ */
+export async function fetchPersonalPassStatusFromServer(
+  passLookupId: string
+): Promise<{ revoked: boolean; reason?: string }> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { revoked: false };
+  }
+  try {
+    const snap = await getDocFromServer(doc(db, 'access_passes', passLookupId));
+    if (!snap.exists()) {
+      clearCachedPersonalPass();
+      return { revoked: true, reason: 'تم إلغاء رمز الدخول الخاص بك من قِبل الإدارة — أدخل كلمة السر.' };
+    }
+    const data = snap.data();
+    const active = data.active === true;
+    const expiresAt = typeof data.expiresAt === 'string' ? data.expiresAt : '';
+    if (!active) {
+      clearCachedPersonalPass();
+      return { revoked: true, reason: 'تم إيقاف رمز الدخول الخاص بك من قِبل الإدارة — أدخل كلمة السر.' };
+    }
+    if (isDateExpired(expiresAt)) {
+      clearCachedPersonalPass();
+      return { revoked: true, reason: `انتهت صلاحية رمز الدخول بتاريخ ${expiresAt}.` };
+    }
+    return { revoked: false };
+  } catch {
+    return { revoked: false };
+  }
+}
+
 export function subscribeToPersonalPassStatus(
   passLookupId: string,
   onRevoked: (reason: string) => void
@@ -1044,7 +1105,7 @@ export function subscribeToPersonalPassStatus(
     (snap) => {
       if (!snap.exists()) {
         clearCachedPersonalPass();
-        onRevoked('تم إلغاء رمز الدخول الخاص بك من قِبل المالك.');
+        onRevoked('تم إلغاء رمز الدخول الخاص بك من قِبل الإدارة — أدخل كلمة السر.');
         return;
       }
       const data = snap.data();
@@ -1052,7 +1113,7 @@ export function subscribeToPersonalPassStatus(
       const expiresAt = typeof data.expiresAt === 'string' ? data.expiresAt : '';
       if (!active) {
         clearCachedPersonalPass();
-        onRevoked('تم إيقاف رمز الدخول الخاص بك من قِبل المالك.');
+        onRevoked('تم إيقاف رمز الدخول الخاص بك من قِبل الإدارة — أدخل كلمة السر.');
         return;
       }
       if (isDateExpired(expiresAt)) {
