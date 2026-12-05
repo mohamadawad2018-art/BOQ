@@ -73,6 +73,7 @@ service cloud.firestore {
           'passcodeHash',
           'ownerPasscodeSalt',
           'ownerPasscodeHash',
+          'ownerPublicKey',
           'passcodeVersion',
           'updatedBy',
           'updatedAt'
@@ -87,6 +88,7 @@ service cloud.firestore {
         && isValidHexOrEmpty(data.passcodeHash, 128)
         && (!('ownerPasscodeSalt' in data) || isValidHexOrEmpty(data.ownerPasscodeSalt, 64))
         && (!('ownerPasscodeHash' in data) || isValidHexOrEmpty(data.ownerPasscodeHash, 128))
+        && (!('ownerPublicKey' in data) || (data.ownerPublicKey is string && data.ownerPublicKey.size() <= 2048))
         && data.passcodeVersion is int
         && data.passcodeVersion >= 1
         && data.passcodeVersion <= 1000000
@@ -189,6 +191,10 @@ service cloud.firestore {
           'customLabel',
           'userName',
           'ipAddress',
+          'devicePassSalt',
+          'devicePassHash',
+          'encryptedDevicePass',
+          'passwordChangedByUser',
           'isBlocked',
           'isOnline',
           'createdAt',
@@ -203,6 +209,10 @@ service cloud.firestore {
         && data.customLabel.size() <= 60
         && (!('userName' in data) || (data.userName is string && data.userName.size() <= 80))
         && (!('ipAddress' in data) || (data.ipAddress is string && data.ipAddress.size() <= 64 && data.ipAddress.matches('^(|[0-9a-fA-F.:]+)$')))
+        && (!('devicePassSalt' in data) || isValidHexOrEmpty(data.devicePassSalt, 64))
+        && (!('devicePassHash' in data) || isValidHexOrEmpty(data.devicePassHash, 128))
+        && (!('encryptedDevicePass' in data) || (data.encryptedDevicePass is string && data.encryptedDevicePass.size() <= 1024))
+        && (!('passwordChangedByUser' in data) || data.passwordChangedByUser is bool)
         && data.isBlocked is bool
         && data.isOnline is bool
         && data.createdAt is timestamp
@@ -233,6 +243,7 @@ service cloud.firestore {
           'passcodeHash',
           'ownerPasscodeSalt',
           'ownerPasscodeHash',
+          'ownerPublicKey',
           'passcodeVersion',
           'updatedBy',
           'updatedAt'
@@ -322,15 +333,16 @@ service cloud.firestore {
       // Only verified owner can list all connected devices (matches client `where('platform', 'in', ...)`)
       allow list: if isOwnerAdmin() && resource.data.platform in ['mobile', 'tablet', 'desktop'];
 
-      // Initial device registration: strictly unblocked, empty label, server timestamps
+      // Initial device registration: strictly unblocked, empty label, no preset custom user password, server timestamps
       allow create: if isValidDeviceId(deviceId)
         && isValidDeviceSession(incoming())
         && incoming().isBlocked == false
         && incoming().customLabel == ''
+        && (!('passwordChangedByUser' in incoming()) || incoming().passwordChangedByUser == false)
         && incoming().createdAt == request.time
         && incoming().lastSeenAt == request.time;
 
-      // Tiered updates: Owner moderation vs unblocked device identity & heartbeat (terminal lock when blocked)
+      // Tiered updates: Owner moderation vs unblocked device identity, self-service password & heartbeat (terminal lock when blocked)
       allow update: if isValidDeviceId(deviceId)
         && isValidDeviceSession(incoming())
         && incoming().createdAt == existing().createdAt
@@ -341,6 +353,10 @@ service cloud.firestore {
               'isBlocked',
               'customLabel',
               'userName',
+              'devicePassSalt',
+              'devicePassHash',
+              'encryptedDevicePass',
+              'passwordChangedByUser',
               'isOnline',
               'lastSeenAt'
             ]))
@@ -353,6 +369,10 @@ service cloud.firestore {
               'platform',
               'userName',
               'ipAddress',
+              'devicePassSalt',
+              'devicePassHash',
+              'encryptedDevicePass',
+              'passwordChangedByUser',
               'isOnline',
               'lastSeenAt'
             ]))

@@ -25,6 +25,7 @@ import {
   Trash2,
   Unlink,
   UserCheck,
+  UserCog,
   UserX,
   Users,
   X,
@@ -32,7 +33,6 @@ import {
 import {
   AppAccessState,
   buildInviteUrl,
-  changeOwnInvitePassword,
   createPersonalAccessKey,
   deleteDeviceRecord,
   deletePersonalAccessKey,
@@ -52,6 +52,7 @@ import {
   OwnerAccessKeyRecord,
   OwnerInviteLinkRecord,
   ownerResetEngineerPassword,
+  ownerUpdateDevicePasscode,
   PasscodeVerificationResult,
   renameDeviceLabel,
   revokeEngineerInviteLink,
@@ -67,6 +68,7 @@ import {
   subscribeToOwnerInviteLinks,
   syncDeviceLoginIdentity,
   unbindInviteLinkDevice,
+  updateOwnUserProfile,
   verifyAccessPasscode,
   verifyInviteLinkPasscode,
   verifyOwnerPasscode,
@@ -140,6 +142,9 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
   } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [visiblePassMap, setVisiblePassMap] = useState<Record<string, boolean>>({});
+  const [visibleDevicePassMap, setVisibleDevicePassMap] = useState<Record<string, boolean>>({});
+  const [editingDevicePassId, setEditingDevicePassId] = useState<string | null>(null);
+  const [draftDeviceResetPass, setDraftDeviceResetPass] = useState('');
   const [editingPassKeyId, setEditingPassKeyId] = useState<string | null>(null);
   const [draftResetPass, setDraftResetPass] = useState('');
   const [confirmRevokeKeyId, setConfirmRevokeKeyId] = useState<string | null>(null);
@@ -387,6 +392,41 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
       onStatusChanged(`تمت إزالة الجهاز "${device.customLabel || device.deviceName}" من القائمة`);
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : 'تعذر حذف سجل الجهاز.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOwnerSaveDevicePass = async (deviceId: string) => {
+    const trimmed = draftDeviceResetPass.trim();
+    if (trimmed.length < 4) {
+      setErrorText('يجب أن تتكون كلمة السر من 4 أحرف أو أرقام على الأقل.');
+      return;
+    }
+    setBusy(true);
+    setErrorText(null);
+    try {
+      await ownerUpdateDevicePasscode({ deviceId, newPasscode: trimmed });
+      setEditingDevicePassId(null);
+      setDraftDeviceResetPass('');
+      onStatusChanged('تم تحديث كلمة السر الخاصة بهذا الجهاز بنجاح');
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : 'تعذر تحديث كلمة سر الجهاز.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOwnerClearDevicePass = async (deviceId: string) => {
+    setBusy(true);
+    setErrorText(null);
+    try {
+      await ownerUpdateDevicePasscode({ deviceId, newPasscode: null });
+      setEditingDevicePassId(null);
+      setDraftDeviceResetPass('');
+      onStatusChanged('تمت إعادة الجهاز للدخول بكلمة السر العامة');
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : 'تعذر إعادة تعيين كلمة سر الجهاز.');
     } finally {
       setBusy(false);
     }
@@ -1126,6 +1166,123 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
                             </button>
                           </div>
                         )}
+
+                        {(dev.passwordChangedByUser ||
+                          Boolean(dev.decryptedDevicePass) ||
+                          editingDevicePassId === dev.id) && (
+                          <div className="rounded-lg bg-[#111827] border border-slate-800/90 p-2.5 space-y-2 text-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[11px] font-semibold text-slate-300 flex items-center gap-1.5">
+                                <KeyRound className="h-3.5 w-3.5 text-amber-400" />
+                                <span>كلمة السر الخاصة بالحساب</span>
+                                {dev.passwordChangedByUser && (
+                                  <span className="text-[10px] text-cyan-400">
+                                    (عدّلها المستخدم بنفسه)
+                                  </span>
+                                )}
+                              </span>
+
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    if (editingDevicePassId === dev.id) {
+                                      setEditingDevicePassId(null);
+                                    } else {
+                                      setEditingDevicePassId(dev.id);
+                                      setDraftDeviceResetPass(dev.decryptedDevicePass || '');
+                                    }
+                                  }}
+                                  className="text-[11px] font-semibold text-cyan-400 hover:text-cyan-300"
+                                >
+                                  {editingDevicePassId === dev.id ? 'إلغاء' : 'تعديل'}
+                                </button>
+                                {dev.passwordChangedByUser && (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => handleOwnerClearDevicePass(dev.id)}
+                                    className="text-[11px] font-semibold text-rose-400 hover:text-rose-300"
+                                    title="إلغاء كلمة السر الخاصة والعودة لكلمة السر العامة"
+                                  >
+                                    إرجاع للعامة
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {editingDevicePassId === dev.id ? (
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  value={draftDeviceResetPass}
+                                  onChange={(e) => setDraftDeviceResetPass(e.target.value)}
+                                  placeholder="كلمة سر جديدة لهذا الجهاز..."
+                                  dir="ltr"
+                                  className="font-num flex-1 min-w-0 min-h-[36px] rounded-lg bg-[#0b0f19] border border-slate-700 px-2.5 text-xs text-amber-200 focus:border-cyan-400/70 outline-none text-left"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={busy || draftDeviceResetPass.trim().length < 4}
+                                  onClick={() => handleOwnerSaveDevicePass(dev.id)}
+                                  className="min-h-[36px] px-3 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-[11px] font-bold text-white disabled:opacity-50"
+                                >
+                                  حفظ
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex items-center justify-between gap-2">
+                                <span
+                                  className="font-num text-sm font-bold text-amber-300 select-all"
+                                  dir="ltr"
+                                >
+                                  {dev.decryptedDevicePass
+                                    ? visibleDevicePassMap[dev.id]
+                                      ? dev.decryptedDevicePass
+                                      : '••••••••'
+                                    : 'جارٍ فك التشفير...'}
+                                </span>
+
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setVisibleDevicePassMap((prev) => ({
+                                        ...prev,
+                                        [dev.id]: !prev[dev.id],
+                                      }))
+                                    }
+                                    className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-700 bg-[#0b0f19] text-slate-300 hover:text-white"
+                                    aria-label="إظهار أو إخفاء كلمة السر"
+                                  >
+                                    {visibleDevicePassMap[dev.id] ? (
+                                      <EyeOff className="h-3.5 w-3.5" />
+                                    ) : (
+                                      <Eye className="h-3.5 w-3.5" />
+                                    )}
+                                  </button>
+                                  {dev.decryptedDevicePass && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        copyText(dev.decryptedDevicePass!, `devpass_${dev.id}`)
+                                      }
+                                      className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-700 bg-[#0b0f19] text-slate-300 hover:text-emerald-300"
+                                      aria-label="نسخ كلمة السر"
+                                    >
+                                      {copiedId === `devpass_${dev.id}` ? (
+                                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                                      ) : (
+                                        <Copy className="h-3.5 w-3.5" />
+                                      )}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -1322,8 +1479,17 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
                             </div>
 
                             <div className="min-w-0">
-                              <div className="text-xs sm:text-sm font-bold text-slate-100 truncate">
-                                {k.label}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-xs sm:text-sm font-bold text-slate-100 truncate">
+                                  {k.label}
+                                </span>
+                                {invite?.boundDeviceId &&
+                                  devicesById[invite.boundDeviceId]?.userName &&
+                                  devicesById[invite.boundDeviceId].userName !== k.label && (
+                                    <span className="rounded-md bg-emerald-500/12 border border-emerald-500/35 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                                      الاسم الحالي: {devicesById[invite.boundDeviceId].userName}
+                                    </span>
+                                  )}
                               </div>
                               <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
                                 <span
@@ -1559,12 +1725,21 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
                                       </div>
                                       <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-1">
                                         {linkedDevice?.ipAddress && (
-                                          <span
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              copyText(linkedDevice.ipAddress, `invip_${k.id}`)
+                                            }
+                                            title="نسخ عنوان IP"
                                             dir="ltr"
-                                            className="inline-flex items-center gap-1 rounded bg-cyan-500/10 border border-cyan-500/30 px-1.5 py-0.5 font-num text-[10px] font-semibold text-cyan-300"
+                                            className="inline-flex items-center gap-1 rounded bg-cyan-500/10 border border-cyan-500/30 px-1.5 py-0.5 font-num text-[10px] font-semibold text-cyan-300 hover:bg-cyan-500/20"
                                           >
-                                            IP: {linkedDevice.ipAddress}
-                                          </span>
+                                            <Globe className="h-3 w-3 shrink-0" />
+                                            <span>IP: {linkedDevice.ipAddress}</span>
+                                            {copiedId === `invip_${k.id}` && (
+                                              <Check className="h-3 w-3 text-emerald-400" />
+                                            )}
+                                          </button>
                                         )}
                                         <span className="font-num text-slate-500" dir="ltr">
                                           {invite.boundDeviceId.slice(0, 10)}
@@ -2224,19 +2399,26 @@ export const InviteLinkStatusScreen: React.FC<InviteLinkStatusScreenProps> = ({
   );
 };
 
-interface EngineerPasswordChangeModalProps {
+interface UserProfileModalProps {
   open: boolean;
-  linkToken: string;
+  accessState: AppAccessState;
+  sessionMode?: 'owner' | 'global' | 'personal' | 'invite';
+  linkToken?: string | null;
+  currentUserName: string;
   onClose: () => void;
-  onSuccess: () => void;
+  onSuccess: (result: { savedName: string; passwordUpdated: boolean }) => void;
 }
 
-export const EngineerPasswordChangeModal: React.FC<EngineerPasswordChangeModalProps> = ({
+export const UserProfileModal: React.FC<UserProfileModalProps> = ({
   open,
+  accessState,
+  sessionMode,
   linkToken,
+  currentUserName,
   onClose,
   onSuccess,
 }) => {
+  const [nameInput, setNameInput] = useState(currentUserName);
   const [currentPasscode, setCurrentPasscode] = useState('');
   const [newPasscode, setNewPasscode] = useState('');
   const [confirmPasscode, setConfirmPasscode] = useState('');
@@ -2245,37 +2427,68 @@ export const EngineerPasswordChangeModal: React.FC<EngineerPasswordChangeModalPr
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (open) {
+      setNameInput(currentUserName || getStoredDeviceUserName());
+      setCurrentPasscode('');
+      setNewPasscode('');
+      setConfirmPasscode('');
+      setError(null);
+    }
+  }, [open, currentUserName]);
+
   if (!open) return null;
+
+  const isOwnerSession = sessionMode === 'owner';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!currentPasscode.trim()) {
-      setError('أدخل كلمة السر الحالية أولاً.');
+
+    const cleanName = sanitizeDeviceUserName(nameInput);
+    if (!isOwnerSession && !cleanName) {
+      setError('يُرجى إدخال اسمك أولاً.');
       return;
     }
-    if (newPasscode.trim().length < 4) {
-      setError('يجب أن تتكون كلمة السر الجديدة من 4 أحرف أو أرقام على الأقل.');
-      return;
+
+    const wantsPasswordChange =
+      Boolean(newPasscode.trim()) || Boolean(confirmPasscode.trim());
+    if (wantsPasswordChange) {
+      if (isOwnerSession) {
+        setError('لتغيير رمز المالك السري، استخدم تبويب «كلمات السر».');
+        return;
+      }
+      if (!currentPasscode.trim()) {
+        setError('أدخل كلمة السر الحالية أولاً لتغيير كلمة السر.');
+        return;
+      }
+      if (newPasscode.trim().length < 4) {
+        setError('يجب أن تتكون كلمة السر الجديدة من 4 أحرف أو أرقام على الأقل.');
+        return;
+      }
+      if (newPasscode.trim() !== confirmPasscode.trim()) {
+        setError('تأكيد كلمة السر الجديدة غير متطابق.');
+        return;
+      }
     }
-    if (newPasscode.trim() !== confirmPasscode.trim()) {
-      setError('تأكيد كلمة السر الجديدة غير متطابق.');
-      return;
-    }
+
     setSaving(true);
     try {
-      await changeOwnInvitePassword({
+      const res = await updateOwnUserProfile({
+        newName: cleanName,
+        currentPasscode: wantsPasswordChange ? currentPasscode : undefined,
+        newPasscode: wantsPasswordChange ? newPasscode : undefined,
         linkToken,
-        currentPasscode,
-        newPasscode,
+        sessionMode,
+        accessState,
       });
       setCurrentPasscode('');
       setNewPasscode('');
       setConfirmPasscode('');
-      onSuccess();
+      onSuccess(res);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر تحديث كلمة السر.');
+      setError(err instanceof Error ? err.message : 'تعذر حفظ تعديلات الملف الشخصي.');
     } finally {
       setSaving(false);
     }
@@ -2286,17 +2499,17 @@ export const EngineerPasswordChangeModal: React.FC<EngineerPasswordChangeModalPr
       <div
         role="dialog"
         aria-modal="true"
-        className="w-full max-w-sm rounded-2xl bg-[#111827] border border-slate-700/80 p-6 shadow-2xl space-y-4"
+        className="w-full max-w-md rounded-2xl bg-[#111827] border border-slate-700/80 p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto"
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-cyan-500/15 border border-cyan-500/35 text-cyan-400">
-              <KeyRound className="h-5 w-5" />
+              <UserCog className="h-5 w-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-slate-100">تعديل كلمة السر الخاصة بي</h3>
+              <h3 className="text-base font-bold text-slate-100">تعديل الملف الشخصي</h3>
               <p className="text-xs text-slate-400">
-                غيّر كلمة سر حسابك الخاص في أي وقت لحماية حسابك
+                تحديث الاسم وتعديل كلمة السر الخاصة بحسابك
               </p>
             </div>
           </div>
@@ -2310,62 +2523,97 @@ export const EngineerPasswordChangeModal: React.FC<EngineerPasswordChangeModalPr
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-3">
-          <div className="space-y-1">
-            <label className="text-xs font-semibold text-slate-300">كلمة السر الحالية</label>
-            <div className="relative">
-              <input
-                type={showCurrent ? 'text' : 'password'}
-                value={currentPasscode}
-                onChange={(e) => setCurrentPasscode(e.target.value)}
-                placeholder="أدخل كلمة السر الحالية..."
-                dir="ltr"
-                className="font-num w-full min-h-[42px] rounded-xl bg-[#0b0f19] border border-slate-700/80 pl-10 pr-3.5 text-sm text-slate-100 focus:border-cyan-400/70 outline-none text-left"
-              />
-              <button
-                type="button"
-                onClick={() => setShowCurrent((v) => !v)}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
-                aria-label="إظهار أو إخفاء كلمة السر الحالية"
-              >
-                {showCurrent ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-              </button>
-            </div>
-          </div>
-
-          <div className="space-y-1">
-            <label className="text-xs font-semibold text-slate-300">كلمة السر الجديدة</label>
-            <div className="relative">
-              <input
-                type={showNew ? 'text' : 'password'}
-                value={newPasscode}
-                onChange={(e) => setNewPasscode(e.target.value)}
-                placeholder="4 أحرف أو أرقام على الأقل..."
-                dir="ltr"
-                className="font-num w-full min-h-[42px] rounded-xl bg-[#0b0f19] border border-slate-700/80 pl-10 pr-3.5 text-sm text-emerald-300 focus:border-emerald-400/70 outline-none text-left"
-              />
-              <button
-                type="button"
-                onClick={() => setShowNew((v) => !v)}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
-                aria-label="إظهار أو إخفاء كلمة السر الجديدة"
-              >
-                {showNew ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-              </button>
-            </div>
-          </div>
-
-          <div className="space-y-1">
-            <label className="text-xs font-semibold text-slate-300">تأكيد كلمة السر الجديدة</label>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-slate-200 block">
+              الاسم الشخصي (يظهر في الترحيب ولدى المالك)
+            </label>
             <input
-              type={showNew ? 'text' : 'password'}
-              value={confirmPasscode}
-              onChange={(e) => setConfirmPasscode(e.target.value)}
-              placeholder="أعد كتابة كلمة السر الجديدة..."
-              dir="ltr"
-              className="font-num w-full min-h-[42px] rounded-xl bg-[#0b0f19] border border-slate-700/80 px-3.5 text-sm text-emerald-300 focus:border-emerald-400/70 outline-none text-left"
+              type="text"
+              maxLength={MAX_DEVICE_USER_NAME_LENGTH}
+              value={nameInput}
+              onChange={(e) => setNameInput(e.target.value)}
+              placeholder="مثلاً: فلان الفلاني"
+              className="w-full min-h-[44px] rounded-xl bg-[#0b0f19] border border-slate-700/80 px-3.5 text-sm text-slate-100 placeholder:text-slate-600 focus:border-emerald-400/70 outline-none"
             />
           </div>
+
+          {!isOwnerSession ? (
+            <div className="rounded-xl bg-[#0b0f19]/75 border border-slate-800 p-3.5 space-y-3">
+              <div className="space-y-0.5">
+                <div className="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
+                  <KeyRound className="h-3.5 w-3.5" />
+                  <span>تعديل كلمة السر الخاصة بحسابك</span>
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  اترك الحقول التالية فارغة إذا أردت تعديل الاسم فقط.
+                </p>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-300">كلمة السر الحالية</label>
+                <div className="relative">
+                  <input
+                    type={showCurrent ? 'text' : 'password'}
+                    value={currentPasscode}
+                    onChange={(e) => setCurrentPasscode(e.target.value)}
+                    placeholder="أدخل كلمة السر الحالية..."
+                    dir="ltr"
+                    className="font-num w-full min-h-[42px] rounded-xl bg-[#111827] border border-slate-700/80 pl-10 pr-3.5 text-sm text-slate-100 focus:border-cyan-400/70 outline-none text-left"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCurrent((v) => !v)}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
+                    aria-label="إظهار أو إخفاء كلمة السر الحالية"
+                  >
+                    {showCurrent ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-300">كلمة السر الجديدة</label>
+                <div className="relative">
+                  <input
+                    type={showNew ? 'text' : 'password'}
+                    value={newPasscode}
+                    onChange={(e) => setNewPasscode(e.target.value)}
+                    placeholder="4 أحرف أو أرقام على الأقل..."
+                    dir="ltr"
+                    className="font-num w-full min-h-[42px] rounded-xl bg-[#111827] border border-slate-700/80 pl-10 pr-3.5 text-sm text-emerald-300 focus:border-emerald-400/70 outline-none text-left"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNew((v) => !v)}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
+                    aria-label="إظهار أو إخفاء كلمة السر الجديدة"
+                  >
+                    {showNew ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-300">
+                  تأكيد كلمة السر الجديدة
+                </label>
+                <input
+                  type={showNew ? 'text' : 'password'}
+                  value={confirmPasscode}
+                  onChange={(e) => setConfirmPasscode(e.target.value)}
+                  placeholder="أعد كتابة كلمة السر الجديدة..."
+                  dir="ltr"
+                  className="font-num w-full min-h-[42px] rounded-xl bg-[#111827] border border-slate-700/80 px-3.5 text-sm text-emerald-300 focus:border-emerald-400/70 outline-none text-left"
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/35 px-3.5 py-2.5 text-xs text-amber-200 leading-relaxed">
+              أنت مسجّل كمالك للبرنامج — يمكنك تحديث اسمك هنا، ولتعديل رمز المالك السري استخدم تبويب{' '}
+              <strong>«كلمات السر»</strong>.
+            </div>
+          )}
 
           {error && (
             <div className="rounded-xl bg-rose-500/10 border border-rose-500/35 px-3.5 py-2.5 text-xs text-rose-300">
@@ -2376,9 +2624,9 @@ export const EngineerPasswordChangeModal: React.FC<EngineerPasswordChangeModalPr
           <button
             type="submit"
             disabled={saving}
-            className="w-full min-h-[44px] rounded-xl bg-cyan-600 hover:bg-cyan-500 text-sm font-bold text-white transition-colors disabled:opacity-50"
+            className="w-full min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-sm font-bold text-white transition-colors disabled:opacity-50"
           >
-            {saving ? 'جارٍ الحفظ...' : 'تحديث كلمة السر الخاصة بي'}
+            {saving ? 'جارٍ الحفظ...' : 'حفظ التعديلات'}
           </button>
         </form>
       </div>

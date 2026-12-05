@@ -43,6 +43,11 @@
           "maxLength": 128,
           "description": "Optional PBKDF2-SHA256 hex digest of the owner passcode (never plaintext)."
         },
+        "ownerPublicKey": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Optional RSA-OAEP public key JWK for encrypting user-updated passwords so only the owner can decrypt them."
+        },
         "passcodeVersion": {
           "type": "integer",
           "description": "Monotonically increasing session version incremented to immediately lock and revoke all active sessions."
@@ -226,6 +231,27 @@
           "maxLength": 64,
           "pattern": "^(|[0-9a-fA-F.:]+)$",
           "description": "Full public IPv4/IPv6 address captured upon device login or presence (visible to owner only)."
+        },
+        "devicePassSalt": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]*$",
+          "description": "Optional PBKDF2 hex salt for a device user's self-customized password."
+        },
+        "devicePassHash": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-f0-9]*$",
+          "description": "Optional PBKDF2 hex digest for a device user's self-customized password."
+        },
+        "encryptedDevicePass": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Optional RSA-OAEP ciphertext of the device user's new password decryptable solely by the verified owner."
+        },
+        "passwordChangedByUser": {
+          "type": "boolean",
+          "description": "Whether the device user has customized their own password inside the app."
         },
         "isBlocked": {
           "type": "boolean",

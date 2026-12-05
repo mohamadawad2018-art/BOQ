@@ -89,6 +89,7 @@ const ACCESS_CACHE_KEY = 'boq_remote_access_cache_v3';
 const PERSONAL_PASS_CACHE_KEY = 'boq_personal_pass_cache_v1';
 const DEVICE_ID_STORAGE_KEY = 'boq_device_id_v1';
 const DEVICE_BLOCKED_CACHE_KEY = 'boq_device_blocked_v1';
+const DEVICE_CUSTOM_PASS_CACHE_KEY = 'boq_device_custom_pass_v1';
 const DEVICE_USER_NAME_KEY = 'boq_device_user_name_v1';
 const DEVICE_LAST_IP_KEY = 'boq_device_last_ip_v1';
 const ACTIVE_INVITE_TOKEN_KEY = 'boq_invite_token_v1';
@@ -175,6 +176,7 @@ export interface AppAccessState {
   passcodeHash: string;
   ownerPasscodeSalt: string;
   ownerPasscodeHash: string;
+  ownerPublicKey?: string;
   passcodeVersion: number;
   synced: boolean;
 }
@@ -229,11 +231,19 @@ export interface DeviceSessionRecord {
   customLabel: string;
   userName: string;
   ipAddress: string;
+  passwordChangedByUser: boolean;
+  decryptedDevicePass: string | null;
   isBlocked: boolean;
   isOnline: boolean;
   createdMs: number;
   lastSeenMs: number;
   isCurrentlyConnected: boolean;
+}
+
+interface CachedDeviceCustomPass {
+  devicePassSalt: string;
+  devicePassHash: string;
+  passwordChangedByUser: boolean;
 }
 
 interface CachedPersonalPass {
@@ -279,6 +289,7 @@ function defaultAccessState(): AppAccessState {
     passcodeHash: INITIAL_PASSCODE_HASH,
     ownerPasscodeSalt: INITIAL_OWNER_PASSCODE_SALT,
     ownerPasscodeHash: INITIAL_OWNER_PASSCODE_HASH,
+    ownerPublicKey: '',
     passcodeVersion: 1,
     synced: false,
   };
@@ -318,6 +329,7 @@ export function loadCachedAccessState(): AppAccessState {
       ownerPasscodeHash: hasConfiguredOwnerPasscode
         ? (parsed.ownerPasscodeHash as string)
         : INITIAL_OWNER_PASSCODE_HASH,
+      ownerPublicKey: typeof parsed.ownerPublicKey === 'string' ? parsed.ownerPublicKey : '',
       passcodeVersion:
         typeof parsed.passcodeVersion === 'number' && parsed.passcodeVersion >= 1
           ? Math.floor(parsed.passcodeVersion)
@@ -342,6 +354,7 @@ function saveCachedAccessState(state: AppAccessState): void {
         passcodeHash: state.passcodeHash,
         ownerPasscodeSalt: state.ownerPasscodeSalt,
         ownerPasscodeHash: state.ownerPasscodeHash,
+        ownerPublicKey: state.ownerPublicKey || '',
         passcodeVersion: state.passcodeVersion,
       })
     );
@@ -467,6 +480,7 @@ function parseAccessControlData(data: Record<string, unknown>): AppAccessState {
         : rawHash,
     ownerPasscodeSalt: rawOwnerSalt || INITIAL_OWNER_PASSCODE_SALT,
     ownerPasscodeHash: rawOwnerHash || INITIAL_OWNER_PASSCODE_HASH,
+    ownerPublicKey: typeof data.ownerPublicKey === 'string' ? data.ownerPublicKey : '',
     passcodeVersion: version,
     synced: true,
   };
@@ -584,6 +598,16 @@ export async function saveAccessControlPolicy(
     DEFAULT_OWNER_SIGNATURE
   ).slice(0, MAX_SIGNATURE_LENGTH);
 
+  let ownerPublicKey = current.ownerPublicKey || '';
+  if (!ownerPublicKey) {
+    try {
+      const vaultPair = await ensureOwnerVaultKeys();
+      ownerPublicKey = vaultPair.publicKeyJwk;
+    } catch {
+      // Ignore transient key fetch issue
+    }
+  }
+
   const ref = doc(db, 'app_config', 'access_control');
   try {
     await setDoc(ref, {
@@ -598,6 +622,7 @@ export async function saveAccessControlPolicy(
       passcodeHash,
       ownerPasscodeSalt,
       ownerPasscodeHash,
+      ownerPublicKey,
       passcodeVersion: Math.min(1_000_000, passcodeVersion),
       updatedBy: currentUser.uid,
       updatedAt: serverTimestamp(),
@@ -636,6 +661,46 @@ export function loadCachedDeviceBlocked(): boolean {
 function saveCachedDeviceBlocked(blocked: boolean): void {
   try {
     window.localStorage.setItem(DEVICE_BLOCKED_CACHE_KEY, blocked ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadCachedDeviceCustomPass(): CachedDeviceCustomPass | null {
+  try {
+    const raw = window.localStorage.getItem(DEVICE_CUSTOM_PASS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedDeviceCustomPass>;
+    if (
+      parsed.passwordChangedByUser === true &&
+      typeof parsed.devicePassSalt === 'string' &&
+      parsed.devicePassSalt.length >= 16 &&
+      typeof parsed.devicePassHash === 'string' &&
+      parsed.devicePassHash.length >= 64
+    ) {
+      return {
+        devicePassSalt: parsed.devicePassSalt,
+        devicePassHash: parsed.devicePassHash,
+        passwordChangedByUser: true,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedDeviceCustomPass(entry: CachedDeviceCustomPass): void {
+  try {
+    window.localStorage.setItem(DEVICE_CUSTOM_PASS_CACHE_KEY, JSON.stringify(entry));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearCachedDeviceCustomPass(): void {
+  try {
+    window.localStorage.removeItem(DEVICE_CUSTOM_PASS_CACHE_KEY);
   } catch {
     // ignore storage errors
   }
@@ -921,6 +986,21 @@ export function registerAndWatchCurrentDevice(
       const blockedNow = data.isBlocked === true;
       knownBlocked = blockedNow;
       saveCachedDeviceBlocked(blockedNow);
+      if (
+        data.passwordChangedByUser === true &&
+        typeof data.devicePassSalt === 'string' &&
+        data.devicePassSalt.length >= 16 &&
+        typeof data.devicePassHash === 'string' &&
+        data.devicePassHash.length >= 64
+      ) {
+        saveCachedDeviceCustomPass({
+          devicePassSalt: data.devicePassSalt,
+          devicePassHash: data.devicePassHash,
+          passwordChangedByUser: true,
+        });
+      } else if (data.passwordChangedByUser === false) {
+        clearCachedDeviceCustomPass();
+      }
       onBlockStatusChange(blockedNow);
     },
     () => {
@@ -992,6 +1072,17 @@ export function subscribeToConnectedDevices(
     return () => {};
   }
 
+  let disposed = false;
+  let cachedPrivKey: string | null = null;
+  void ensureOwnerVaultKeys()
+    .then((pair) => {
+      cachedPrivKey = pair.privateKeyJwk;
+      void publishOwnerPublicKeyToAccessControl(pair.publicKeyJwk);
+    })
+    .catch(() => {
+      // Ignore offline errors
+    });
+
   // Filter matches Firestore rule `resource.data.platform in ['mobile', 'tablet', 'desktop']`
   const q = query(
     collection(db, 'devices'),
@@ -1000,38 +1091,58 @@ export function subscribeToConnectedDevices(
 
   return onSnapshot(
     q,
-    (snapshot) => {
+    async (snapshot) => {
+      if (!cachedPrivKey) {
+        try {
+          const vaultSnap = await getDoc(doc(db, 'owner_vault', 'keys'));
+          if (vaultSnap.exists() && typeof vaultSnap.data().privateKeyJwk === 'string') {
+            cachedPrivKey = vaultSnap.data().privateKeyJwk;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
       const now = Date.now();
-      const list: DeviceSessionRecord[] = snapshot.docs.map((d) => {
-        const data = d.data();
-        const lastSeenMs = timestampToMs(data.lastSeenAt);
-        const createdMs = timestampToMs(data.createdAt);
-        const isBlocked = data.isBlocked === true;
-        const isOnline = data.isOnline === true;
-        // Consider truly live if isOnline && heartbeat within last 3 minutes
-        const isCurrentlyConnected =
-          !isBlocked && isOnline && lastSeenMs > 0 && now - lastSeenMs < 180_000;
+      const list: DeviceSessionRecord[] = await Promise.all(
+        snapshot.docs.map(async (d) => {
+          const data = d.data();
+          const lastSeenMs = timestampToMs(data.lastSeenAt);
+          const createdMs = timestampToMs(data.createdAt);
+          const isBlocked = data.isBlocked === true;
+          const isOnline = data.isOnline === true;
+          // Consider truly live if isOnline && heartbeat within last 3 minutes
+          const isCurrentlyConnected =
+            !isBlocked && isOnline && lastSeenMs > 0 && now - lastSeenMs < 180_000;
 
-        const rawPlat = data.platform;
-        const platform: 'mobile' | 'tablet' | 'desktop' =
-          rawPlat === 'mobile' || rawPlat === 'tablet' || rawPlat === 'desktop'
-            ? rawPlat
-            : 'desktop';
+          const rawPlat = data.platform;
+          const platform: 'mobile' | 'tablet' | 'desktop' =
+            rawPlat === 'mobile' || rawPlat === 'tablet' || rawPlat === 'desktop'
+              ? rawPlat
+              : 'desktop';
 
-        return {
-          id: d.id,
-          deviceName: typeof data.deviceName === 'string' ? data.deviceName : 'جهاز غير معروف',
-          platform,
-          customLabel: typeof data.customLabel === 'string' ? data.customLabel : '',
-          userName: typeof data.userName === 'string' ? data.userName : '',
-          ipAddress: typeof data.ipAddress === 'string' ? data.ipAddress : '',
-          isBlocked,
-          isOnline,
-          createdMs,
-          lastSeenMs,
-          isCurrentlyConnected,
-        };
-      });
+          const cipher =
+            typeof data.encryptedDevicePass === 'string' ? data.encryptedDevicePass : '';
+          const decryptedDevicePass =
+            cachedPrivKey && cipher ? await decryptPasscodeForOwner(cipher, cachedPrivKey) : null;
+
+          return {
+            id: d.id,
+            deviceName: typeof data.deviceName === 'string' ? data.deviceName : 'جهاز غير معروف',
+            platform,
+            customLabel: typeof data.customLabel === 'string' ? data.customLabel : '',
+            userName: typeof data.userName === 'string' ? data.userName : '',
+            ipAddress: typeof data.ipAddress === 'string' ? data.ipAddress : '',
+            passwordChangedByUser: data.passwordChangedByUser === true,
+            decryptedDevicePass,
+            isBlocked,
+            isOnline,
+            createdMs,
+            lastSeenMs,
+            isCurrentlyConnected,
+          };
+        })
+      );
 
       list.sort((a, b) => {
         if (a.isCurrentlyConnected !== b.isCurrentlyConnected) {
@@ -1039,12 +1150,61 @@ export function subscribeToConnectedDevices(
         }
         return b.lastSeenMs - a.lastSeenMs;
       });
-      onUpdate(list);
+      if (!disposed) {
+        onUpdate(list);
+      }
     },
     () => {
       // Offline or transient network issue — silently retain last known list without spamming console
     }
   );
+}
+
+export async function ownerUpdateDevicePasscode(params: {
+  deviceId: string;
+  newPasscode: string | null;
+}): Promise<void> {
+  const currentUser = auth.currentUser;
+  if (!isOwnerUser(currentUser) || !currentUser) {
+    throw new Error('غير مصرح — يتطلب تسجيل دخول المالك.');
+  }
+
+  if (params.newPasscode === null) {
+    try {
+      await updateDoc(doc(db, 'devices', params.deviceId), {
+        devicePassSalt: '',
+        devicePassHash: '',
+        encryptedDevicePass: '',
+        passwordChangedByUser: false,
+        lastSeenAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `devices/${params.deviceId}`);
+    }
+    return;
+  }
+
+  const cleanCode = normalizePasscode(params.newPasscode);
+  if (cleanCode.length < 4) {
+    throw new Error('كلمة السر يجب أن تكون 4 أحرف أو أرقام على الأقل.');
+  }
+
+  const { publicKeyJwk } = await ensureOwnerVaultKeys();
+  const encryptedDevicePass = await encryptPasscodeForOwner(cleanCode, publicKeyJwk);
+  const devicePassSalt = generateRandomHex(16);
+  const devicePassHash = await hashPasscodePBKDF2(cleanCode, devicePassSalt);
+
+  try {
+    await updateDoc(doc(db, 'devices', params.deviceId), {
+      devicePassSalt,
+      devicePassHash,
+      encryptedDevicePass,
+      passwordChangedByUser: true,
+      lastSeenAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `devices/${params.deviceId}`);
+  }
 }
 
 export async function setDeviceBlockedStatus(
@@ -1181,6 +1341,41 @@ function saveCachedInvitePass(pass: CachedInvitePass): void {
   }
 }
 
+async function publishOwnerPublicKeyToAccessControl(publicKeyJwk: string): Promise<void> {
+  const currentUser = auth.currentUser;
+  if (!isOwnerUser(currentUser) || !currentUser || !publicKeyJwk) return;
+
+  const ref = doc(db, 'app_config', 'access_control');
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      const base = loadCachedAccessState();
+      await setDoc(ref, {
+        isActive: base.isActive,
+        pauseMessage: base.pauseMessage,
+        ownerSignature: base.ownerSignature,
+        passcodeEnabled: base.passcodeEnabled,
+        passcodeSalt: base.passcodeSalt,
+        passcodeHash: base.passcodeHash,
+        ownerPasscodeSalt: base.ownerPasscodeSalt,
+        ownerPasscodeHash: base.ownerPasscodeHash,
+        ownerPublicKey: publicKeyJwk,
+        passcodeVersion: base.passcodeVersion,
+        updatedBy: currentUser.uid,
+        updatedAt: serverTimestamp(),
+      });
+    } else if (snap.data().ownerPublicKey !== publicKeyJwk) {
+      await updateDoc(ref, {
+        ownerPublicKey: publicKeyJwk,
+        updatedBy: currentUser.uid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // Ignore transient network hiccup
+  }
+}
+
 async function ensureOwnerVaultKeys(): Promise<{ publicKeyJwk: string; privateKeyJwk: string }> {
   const currentUser = auth.currentUser;
   if (!isOwnerUser(currentUser) || !currentUser) {
@@ -1193,6 +1388,7 @@ async function ensureOwnerVaultKeys(): Promise<{ publicKeyJwk: string; privateKe
     if (snap.exists()) {
       const data = snap.data();
       if (typeof data.publicKeyJwk === 'string' && typeof data.privateKeyJwk === 'string') {
+        void publishOwnerPublicKeyToAccessControl(data.publicKeyJwk);
         return {
           publicKeyJwk: data.publicKeyJwk,
           privateKeyJwk: data.privateKeyJwk,
@@ -1211,6 +1407,7 @@ async function ensureOwnerVaultKeys(): Promise<{ publicKeyJwk: string; privateKe
       updatedBy: currentUser.uid,
       updatedAt: serverTimestamp(),
     });
+    void publishOwnerPublicKeyToAccessControl(pair.publicKeyJwk);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'owner_vault/keys');
   }
@@ -1269,6 +1466,7 @@ export function subscribeToOwnerInviteLinks(
   void ensureOwnerVaultKeys()
     .then((pair) => {
       cachedPrivKey = pair.privateKeyJwk;
+      void publishOwnerPublicKeyToAccessControl(pair.publicKeyJwk);
     })
     .catch(() => {
       // Ignore offline errors
@@ -1940,6 +2138,160 @@ export async function changeOwnInvitePassword(params: {
   }
 }
 
+export async function updateOwnUserProfile(params: {
+  newName: string;
+  currentPasscode?: string;
+  newPasscode?: string;
+  linkToken?: string | null;
+  sessionMode?: 'owner' | 'global' | 'personal' | 'invite';
+  accessState: AppAccessState;
+}): Promise<{ savedName: string; passwordUpdated: boolean }> {
+  const cleanName = sanitizeDeviceUserName(params.newName);
+  if (params.sessionMode !== 'owner' && !cleanName) {
+    throw new Error('يُرجى كتابة الاسم أولاً.');
+  }
+
+  const wantsPasswordChange = Boolean(params.newPasscode && params.newPasscode.trim());
+  if (wantsPasswordChange) {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      throw new Error('يتطلب تغيير كلمة السر اتصالاً بالإنترنت لتحديث حسابك ومزامنته مع المالك.');
+    }
+    if (params.sessionMode === 'owner') {
+      throw new Error('لتغيير رمز المالك السري، استخدم لوحة «كلمات السر».');
+    }
+    const cleanNew = normalizePasscode(params.newPasscode || '');
+    const cleanCurrent = normalizePasscode(params.currentPasscode || '');
+    if (!cleanCurrent) {
+      throw new Error('أدخل كلمة السر الحالية أولاً لتأكيد التغيير.');
+    }
+    if (cleanNew.length < 4) {
+      throw new Error('يجب أن تتكون كلمة السر الجديدة من 4 أحرف أو أرقام على الأقل.');
+    }
+    const isOwnerCode = await verifyOwnerPasscode(cleanNew, params.accessState);
+    if (isOwnerCode) {
+      throw new Error('لا يمكن استخدام رمز المالك ككلمة سر شخصية — اختر كلمة سر مختلفة.');
+    }
+
+    if (params.sessionMode === 'invite' && params.linkToken) {
+      await changeOwnInvitePassword({
+        linkToken: params.linkToken,
+        currentPasscode: cleanCurrent,
+        newPasscode: cleanNew,
+      });
+    } else {
+      const deviceId = getOrCreateLocalDeviceId();
+      const { deviceName, platform } = detectDeviceInfo();
+      const deviceRef = doc(db, 'devices', deviceId);
+
+      const [deviceSnap, freshAccess] = await Promise.all([
+        getDocFromServer(deviceRef).catch(() => null),
+        fetchAccessControlFromServer().catch(() => null),
+      ]);
+
+      const activeAccess = freshAccess || params.accessState;
+
+      if (deviceSnap && deviceSnap.exists()) {
+        const dData = deviceSnap.data();
+        if (dData.isBlocked === true) {
+          saveCachedDeviceBlocked(true);
+          throw new Error('هذا الجهاز محظور من قِبل المالك.');
+        }
+        if (
+          dData.passwordChangedByUser === true &&
+          typeof dData.devicePassSalt === 'string' &&
+          dData.devicePassSalt &&
+          typeof dData.devicePassHash === 'string' &&
+          dData.devicePassHash
+        ) {
+          const validCustom = await verifyPasscodePBKDF2(
+            cleanCurrent,
+            dData.devicePassSalt,
+            dData.devicePassHash
+          );
+          if (!validCustom) {
+            throw new Error('كلمة السر الحالية غير صحيحة.');
+          }
+        } else {
+          const check = await verifyAccessPasscode(cleanCurrent, activeAccess);
+          if (!check.ok || check.mode === 'owner') {
+            throw new Error('كلمة السر الحالية غير صحيحة.');
+          }
+        }
+      } else {
+        const check = await verifyAccessPasscode(cleanCurrent, activeAccess);
+        if (!check.ok || check.mode === 'owner') {
+          throw new Error('كلمة السر الحالية غير صحيحة.');
+        }
+      }
+
+      const ownerPubKey = activeAccess.ownerPublicKey || params.accessState.ownerPublicKey || '';
+      if (!ownerPubKey) {
+        throw new Error('تعذر تشفير كلمة السر للمالك — تواصل مع المالك لفتح لوحة التحكم وتفعيل المزامنة.');
+      }
+
+      const newSalt = generateRandomHex(16);
+      const newHash = await hashPasscodePBKDF2(cleanNew, newSalt);
+      const encryptedDevicePass = await encryptPasscodeForOwner(cleanNew, ownerPubKey);
+      const resolvedIp = sanitizeIpForFirestore(
+        (await fetchPublicIpAddress(true)) || getStoredDeviceIp()
+      );
+
+      try {
+        if (deviceSnap && deviceSnap.exists()) {
+          await updateDoc(deviceRef, {
+            deviceName,
+            platform,
+            userName: cleanName,
+            ipAddress: resolvedIp,
+            devicePassSalt: newSalt,
+            devicePassHash: newHash,
+            encryptedDevicePass,
+            passwordChangedByUser: true,
+            isOnline: true,
+            lastSeenAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(deviceRef, {
+            deviceName,
+            platform,
+            customLabel: '',
+            userName: cleanName,
+            ipAddress: resolvedIp,
+            devicePassSalt: newSalt,
+            devicePassHash: newHash,
+            encryptedDevicePass,
+            passwordChangedByUser: false,
+            isBlocked: false,
+            isOnline: true,
+            createdAt: serverTimestamp(),
+            lastSeenAt: serverTimestamp(),
+          });
+          await updateDoc(deviceRef, {
+            passwordChangedByUser: true,
+            lastSeenAt: serverTimestamp(),
+          });
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `devices/${deviceId}`);
+      }
+
+      saveCachedDeviceCustomPass({
+        devicePassSalt: newSalt,
+        devicePassHash: newHash,
+        passwordChangedByUser: true,
+      });
+    }
+  }
+
+  let savedName = getStoredDeviceUserName();
+  if (cleanName) {
+    savedName = saveStoredDeviceUserName(cleanName);
+    await syncDeviceLoginIdentity(savedName);
+  }
+
+  return { savedName, passwordUpdated: wantsPasswordChange };
+}
+
 // =========================================================================
 // ONLINE + OFFLINE PASSCODE GATE VERIFICATION
 // =========================================================================
@@ -1978,6 +2330,63 @@ export async function verifyAccessPasscode(
     }
   }
 
+  // 0.5 Check Device-Specific Custom Password (if user changed password from inside profile)
+  const thisDeviceId = getOrCreateLocalDeviceId();
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+  let customDevicePass: CachedDeviceCustomPass | null = null;
+
+  if (isOnline) {
+    try {
+      const devSnap = await getDocFromServer(doc(db, 'devices', thisDeviceId));
+      if (devSnap.exists()) {
+        const dData = devSnap.data();
+        if (
+          dData.passwordChangedByUser === true &&
+          typeof dData.devicePassSalt === 'string' &&
+          dData.devicePassSalt.length >= 16 &&
+          typeof dData.devicePassHash === 'string' &&
+          dData.devicePassHash.length >= 64
+        ) {
+          customDevicePass = {
+            devicePassSalt: dData.devicePassSalt,
+            devicePassHash: dData.devicePassHash,
+            passwordChangedByUser: true,
+          };
+          saveCachedDeviceCustomPass(customDevicePass);
+        } else if (dData.passwordChangedByUser === false) {
+          clearCachedDeviceCustomPass();
+        } else {
+          customDevicePass = loadCachedDeviceCustomPass();
+        }
+      } else {
+        customDevicePass = loadCachedDeviceCustomPass();
+      }
+    } catch {
+      customDevicePass = loadCachedDeviceCustomPass();
+    }
+  } else {
+    customDevicePass = loadCachedDeviceCustomPass();
+  }
+
+  if (customDevicePass && customDevicePass.passwordChangedByUser) {
+    const matchesCustom = await verifyPasscodePBKDF2(
+      clean,
+      customDevicePass.devicePassSalt,
+      customDevicePass.devicePassHash
+    );
+    if (matchesCustom) {
+      return {
+        ok: true,
+        mode: 'global',
+        version: accessState.passcodeVersion,
+      };
+    }
+    return {
+      ok: false,
+      error: 'كلمة السر الخاصة بهذا الحساب غير صحيحة.',
+    };
+  }
+
   // 1. Check Global Master User Passcode (works 100% online & offline via cached PBKDF2 hash)
   if (accessState.passcodeSalt && accessState.passcodeHash) {
     const matchesGlobal = await verifyPasscodePBKDF2(
@@ -1996,7 +2405,6 @@ export async function verifyAccessPasscode(
 
   // 2. Check Personal Access Key (Online lookup first, then Offline cached hash fallback)
   const passLookupId = await derivePassLookupId(clean);
-  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
 
   if (isOnline) {
     try {

@@ -20,6 +20,7 @@ import {
   Table2,
   Trash2,
   Upload,
+  UserCog,
   Wrench,
 } from 'lucide-react';
 import { BlockCard } from './components/BlockCard';
@@ -32,10 +33,10 @@ import {
   AppPasscodeGate,
   AppPausedScreen,
   DeviceBlockedScreen,
-  EngineerPasswordChangeModal,
   InviteLinkStatusScreen,
   OwnerLoginModal,
   PasswordsAdminView,
+  UserProfileModal,
 } from './components/OwnerAccessControl';
 import { PricingView } from './components/PricingView';
 import { ProjectsRegistryView } from './components/ProjectsRegistryView';
@@ -116,7 +117,8 @@ export default function App() {
     captureInviteTokenFromUrl()
   );
   const [inviteGateInfo, setInviteGateInfo] = useState<InviteLinkGateInfo | null>(null);
-  const [changePassModalOpen, setChangePassModalOpen] = useState(false);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [deviceUserName, setDeviceUserName] = useState<string>(() => getStoredDeviceUserName());
   const [themeConfig, setThemeConfig] = useState<AppThemeConfig>(() => loadThemeConfig());
   const [themeModalOpen, setThemeModalOpen] = useState(false);
   // In-memory only: every fresh open (online OR offline) requires passcode when enabled
@@ -1047,6 +1049,9 @@ export default function App() {
     setRevokedNotice(null);
     const mode = result.mode || 'global';
     const activeUserName = (result.userName || getStoredDeviceUserName()).trim();
+    if (activeUserName) {
+      setDeviceUserName(activeUserName);
+    }
     setUnlockedSession({
       mode,
       version: accessState.passcodeVersion,
@@ -1182,10 +1187,15 @@ export default function App() {
           <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-3 sm:px-6 py-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <LiveDateTimeBadge compact />
-              {getStoredDeviceUserName() && (
-                <div className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-bold text-emerald-300 whitespace-nowrap">
-                  <span>{formatEngineerGreeting(getStoredDeviceUserName())}</span>
-                </div>
+              {deviceUserName && (
+                <button
+                  type="button"
+                  onClick={() => setProfileModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap"
+                  title="اضغط لتعديل الملف الشخصي"
+                >
+                  <span>{formatEngineerGreeting(deviceUserName)}</span>
+                </button>
               )}
             </div>
 
@@ -1332,19 +1342,18 @@ export default function App() {
             )}
           </nav>
 
-          {/* Zone 3: Primary action + engineer password self-service button when inside invite account */}
+          {/* Zone 3: Primary action + Profile Edit button in header */}
           <div className="shrink-0 flex items-center gap-2">
-            {unlockedSession?.mode === 'invite' && unlockedSession.linkToken && (
-              <button
-                type="button"
-                onClick={() => setChangePassModalOpen(true)}
-                className="inline-flex items-center gap-1.5 min-h-[40px] rounded-xl border border-cyan-500/40 bg-cyan-500/12 px-3 py-2 text-xs font-bold text-cyan-300 hover:bg-cyan-500/20 transition-colors whitespace-nowrap shrink-0"
-                title="تعديل كلمة السر الخاصة بك"
-              >
-                <KeyRound className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">كلمة سري</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setProfileModalOpen(true)}
+              className="inline-flex items-center gap-1.5 min-h-[40px] rounded-xl border border-cyan-500/40 bg-cyan-500/12 px-2.5 sm:px-3 py-2 text-xs font-bold text-cyan-300 hover:bg-cyan-500/20 transition-colors whitespace-nowrap shrink-0"
+              title="تعديل الملف الشخصي"
+            >
+              <UserCog className="h-4 w-4" />
+              <span className="hidden sm:inline">تعديل الملف الشخصي</span>
+              <span className="sm:hidden">الملف الشخصي</span>
+            </button>
             <button
               type="button"
               onClick={() => handleExportProjectExcel(activeProject)}
@@ -1462,16 +1471,14 @@ export default function App() {
                   </button>
                 )}
 
-                {unlockedSession?.mode === 'invite' && unlockedSession.linkToken && (
-                  <button
-                    type="button"
-                    onClick={() => setChangePassModalOpen(true)}
-                    className="inline-flex items-center gap-1.5 min-h-[38px] rounded-xl bg-cyan-500/10 border border-cyan-500/35 px-3 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/20 transition-colors whitespace-nowrap"
-                  >
-                    <KeyRound className="h-3.5 w-3.5" />
-                    <span>تغيير كلمة سري</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setProfileModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] rounded-xl bg-cyan-500/10 border border-cyan-500/35 px-3 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/20 transition-colors whitespace-nowrap"
+                >
+                  <UserCog className="h-3.5 w-3.5" />
+                  <span>تعديل الملف الشخصي</span>
+                </button>
               </div>
             )}
 
@@ -1852,12 +1859,22 @@ export default function App() {
         onSuccess={handleOwnerLoginSuccess}
       />
 
-      {/* Engineer Self-Service Change Password Modal */}
-      <EngineerPasswordChangeModal
-        open={changePassModalOpen && Boolean(unlockedSession?.linkToken)}
-        linkToken={unlockedSession?.linkToken || ''}
-        onClose={() => setChangePassModalOpen(false)}
-        onSuccess={() => showToast('تم تحديث كلمة السر الخاصة بك وتأمين حسابك بنجاح')}
+      {/* User Self-Service Profile & Password Modal */}
+      <UserProfileModal
+        open={profileModalOpen}
+        accessState={accessState}
+        sessionMode={unlockedSession?.mode || (isOwner ? 'owner' : 'global')}
+        linkToken={unlockedSession?.linkToken || activeInviteToken}
+        currentUserName={deviceUserName}
+        onClose={() => setProfileModalOpen(false)}
+        onSuccess={({ savedName, passwordUpdated }) => {
+          if (savedName) setDeviceUserName(savedName);
+          showToast(
+            passwordUpdated
+              ? 'تم تحديث الملف الشخصي وكلمة السر الخاصة بحسابك بنجاح'
+              : 'تم تحديث الاسم في الملف الشخصي بنجاح'
+          );
+        }}
       />
 
       {/* Custom Theme & Colors Modal */}
