@@ -50,6 +50,8 @@ import {
   fetchActiveInviteLinkFromServer,
   fetchCurrentDeviceBlockedFromServer,
   fetchPersonalPassStatusFromServer,
+  formatEngineerGreeting,
+  getStoredDeviceUserName,
   type InviteLinkGateInfo,
   loadCachedAccessState,
   loadCachedDeviceBlocked,
@@ -1044,6 +1046,7 @@ export default function App() {
   const handlePasscodeUnlocked = (result: PasscodeVerificationResult) => {
     setRevokedNotice(null);
     const mode = result.mode || 'global';
+    const activeUserName = (result.userName || getStoredDeviceUserName()).trim();
     setUnlockedSession({
       mode,
       version: accessState.passcodeVersion,
@@ -1052,7 +1055,13 @@ export default function App() {
       linkToken: result.linkToken,
     });
     if (mode === 'owner') {
-      showToast('تم التعرف عليك كمالك للبرنامج وتفعيل لوحة «كلمات السر»');
+      showToast(
+        activeUserName
+          ? `${formatEngineerGreeting(activeUserName)} — تم تفعيل لوحة «كلمات السر»`
+          : 'تم التعرف عليك كمالك للبرنامج وتفعيل لوحة «كلمات السر»'
+      );
+    } else if (activeUserName) {
+      showToast(formatEngineerGreeting(activeUserName));
     }
   };
 
@@ -1171,7 +1180,14 @@ export default function App() {
       <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#0b0f19]/92 backdrop-blur-md">
         <div className="border-b border-slate-800/60 bg-[#111827]/70">
           <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-3 sm:px-6 py-1.5">
-            <LiveDateTimeBadge compact />
+            <div className="flex flex-wrap items-center gap-2">
+              <LiveDateTimeBadge compact />
+              {getStoredDeviceUserName() && (
+                <div className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-bold text-emerald-300 whitespace-nowrap">
+                  <span>{formatEngineerGreeting(getStoredDeviceUserName())}</span>
+                </div>
+              )}
+            </div>
 
             {/* Quick Theme Mode Switcher: ليلي / نهاري / حسب الطلب */}
             <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-[#0b0f19]/80 p-0.5">

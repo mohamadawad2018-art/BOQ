@@ -83,14 +83,18 @@ export const MAX_PAUSE_MESSAGE_LENGTH = 300;
 export const MAX_SIGNATURE_LENGTH = 120;
 export const MAX_KEY_LABEL_LENGTH = 80;
 export const MAX_DEVICE_LABEL_LENGTH = 60;
+export const MAX_DEVICE_USER_NAME_LENGTH = 80;
 
 const ACCESS_CACHE_KEY = 'boq_remote_access_cache_v3';
 const PERSONAL_PASS_CACHE_KEY = 'boq_personal_pass_cache_v1';
 const DEVICE_ID_STORAGE_KEY = 'boq_device_id_v1';
 const DEVICE_BLOCKED_CACHE_KEY = 'boq_device_blocked_v1';
+const DEVICE_USER_NAME_KEY = 'boq_device_user_name_v1';
+const DEVICE_LAST_IP_KEY = 'boq_device_last_ip_v1';
 const ACTIVE_INVITE_TOKEN_KEY = 'boq_invite_token_v1';
 const INVITE_CACHE_KEY = 'boq_invite_cache_v1';
 const ACCESS_DOC_PATH = 'app_config/access_control';
+const IP_ADDRESS_REGEX = /^[0-9a-fA-F.:]{3,64}$/;
 
 // Pre-derived PBKDF2-SHA256 (100k iterations) initial passcode hash & salt (never plaintext)
 const INITIAL_PASSCODE_SALT = 'e3cb1fb0de687c8fccb7c90ba7b0d64a';
@@ -223,6 +227,8 @@ export interface DeviceSessionRecord {
   deviceName: string;
   platform: 'mobile' | 'tablet' | 'desktop';
   customLabel: string;
+  userName: string;
+  ipAddress: string;
   isBlocked: boolean;
   isOnline: boolean;
   createdMs: number;
@@ -259,6 +265,7 @@ export interface PasscodeVerificationResult {
   passLookupId?: string;
   linkToken?: string;
   version?: number;
+  userName?: string;
   error?: string;
 }
 
@@ -667,6 +674,176 @@ function detectDeviceInfo(): { deviceName: string; platform: 'mobile' | 'tablet'
   };
 }
 
+export function sanitizeDeviceUserName(name: string): string {
+  return name.trim().replace(/\s+/g, ' ').slice(0, MAX_DEVICE_USER_NAME_LENGTH);
+}
+
+export function formatEngineerGreeting(rawName: string): string {
+  const clean = sanitizeDeviceUserName(rawName);
+  if (!clean) return '';
+  if (/^(م\s*\.|م\s*\/|المهندس|مهندس)\s*/.test(clean)) {
+    return `مرحبا ب ${clean}`;
+  }
+  return `مرحبا ب م. ${clean}`;
+}
+
+export function getStoredDeviceUserName(): string {
+  try {
+    const raw = window.localStorage.getItem(DEVICE_USER_NAME_KEY);
+    return raw ? sanitizeDeviceUserName(raw) : '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveStoredDeviceUserName(name: string): string {
+  const clean = sanitizeDeviceUserName(name);
+  try {
+    if (clean) {
+      window.localStorage.setItem(DEVICE_USER_NAME_KEY, clean);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return clean;
+}
+
+export function getStoredDeviceIp(): string {
+  try {
+    const raw = (window.localStorage.getItem(DEVICE_LAST_IP_KEY) || '').trim();
+    return IP_ADDRESS_REGEX.test(raw) ? raw : '';
+  } catch {
+    return '';
+  }
+}
+
+function saveStoredDeviceIp(ip: string): void {
+  const clean = ip.trim();
+  if (!IP_ADDRESS_REGEX.test(clean)) return;
+  try {
+    window.localStorage.setItem(DEVICE_LAST_IP_KEY, clean);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+let inMemoryPublicIp = '';
+let inFlightIpPromise: Promise<string> | null = null;
+
+async function fetchIpFromEndpoint(url: string): Promise<string> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 2500);
+  try {
+    const res = await fetch(url, { signal: controller.signal, cache: 'no-store' });
+    if (!res.ok) return '';
+    const data = (await res.json()) as { ip?: unknown };
+    const candidate = typeof data?.ip === 'string' ? data.ip.trim() : '';
+    return IP_ADDRESS_REGEX.test(candidate) ? candidate : '';
+  } catch {
+    return '';
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
+export async function fetchPublicIpAddress(forceRefresh = false): Promise<string> {
+  if (!forceRefresh && inMemoryPublicIp) return inMemoryPublicIp;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return getStoredDeviceIp();
+  }
+  if (!forceRefresh && inFlightIpPromise) {
+    return inFlightIpPromise;
+  }
+
+  const runner = (async () => {
+    const endpoints = [
+      'https://api64.ipify.org?format=json',
+      'https://api.ipify.org?format=json',
+      'https://ipwho.is/',
+    ];
+    for (const url of endpoints) {
+      const ip = await fetchIpFromEndpoint(url);
+      if (ip) {
+        inMemoryPublicIp = ip;
+        saveStoredDeviceIp(ip);
+        return ip;
+      }
+    }
+    return getStoredDeviceIp();
+  })();
+
+  inFlightIpPromise = runner;
+  try {
+    return await runner;
+  } finally {
+    if (inFlightIpPromise === runner) {
+      inFlightIpPromise = null;
+    }
+  }
+}
+
+function sanitizeIpForFirestore(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const clean = raw.trim().slice(0, 64);
+  return IP_ADDRESS_REGEX.test(clean) ? clean : '';
+}
+
+export async function syncDeviceLoginIdentity(userNameInput: string): Promise<void> {
+  const cleanName = sanitizeDeviceUserName(userNameInput) || getStoredDeviceUserName();
+  if (cleanName) {
+    saveStoredDeviceUserName(cleanName);
+  }
+  if (loadCachedDeviceBlocked()) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+  const ipPromise = fetchPublicIpAddress();
+  const resolvedIp = await Promise.race([
+    ipPromise,
+    new Promise<string>((resolve) => window.setTimeout(() => resolve(getStoredDeviceIp()), 1200)),
+  ]);
+  const safeIp = sanitizeIpForFirestore(resolvedIp || getStoredDeviceIp());
+
+  const deviceId = getOrCreateLocalDeviceId();
+  const { deviceName, platform } = detectDeviceInfo();
+  const ref = doc(db, 'devices', deviceId);
+
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        deviceName,
+        platform,
+        customLabel: '',
+        userName: cleanName,
+        ipAddress: safeIp,
+        isBlocked: false,
+        isOnline: true,
+        createdAt: serverTimestamp(),
+        lastSeenAt: serverTimestamp(),
+      });
+    } else {
+      const data = snap.data();
+      if (data.isBlocked === true) {
+        saveCachedDeviceBlocked(true);
+        return;
+      }
+      const existingName =
+        typeof data.userName === 'string' ? sanitizeDeviceUserName(data.userName) : '';
+      const existingIp = sanitizeIpForFirestore(data.ipAddress);
+      await updateDoc(ref, {
+        deviceName,
+        platform,
+        userName: cleanName || existingName,
+        ipAddress: safeIp || existingIp,
+        isOnline: true,
+        lastSeenAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // Offline or transient network issue — heartbeat will sync automatically once online
+  }
+}
+
 export function registerAndWatchCurrentDevice(
   onBlockStatusChange: (isBlocked: boolean) => void
 ): () => void {
@@ -681,6 +858,12 @@ export function registerAndWatchCurrentDevice(
     if (disposed || knownBlocked) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     try {
+      const storedName = getStoredDeviceUserName();
+      const resolvedIp = onlineFlag
+        ? inMemoryPublicIp || (await fetchPublicIpAddress()) || getStoredDeviceIp()
+        : inMemoryPublicIp || getStoredDeviceIp();
+      const safeIp = sanitizeIpForFirestore(resolvedIp);
+
       const snap = await getDoc(ref);
       if (disposed) return;
       if (!snap.exists()) {
@@ -689,6 +872,8 @@ export function registerAndWatchCurrentDevice(
           deviceName,
           platform,
           customLabel: '',
+          userName: storedName,
+          ipAddress: safeIp,
           isBlocked: false,
           isOnline: true,
           createdAt: serverTimestamp(),
@@ -702,9 +887,14 @@ export function registerAndWatchCurrentDevice(
           onBlockStatusChange(true);
           return;
         }
+        const existingName =
+          typeof data.userName === 'string' ? sanitizeDeviceUserName(data.userName) : '';
+        const existingIp = sanitizeIpForFirestore(data.ipAddress);
         await updateDoc(ref, {
           deviceName,
           platform,
+          userName: storedName || existingName,
+          ipAddress: safeIp || existingIp,
           isOnline: onlineFlag,
           lastSeenAt: serverTimestamp(),
         });
@@ -833,6 +1023,8 @@ export function subscribeToConnectedDevices(
           deviceName: typeof data.deviceName === 'string' ? data.deviceName : 'جهاز غير معروف',
           platform,
           customLabel: typeof data.customLabel === 'string' ? data.customLabel : '',
+          userName: typeof data.userName === 'string' ? data.userName : '',
+          ipAddress: typeof data.ipAddress === 'string' ? data.ipAddress : '',
           isBlocked,
           isOnline,
           createdMs,

@@ -7,6 +7,7 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  Globe,
   KeyRound,
   Laptop,
   Link2,
@@ -36,10 +37,14 @@ import {
   deleteDeviceRecord,
   deletePersonalAccessKey,
   DeviceSessionRecord,
+  fetchPublicIpAddress,
+  formatEngineerGreeting,
   getOrCreateLocalDeviceId,
+  getStoredDeviceUserName,
   InviteLinkGateInfo,
   InviteLinkGateStatus,
   MAX_DEVICE_LABEL_LENGTH,
+  MAX_DEVICE_USER_NAME_LENGTH,
   MAX_KEY_LABEL_LENGTH,
   MAX_PAUSE_MESSAGE_LENGTH,
   MAX_SIGNATURE_LENGTH,
@@ -50,7 +55,9 @@ import {
   PasscodeVerificationResult,
   renameDeviceLabel,
   revokeEngineerInviteLink,
+  sanitizeDeviceUserName,
   saveAccessControlPolicy,
+  saveStoredDeviceUserName,
   setDeviceBlockedStatus,
   setEngineerAccountBlocked,
   signInOwnerWithGoogle,
@@ -58,6 +65,7 @@ import {
   subscribeToConnectedDevices,
   subscribeToOwnerAccessKeys,
   subscribeToOwnerInviteLinks,
+  syncDeviceLoginIdentity,
   unbindInviteLinkDevice,
   verifyAccessPasscode,
   verifyInviteLinkPasscode,
@@ -567,6 +575,10 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
     ...d,
     isLiveNow: !d.isBlocked && d.isOnline && d.lastSeenMs > 0 && nowMs - d.lastSeenMs < 180_000,
   }));
+  const devicesById: Record<string, DeviceSessionRecord> = {};
+  for (const d of liveDevices) {
+    devicesById[d.id] = d;
+  }
   const onlineCount = liveDevices.filter((d) => d.isLiveNow).length;
   const blockedCount = liveDevices.filter((d) => d.isBlocked).length;
   const otherDevicesCount = liveDevices.filter((d) => d.id !== localDeviceId).length;
@@ -986,17 +998,22 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
                             <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                 <span className="text-xs sm:text-sm font-bold text-slate-100 truncate">
-                                  {dev.customLabel || dev.deviceName}
+                                  {dev.customLabel || dev.userName || dev.deviceName}
                                 </span>
                                 {isThisDevice && (
                                   <span className="text-[11px] font-semibold text-cyan-400">
                                     (جهازك الحالي)
                                   </span>
                                 )}
+                                {dev.userName && dev.customLabel && dev.customLabel !== dev.userName && (
+                                  <span className="rounded-md bg-emerald-500/12 border border-emerald-500/35 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                                    المستخدم: {dev.userName}
+                                  </span>
+                                )}
                               </div>
-                              <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2">
-                                {dev.customLabel && <span>{dev.deviceName}</span>}
-                                {dev.customLabel && <span aria-hidden="true">·</span>}
+                              <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-1 mt-0.5">
+                                {(dev.customLabel || dev.userName) && <span>{dev.deviceName}</span>}
+                                {(dev.customLabel || dev.userName) && <span aria-hidden="true">·</span>}
                                 <span
                                   className={
                                     dev.isBlocked
@@ -1012,6 +1029,26 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
                                     ? 'متصل الآن'
                                     : `آخر ظهور: ${formatRelativeTime(dev.lastSeenMs, nowMs)}`}
                                 </span>
+                                <span aria-hidden="true">·</span>
+                                {dev.ipAddress ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => copyText(dev.ipAddress, `ip_${dev.id}`)}
+                                    title="نسخ عنوان IP"
+                                    dir="ltr"
+                                    className="inline-flex items-center gap-1 rounded-md border border-cyan-500/35 bg-cyan-500/10 px-2 py-0.5 font-num text-[11px] font-semibold text-cyan-300 hover:bg-cyan-500/20"
+                                  >
+                                    <Globe className="h-3 w-3 shrink-0" />
+                                    <span>IP: {dev.ipAddress}</span>
+                                    {copiedId === `ip_${dev.id}` && (
+                                      <Check className="h-3 w-3 text-emerald-400" />
+                                    )}
+                                  </button>
+                                ) : (
+                                  <span className="font-num text-slate-500" dir="ltr">
+                                    IP: —
+                                  </span>
+                                )}
                                 <span aria-hidden="true">·</span>
                                 <span className="font-num text-slate-500" dir="ltr">
                                   {dev.id.slice(0, 10)}
@@ -1511,24 +1548,39 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
                               </div>
 
                               {invite?.boundDeviceId ? (
-                                <div className="space-y-0.5">
-                                  <div className="font-semibold text-slate-100 truncate">
-                                    {invite.boundDeviceName || 'جهاز مهندس'}
-                                  </div>
-                                  <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2">
-                                    <span className="font-num text-slate-500" dir="ltr">
-                                      {invite.boundDeviceId.slice(0, 10)}
-                                    </span>
-                                    {invite.lastUsedMs > 0 && (
-                                      <>
-                                        <span aria-hidden="true">·</span>
-                                        <span>
-                                          آخر دخول: {formatRelativeTime(invite.lastUsedMs, nowMs)}
+                                (() => {
+                                  const linkedDevice = devicesById[invite.boundDeviceId];
+                                  return (
+                                    <div className="space-y-1">
+                                      <div className="font-semibold text-slate-100 truncate">
+                                        {linkedDevice?.userName
+                                          ? `${linkedDevice.userName} (${invite.boundDeviceName || 'جهاز مهندس'})`
+                                          : invite.boundDeviceName || 'جهاز مهندس'}
+                                      </div>
+                                      <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-1">
+                                        {linkedDevice?.ipAddress && (
+                                          <span
+                                            dir="ltr"
+                                            className="inline-flex items-center gap-1 rounded bg-cyan-500/10 border border-cyan-500/30 px-1.5 py-0.5 font-num text-[10px] font-semibold text-cyan-300"
+                                          >
+                                            IP: {linkedDevice.ipAddress}
+                                          </span>
+                                        )}
+                                        <span className="font-num text-slate-500" dir="ltr">
+                                          {invite.boundDeviceId.slice(0, 10)}
                                         </span>
-                                      </>
-                                    )}
-                                  </div>
-                                </div>
+                                        {invite.lastUsedMs > 0 && (
+                                          <>
+                                            <span aria-hidden="true">·</span>
+                                            <span>
+                                              آخر دخول: {formatRelativeTime(invite.lastUsedMs, nowMs)}
+                                            </span>
+                                          </>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })()
                               ) : (
                                 <div className="text-[11px] text-slate-400">
                                   لم يدخل بعد — سيرتبط تلقائياً بأول جهاز يفتح الرابط
@@ -1817,6 +1869,8 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
   onUnlocked,
   onOpenOwnerLogin,
 }) => {
+  const [savedUserName, setSavedUserName] = useState<string>(() => getStoredDeviceUserName());
+  const [userNameInput, setUserNameInput] = useState('');
   const [code, setCode] = useState('');
   const [showCode, setShowCode] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -1824,6 +1878,10 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
   const [failedAttempts, setFailedAttempts] = useState(0);
   const [cooldownUntil, setCooldownUntil] = useState<number>(0);
   const [secondsLeft, setSecondsLeft] = useState(0);
+
+  useEffect(() => {
+    void fetchPublicIpAddress();
+  }, []);
 
   useEffect(() => {
     if (revokedNotice) setError(revokedNotice);
@@ -1854,6 +1912,8 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
       return;
     }
 
+    const effectiveName = savedUserName || sanitizeDeviceUserName(userNameInput);
+
     setChecking(true);
     setError(null);
     try {
@@ -1862,9 +1922,18 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
         : await verifyAccessPasscode(code, accessState);
 
       if (res.ok) {
+        if (res.mode !== 'owner' && !effectiveName) {
+          setError('يُرجى كتابة اسمك للتسجيل لأول مرة على هذا الجهاز.');
+          return;
+        }
+        if (!savedUserName && effectiveName) {
+          saveStoredDeviceUserName(effectiveName);
+          setSavedUserName(effectiveName);
+        }
+        await syncDeviceLoginIdentity(effectiveName);
         setFailedAttempts(0);
         setCode('');
-        onUnlocked(res);
+        onUnlocked({ ...res, userName: effectiveName });
       } else {
         const nextFails = failedAttempts + 1;
         setFailedAttempts(nextFails);
@@ -1873,6 +1942,10 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
           setSecondsLeft(30);
           setFailedAttempts(0);
           setError('تم إدخال رمز خاطئ عدة مرات — يُرجى الانتظار 30 ثانية قبل المحاولة مجدداً.');
+        } else if (!savedUserName && !effectiveName) {
+          setError(
+            `${res.error || 'كلمة السر غير صحيحة.'} (وتأكد من كتابة اسمك في الحقل أعلاه لأول دخول).`
+          );
         } else {
           setError(res.error || 'كلمة السر غير صحيحة.');
         }
@@ -1893,6 +1966,11 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
             <h1 className="text-xl font-bold text-slate-100">حصر الكميات الهندسي — BOQ</h1>
             <p className="text-xs font-semibold text-cyan-400">{accessState.ownerSignature}</p>
           </div>
+          {savedUserName && (
+            <div className="rounded-xl bg-emerald-500/12 border border-emerald-500/40 px-3.5 py-2.5 text-sm font-bold text-emerald-300">
+              {formatEngineerGreeting(savedUserName)}
+            </div>
+          )}
           {activeInviteToken ? (
             <div className="rounded-xl bg-cyan-500/10 border border-cyan-500/35 px-3 py-2 text-xs text-cyan-200 leading-relaxed">
               دخول حساب المهندس عبر رابط الدعوة الخاص (يرتبط بهذا الجهاز فقط)
@@ -1900,13 +1978,32 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
             </div>
           ) : (
             <p className="text-xs leading-relaxed text-slate-400">
-              هذا التطبيق محمي بحقوق الملكية وكلمة السر. أدخل كلمة السر أو رمز الدخول الخاص بك
-              للمتابعة (يعمل حتى بدون اتصال بالإنترنت).
+              {savedUserName
+                ? 'أدخل كلمة السر أو رمز الدخول الخاص بك للمتابعة (يعمل حتى بدون اتصال بالإنترنت).'
+                : 'هذا التطبيق محمي بحقوق الملكية وكلمة السر. سجّل اسمك في المرة الأولى على هذا الجهاز مع كلمة السر للمتابعة.'}
             </p>
           )}
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-3.5">
+          {!savedUserName && (
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-slate-300">
+                اسم المهندس / صاحب الجهاز (يُطلب في المرة الأولى فقط)
+              </label>
+              <input
+                type="text"
+                maxLength={MAX_DEVICE_USER_NAME_LENGTH}
+                value={userNameInput}
+                onChange={(e) => setUserNameInput(e.target.value)}
+                disabled={checking || secondsLeft > 0}
+                autoFocus
+                placeholder="مثلاً: فلان الفلاني"
+                className="w-full min-h-[46px] rounded-xl bg-[#0b0f19] border border-slate-700/80 px-4 text-sm text-slate-100 placeholder:text-slate-600 focus:border-emerald-400/70 outline-none disabled:opacity-50"
+              />
+            </div>
+          )}
+
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-slate-300">
               {activeInviteToken ? 'كلمة سر حسابك الخاص' : 'كلمة السر أو رمز الدخول الخاص'}
@@ -1917,7 +2014,7 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
                 disabled={checking || secondsLeft > 0}
-                autoFocus
+                autoFocus={Boolean(savedUserName)}
                 placeholder="أدخل كلمة السر..."
                 dir="ltr"
                 className="font-num w-full min-h-[48px] rounded-xl bg-[#0b0f19] border border-slate-700/80 pl-11 pr-4 text-base text-slate-100 placeholder:text-slate-600 focus:border-emerald-400/70 outline-none text-left disabled:opacity-50"

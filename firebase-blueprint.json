@@ -216,6 +216,17 @@
           "maxLength": 60,
           "description": "Optional owner-assigned tag for identifying the device."
         },
+        "userName": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Display name entered by the device user upon first login (visible to owner only)."
+        },
+        "ipAddress": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^(|[0-9a-fA-F.:]+)$",
+          "description": "Full public IPv4/IPv6 address captured upon device login or presence (visible to owner only)."
+        },
         "isBlocked": {
           "type": "boolean",
           "description": "Owner-controlled block flag. Once true, the device cannot self-update or enter the app (enforced online and offline)."

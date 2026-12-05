@@ -187,6 +187,8 @@ service cloud.firestore {
           'deviceName',
           'platform',
           'customLabel',
+          'userName',
+          'ipAddress',
           'isBlocked',
           'isOnline',
           'createdAt',
@@ -199,6 +201,8 @@ service cloud.firestore {
         && data.platform in ['mobile', 'tablet', 'desktop']
         && data.customLabel is string
         && data.customLabel.size() <= 60
+        && (!('userName' in data) || (data.userName is string && data.userName.size() <= 80))
+        && (!('ipAddress' in data) || (data.ipAddress is string && data.ipAddress.size() <= 64 && data.ipAddress.matches('^(|[0-9a-fA-F.:]+)$')))
         && data.isBlocked is bool
         && data.isOnline is bool
         && data.createdAt is timestamp
@@ -326,7 +330,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().lastSeenAt == request.time;
 
-      // Tiered updates: Owner moderation vs unblocked device heartbeat (terminal lock when blocked)
+      // Tiered updates: Owner moderation vs unblocked device identity & heartbeat (terminal lock when blocked)
       allow update: if isValidDeviceId(deviceId)
         && isValidDeviceSession(incoming())
         && incoming().createdAt == existing().createdAt
@@ -336,6 +340,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'isBlocked',
               'customLabel',
+              'userName',
               'isOnline',
               'lastSeenAt'
             ]))
@@ -346,6 +351,8 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'deviceName',
               'platform',
+              'userName',
+              'ipAddress',
               'isOnline',
               'lastSeenAt'
             ]))
