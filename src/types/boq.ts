@@ -1,3 +1,5 @@
+import type { MechanicsState } from './mechanics';
+
 export type SpaceType =
   | 'office_dorm'
   | 'bathrooms'
@@ -228,6 +230,7 @@ export interface AppWorkspaceState {
   trash: TrashItem[];
   priceRegistry?: MasterPriceRegistry;
   priceHistory?: PriceChangeLogEntry[];
+  mechanics?: MechanicsState;
 }
 
 export interface BOQQuantities {

@@ -347,7 +347,7 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
   return (
     <div
       ref={cardRef}
-      className={`rounded-2xl bg-[#111827] border transition-colors ${
+      className={`boq-space-card rounded-2xl bg-[#111827] border transition-colors ${
         expanded
           ? 'border-emerald-500/35 shadow-[0_0_24px_-12px_rgba(16,185,129,0.28)]'
           : 'border-slate-800/90 hover:border-slate-700'
@@ -1008,7 +1008,11 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                       const active = Boolean(space[toggle.key]);
                       const handleToggle = () => {
                         if (toggle.key === 'floorGranite' && !active) {
-                          update({ floorGranite: true, floorGrinding: false });
+                          update({ floorGranite: true, floorGrinding: false, floorTiles: false });
+                          return;
+                        }
+                        if (toggle.key === 'floorTiles' && !active) {
+                          update({ floorTiles: true, floorGranite: false });
                           return;
                         }
                         if (toggle.key === 'floorGrinding' && !active) {

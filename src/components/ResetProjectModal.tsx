@@ -87,7 +87,7 @@ export const ResetProjectModal: React.FC<ResetProjectModalProps> = ({
             <div className="rounded-xl bg-rose-500/[0.08] border border-rose-500/35 p-4 space-y-2 text-sm text-slate-200 leading-relaxed">
               <p>
                 هل أنت متأكد من مسح وتصفير المشروع{' '}
-                <strong className="text-white">
+                <strong className="text-slate-100">
                   «{currentProject.name || 'مشروع بدون اسم'}»
                 </strong>{' '}
                 بالكامل دون حفظه في سجل المشاريع؟

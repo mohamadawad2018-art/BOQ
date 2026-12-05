@@ -4,19 +4,31 @@
   :root {
     --font-sans: "IBM Plex Sans Arabic", "Segoe UI", Tahoma, Arial, sans-serif;
     --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+    --app-page-bg: #0b0f19;
+    --app-surface-bg: #111827;
+    --app-elevated-bg: #182235;
+    --app-hover-bg: #1b2838;
+    --app-space-bg: #111827;
+    --app-input-bg: #0b0f19;
+    --app-input-text: #f8fafc;
+    --app-text: #f8fafc;
+    --app-muted: #94a3b8;
+    --app-border: #1e293b;
+    --app-accent: #10b981;
+    --app-accent-soft: rgba(16, 185, 129, 0.15);
   }
 
   html {
     font-family: var(--font-sans);
-    background-color: #0b0f19;
-    color: #f8fafc;
-    color-scheme: dark;
+    background-color: var(--app-page-bg);
+    color: var(--app-text);
   }
 
   body {
     margin: 0;
-    background-color: #0b0f19;
-    color: #f8fafc;
+    background-color: var(--app-page-bg);
+    color: var(--app-text);
     overflow-x: hidden;
   }
 
@@ -39,22 +51,204 @@
   }
 }
 
+/* ============================================================================
+ * Dynamic Whole-UI Theme Engine (Dark / Light / Custom User Colors)
+ * Applies cohesively across ALL pages, headers, cards, tables, modals & tabs.
+ * ============================================================================ */
+
+:root[data-theme-mode="light"] body,
+:root[data-theme-mode="custom"] body,
+:root[data-theme-mode="light"] .app-shell-bg,
+:root[data-theme-mode="custom"] .app-shell-bg {
+  background-color: var(--app-page-bg) !important;
+  color: var(--app-text) !important;
+}
+
+/* Sticky Top Header & Bottom Mobile Navigation */
+:root[data-theme-mode="light"] header.sticky,
+:root[data-theme-mode="custom"] header.sticky,
+:root[data-theme-mode="light"] nav.fixed,
+:root[data-theme-mode="custom"] nav.fixed {
+  background-color: var(--app-surface-bg) !important;
+  border-color: var(--app-border) !important;
+}
+
+/* Primary & Secondary Surfaces (Blocks, Summary, Pricing, Mechanics, Modals, Drawers) */
+:root[data-theme-mode="light"] [class*="bg-[#111827]"],
+:root[data-theme-mode="custom"] [class*="bg-[#111827]"],
+:root[data-theme-mode="light"] [class*="bg-slate-900"],
+:root[data-theme-mode="custom"] [class*="bg-slate-900"] {
+  background-color: var(--app-surface-bg) !important;
+}
+
+/* Elevated Table Headers, Toolbar Strips & Secondary Pills */
+:root[data-theme-mode="light"] [class*="bg-slate-800"]:not(.fixed):not(.app-shell-bg),
+:root[data-theme-mode="custom"] [class*="bg-slate-800"]:not(.fixed):not(.app-shell-bg),
+:root[data-theme-mode="light"] [class*="bg-slate-700"]:not(.fixed),
+:root[data-theme-mode="custom"] [class*="bg-slate-700"]:not(.fixed) {
+  background-color: var(--app-elevated-bg) !important;
+}
+
+:root[data-theme-mode="light"] [class*="hover:bg-slate-800"]:hover,
+:root[data-theme-mode="custom"] [class*="hover:bg-slate-800"]:hover,
+:root[data-theme-mode="light"] [class*="hover:bg-slate-700"]:hover,
+:root[data-theme-mode="custom"] [class*="hover:bg-slate-700"]:hover {
+  background-color: var(--app-hover-bg) !important;
+}
+
+/* Inputs & Inset Sub-Containers (excluding page shell, header, nav, and modal backdrops) */
+:root[data-theme-mode="light"] [class*="bg-[#0b0f19]"]:not(.app-shell-bg):not(header):not(nav),
+:root[data-theme-mode="custom"] [class*="bg-[#0b0f19]"]:not(.app-shell-bg):not(header):not(nav),
+:root[data-theme-mode="light"] [class*="bg-slate-950"]:not(.fixed),
+:root[data-theme-mode="custom"] [class*="bg-slate-950"]:not(.fixed) {
+  background-color: var(--app-input-bg) !important;
+}
+
+/* Space Cards independently controlled via "لون بطاقات الفراغات" */
+:root[data-theme-mode] div.boq-space-card {
+  background-color: var(--app-space-bg) !important;
+  border-color: var(--app-border) !important;
+}
+
+/* Unified Borders & Dividers */
+:root[data-theme-mode="light"] [class*="border-slate-8"],
+:root[data-theme-mode="custom"] [class*="border-slate-8"],
+:root[data-theme-mode="light"] [class*="border-slate-7"],
+:root[data-theme-mode="custom"] [class*="border-slate-7"],
+:root[data-theme-mode="light"] [class*="border-slate-6"],
+:root[data-theme-mode="custom"] [class*="border-slate-6"] {
+  border-color: var(--app-border) !important;
+}
+
+/* Text Colors in Custom Mode & Automatic High-Contrast Adaptation on Light Surfaces */
+:root[data-theme-mode="custom"] .text-slate-100,
+:root[data-theme-mode="custom"] .text-slate-200,
+:root[data-theme-mode="custom"] .text-slate-300,
+:root[data-surface-light="true"] .text-slate-100,
+:root[data-surface-light="true"] .text-slate-200,
+:root[data-surface-light="true"] .text-slate-300 {
+  color: var(--app-text) !important;
+}
+
+:root[data-theme-mode="custom"] .text-slate-400,
+:root[data-theme-mode="custom"] .text-slate-500,
+:root[data-surface-light="true"] .text-slate-400,
+:root[data-surface-light="true"] .text-slate-500,
+:root[data-surface-light="true"] .text-slate-600 {
+  color: var(--app-muted) !important;
+}
+
+:root[data-surface-light="true"] .text-emerald-300,
+:root[data-surface-light="true"] .text-emerald-400,
+:root[data-surface-light="true"] .text-emerald-200 {
+  color: #047857 !important;
+}
+
+:root[data-surface-light="true"] .text-cyan-300,
+:root[data-surface-light="true"] .text-cyan-400,
+:root[data-surface-light="true"] .text-cyan-200 {
+  color: #0e7490 !important;
+}
+
+:root[data-surface-light="true"] .text-amber-300,
+:root[data-surface-light="true"] .text-amber-400,
+:root[data-surface-light="true"] .text-amber-200 {
+  color: #b45309 !important;
+}
+
+:root[data-surface-light="true"] .text-rose-300,
+:root[data-surface-light="true"] .text-rose-400,
+:root[data-surface-light="true"] .text-rose-200 {
+  color: #be123c !important;
+}
+
+/* Inputs contrast across Light and Custom modes */
+:root[data-theme-mode="light"] input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not(.bg-amber-50),
+:root[data-theme-mode="light"] select:not(.bg-amber-50),
+:root[data-theme-mode="light"] textarea:not(.bg-amber-50),
+:root[data-theme-mode="custom"] input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not(.bg-amber-50),
+:root[data-theme-mode="custom"] select:not(.bg-amber-50),
+:root[data-theme-mode="custom"] textarea:not(.bg-amber-50) {
+  color: var(--app-input-text) !important;
+}
+
+/* Keep Solid Semantic & Accent Buttons Readable */
+:root[data-surface-light="true"] [class*="bg-emerald-600"],
+:root[data-surface-light="true"] [class*="bg-emerald-600"] *,
+:root[data-surface-light="true"] [class*="bg-cyan-600"],
+:root[data-surface-light="true"] [class*="bg-cyan-600"] *,
+:root[data-surface-light="true"] [class*="bg-rose-600"],
+:root[data-surface-light="true"] [class*="bg-rose-600"] *,
+:root[data-surface-light="true"] [class*="bg-amber-600"],
+:root[data-surface-light="true"] [class*="bg-amber-600"] * {
+  color: #ffffff !important;
+}
+
+/* Apply Custom Accent Color Across Primary Buttons, Active Tabs & Mobile Nav */
+:root[data-theme-mode="custom"] button.bg-emerald-600:not(.theme-mode-pill),
+:root[data-theme-mode="custom"] button.bg-cyan-600:not(.theme-mode-pill) {
+  background-color: var(--app-accent) !important;
+  color: #ffffff !important;
+  box-shadow: 0 4px 16px -4px var(--app-accent-soft) !important;
+}
+
+:root[data-theme-mode="custom"] button.bg-emerald-600:not(.theme-mode-pill) *,
+:root[data-theme-mode="custom"] button.bg-cyan-600:not(.theme-mode-pill) * {
+  color: #ffffff !important;
+}
+
+:root[data-theme-mode="custom"] header nav button[class*="border-emerald-400"],
+:root[data-theme-mode="custom"] header nav button[class*="border-cyan-400"] {
+  border-color: var(--app-accent) !important;
+  color: var(--app-accent) !important;
+}
+
+:root[data-theme-mode="custom"] nav.fixed button.text-emerald-400,
+:root[data-theme-mode="custom"] nav.fixed button.text-cyan-400 {
+  color: var(--app-accent) !important;
+}
+
+/* Preserve light-yellow Mechanics input styling across all themes */
+.bg-amber-50 {
+  background-color: #fffbeb !important;
+  color: #0f172a !important;
+}
+
 /* Subtle engineering scrollbars */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 ::-webkit-scrollbar-track {
-  background: #0b0f19;
+  background: var(--app-page-bg);
 }
 ::-webkit-scrollbar-thumb {
-  background: #1e293b;
+  background: #475569;
   border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+  background: #64748b;
 }
 
 .pb-safe {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+@media print {
+  header,
+  footer,
+  nav {
+    display: none !important;
+  }
+  body,
+  html {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+  .mechanics-print-area,
+  .mechanics-print-area * {
+    color: #0f172a !important;
+    background-color: #ffffff !important;
+    border-color: #cbd5e1 !important;
+  }
 }

@@ -11,16 +11,23 @@ import {
   FileSpreadsheet,
   KeyRound,
   Lock,
+  Moon,
+  Palette,
   Plus,
   RotateCcw,
   Settings2,
+  Sun,
   Table2,
   Trash2,
   Upload,
+  Wrench,
 } from 'lucide-react';
 import { BlockCard } from './components/BlockCard';
 import { BOQSummaryView } from './components/BOQSummaryView';
+import { LiveDateTimeBadge } from './components/LiveDateTimeBadge';
+import { MechanicsSection } from './components/mechanics/MechanicsSection';
 import { ConfirmModal } from './components/NumericInput';
+import { ThemeCustomizerModal } from './components/ThemeCustomizerModal';
 import {
   AppPasscodeGate,
   AppPausedScreen,
@@ -61,6 +68,14 @@ import {
   storageService,
 } from './services/storageService';
 import {
+  type AppThemeConfig,
+  applyThemeToDocument,
+  DARK_THEME_PRESET,
+  LIGHT_THEME_PRESET,
+  loadThemeConfig,
+  saveThemeConfig,
+} from './services/themeService';
+import {
   AppWorkspaceState,
   Block,
   Floor,
@@ -70,8 +85,9 @@ import {
   TrashItem,
 } from './types/boq';
 import { createId, getEffectiveUnitPrices } from './utils/calculations';
+import { normalizeMechanicsState } from './utils/mechanicsDefaults';
 
-type ActiveTab = 'survey' | 'summary' | 'pricing' | 'registry' | 'passwords';
+type ActiveTab = 'survey' | 'summary' | 'pricing' | 'mechanics' | 'registry' | 'passwords';
 
 interface ToastMessage {
   id: string;
@@ -99,6 +115,8 @@ export default function App() {
   );
   const [inviteGateInfo, setInviteGateInfo] = useState<InviteLinkGateInfo | null>(null);
   const [changePassModalOpen, setChangePassModalOpen] = useState(false);
+  const [themeConfig, setThemeConfig] = useState<AppThemeConfig>(() => loadThemeConfig());
+  const [themeModalOpen, setThemeModalOpen] = useState(false);
   // In-memory only: every fresh open (online OR offline) requires passcode when enabled
   const [unlockedSession, setUnlockedSession] = useState<{
     mode: 'owner' | 'global' | 'personal' | 'invite';
@@ -135,6 +153,12 @@ export default function App() {
   useEffect(() => {
     unlockedSessionRef.current = unlockedSession;
   }, [unlockedSession]);
+
+  // Apply and persist theme colors immediately
+  useEffect(() => {
+    applyThemeToDocument(themeConfig);
+    saveThemeConfig(themeConfig);
+  }, [themeConfig]);
 
   // Instant 100% offline auto-save on every state change
   useEffect(() => {
@@ -1045,7 +1069,10 @@ export default function App() {
   // Enforce per-device permanent block (works real-time online AND cached offline)
   if (isDeviceBlocked && !isOwner) {
     return (
-      <>
+      <div className="app-shell-bg min-h-screen bg-[#0b0f19]">
+        <div className="flex justify-center pt-3 px-3">
+          <LiveDateTimeBadge compact />
+        </div>
         <DeviceBlockedScreen
           ownerSignature={accessState.ownerSignature}
           onOpenOwnerLogin={() => setOwnerLoginOpen(true)}
@@ -1056,14 +1083,17 @@ export default function App() {
           onClose={() => setOwnerLoginOpen(false)}
           onSuccess={handleOwnerLoginSuccess}
         />
-      </>
+      </div>
     );
   }
 
   // Enforce real-time remote pause for all non-owner users holding the shared link
   if (!accessState.isActive && !isOwner) {
     return (
-      <>
+      <div className="app-shell-bg min-h-screen bg-[#0b0f19]">
+        <div className="flex justify-center pt-3 px-3">
+          <LiveDateTimeBadge compact />
+        </div>
         <AppPausedScreen
           message={accessState.pauseMessage}
           ownerSignature={accessState.ownerSignature}
@@ -1076,7 +1106,7 @@ export default function App() {
           onClose={() => setOwnerLoginOpen(false)}
           onSuccess={handleOwnerLoginSuccess}
         />
-      </>
+      </div>
     );
   }
 
@@ -1089,7 +1119,10 @@ export default function App() {
     inviteGateInfo.status !== 'loading'
   ) {
     return (
-      <>
+      <div className="app-shell-bg min-h-screen bg-[#0b0f19]">
+        <div className="flex justify-center pt-3 px-3">
+          <LiveDateTimeBadge compact />
+        </div>
         <InviteLinkStatusScreen
           status={inviteGateInfo.status}
           expiresAt={inviteGateInfo.expiresAt}
@@ -1103,14 +1136,17 @@ export default function App() {
           onClose={() => setOwnerLoginOpen(false)}
           onSuccess={handleOwnerLoginSuccess}
         />
-      </>
+      </div>
     );
   }
 
   // Enforce online + offline passcode gate whenever enabled OR opened via invite link
   if ((accessState.passcodeEnabled || Boolean(activeInviteToken)) && !isOwner && !unlockedSession) {
     return (
-      <>
+      <div className="app-shell-bg min-h-screen bg-[#0b0f19]">
+        <div className="flex justify-center pt-3 px-3">
+          <LiveDateTimeBadge compact />
+        </div>
         <AppPasscodeGate
           accessState={accessState}
           activeInviteToken={activeInviteToken}
@@ -1125,14 +1161,62 @@ export default function App() {
           onClose={() => setOwnerLoginOpen(false)}
           onSuccess={handleOwnerLoginSuccess}
         />
-      </>
+      </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-[#0b0f19] text-slate-100 pb-24 md:pb-12">
-      {/* 3-Zone Top Bar Contract */}
+    <div className="app-shell-bg min-h-screen bg-[#0b0f19] text-slate-100 pb-24 md:pb-12">
+      {/* 3-Zone Top Bar + Live Date/Time & Theme Strip */}
       <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#0b0f19]/92 backdrop-blur-md">
+        <div className="border-b border-slate-800/60 bg-[#111827]/70">
+          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-3 sm:px-6 py-1.5">
+            <LiveDateTimeBadge compact />
+
+            {/* Quick Theme Mode Switcher: ليلي / نهاري / حسب الطلب */}
+            <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-[#0b0f19]/80 p-0.5">
+              <button
+                type="button"
+                onClick={() => setThemeConfig(DARK_THEME_PRESET)}
+                className={`theme-mode-pill inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition-colors ${
+                  themeConfig.mode === 'dark'
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-slate-300 hover:text-slate-100'
+                }`}
+              >
+                <Moon className="h-3 w-3" />
+                <span>ليلي</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setThemeConfig(LIGHT_THEME_PRESET)}
+                className={`theme-mode-pill inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition-colors ${
+                  themeConfig.mode === 'light'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-300 hover:text-slate-100'
+                }`}
+              >
+                <Sun className="h-3 w-3" />
+                <span>نهاري</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setThemeConfig((prev) => ({ ...prev, mode: 'custom' }));
+                  setThemeModalOpen(true);
+                }}
+                className={`theme-mode-pill inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition-colors ${
+                  themeConfig.mode === 'custom'
+                    ? 'bg-cyan-600 text-white'
+                    : 'text-slate-300 hover:text-slate-100'
+                }`}
+              >
+                <Palette className="h-3 w-3" />
+                <span>حسب الطلب</span>
+              </button>
+            </div>
+          </div>
+        </div>
         <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-4 sm:gap-8 px-4 sm:px-6">
           {/* Zone 1: Brand + permanent ownership attribution across all main screens (5 rapid taps reveals hidden Owner Gate) */}
           <button
@@ -1185,6 +1269,18 @@ export default function App() {
               }`}
             >
               الأسعار الإفرادية
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('mechanics')}
+              className={`inline-flex items-center gap-1.5 py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                activeTab === 'mechanics'
+                  ? 'border-cyan-400 text-cyan-300 font-bold'
+                  : 'border-transparent text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              <Wrench className="h-3.5 w-3.5" />
+              <span>قسم الميكانيك</span>
             </button>
             <button
               type="button"
@@ -1248,7 +1344,7 @@ export default function App() {
       {/* Main Content Container */}
       <main className="mx-auto max-w-7xl px-3.5 sm:px-6 pt-4 sm:pt-5 space-y-5">
         {/* Compact Mobile-First Project & Quick Actions Bar */}
-        {activeTab !== 'registry' && activeTab !== 'passwords' && (
+        {activeTab !== 'registry' && activeTab !== 'passwords' && activeTab !== 'mechanics' && (
           <section className="rounded-2xl bg-[#111827] border border-slate-800/90 overflow-hidden">
             {/* Always-visible 1-row summary bar */}
             <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 sm:px-5 py-3">
@@ -1550,6 +1646,16 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'mechanics' && (
+          <MechanicsSection
+            state={normalizeMechanicsState(workspace.mechanics)}
+            onChangeState={(nextMechanics) =>
+              setWorkspace((prev) => ({ ...prev, mechanics: nextMechanics }))
+            }
+            onNotify={(msg) => showToast(msg)}
+          />
+        )}
+
         {activeTab === 'registry' && (
           <ProjectsRegistryView
             projects={workspace.projects}
@@ -1590,9 +1696,9 @@ export default function App() {
         </footer>
       </main>
 
-      {/* Mobile Bottom Navigation Bar (5 destinations normally; 6th "كلمات السر" tab exclusively for owner) */}
+      {/* Mobile Bottom Navigation Bar */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-slate-800/90 bg-[#0b0f19]/95 backdrop-blur-md pb-safe">
-        <div className={`grid ${isOwner ? 'grid-cols-6' : 'grid-cols-5'} h-14 items-center`}>
+        <div className={`grid ${isOwner ? 'grid-cols-7' : 'grid-cols-6'} h-14 items-center`}>
           <button
             type="button"
             onClick={() => setActiveTab('survey')}
@@ -1624,6 +1730,17 @@ export default function App() {
           >
             <Calculator className="h-5 w-5" />
             <span className="text-[10px] font-semibold">الأسعار</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('mechanics')}
+            className={`flex flex-col items-center justify-center gap-0.5 h-full transition-colors ${
+              activeTab === 'mechanics' ? 'text-cyan-400' : 'text-slate-400'
+            }`}
+          >
+            <Wrench className="h-5 w-5" />
+            <span className="text-[10px] font-semibold">الميكانيك</span>
           </button>
 
           <button
@@ -1725,6 +1842,14 @@ export default function App() {
         linkToken={unlockedSession?.linkToken || ''}
         onClose={() => setChangePassModalOpen(false)}
         onSuccess={() => showToast('تم تحديث كلمة السر الخاصة بك وتأمين حسابك بنجاح')}
+      />
+
+      {/* Custom Theme & Colors Modal */}
+      <ThemeCustomizerModal
+        open={themeModalOpen}
+        theme={themeConfig}
+        onChangeTheme={setThemeConfig}
+        onClose={() => setThemeModalOpen(false)}
       />
 
       {/* Non-intrusive Offline Indicator */}

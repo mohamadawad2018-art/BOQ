@@ -52,14 +52,75 @@ interface BlockCardProps {
   onDeleteSpaceToTrash: (floorId: string, floorName: string, space: Space) => void;
 }
 
-const DEFAULT_FLOOR_NAMES = [
-  'طابق أرضي',
-  'طابق أول',
-  'طابق ثاني',
-  'طابق ثالث',
-  'طابق رابع',
-  'سطح / ملحق',
+interface FloorPresetOption {
+  name: string;
+  order: number;
+}
+
+const ORDERED_FLOOR_PRESETS: FloorPresetOption[] = [
+  { name: 'طابق القبو الثالث', order: -3 },
+  { name: 'طابق القبو الثاني', order: -2 },
+  { name: 'طابق القبو الأول', order: -1 },
+  { name: 'طابق أرضي', order: 0 },
+  { name: 'طابق أول', order: 1 },
+  { name: 'طابق ثاني', order: 2 },
+  { name: 'طابق ثالث', order: 3 },
+  { name: 'طابق رابع', order: 4 },
+  { name: 'طابق خامس', order: 5 },
+  { name: 'طابق سادس', order: 6 },
+  { name: 'طابق سابع', order: 7 },
+  { name: 'طابق ثامن', order: 8 },
+  { name: 'سطح / ملحق', order: 99 },
 ];
+
+const ABOVE_GROUND_SEQUENCE = ORDERED_FLOOR_PRESETS.filter((p) => p.order >= 0 && p.order < 99);
+const BASEMENT_SEQUENCE = ORDERED_FLOOR_PRESETS.filter((p) => p.order < 0).sort(
+  (a, b) => b.order - a.order
+); // القبو الأول -> الثاني -> الثالث
+
+function getFloorOrderRank(name: string, fallbackIndex: number): number {
+  const clean = name.trim();
+  const exact = ORDERED_FLOOR_PRESETS.find((p) => p.name === clean || clean.startsWith(p.name));
+  if (exact) return exact.order;
+  if (clean.includes('قبو')) {
+    const matchNum = clean.match(/\d+/);
+    if (matchNum) return -Math.abs(Number(matchNum[0]));
+    return -1;
+  }
+  if (clean.includes('أرضي') || clean.includes('ارضي')) return 0;
+  if (clean.includes('سطح') || clean.includes('ملحق')) return 99;
+  const matchNum = clean.match(/\d+/);
+  if (matchNum) return Number(matchNum[0]);
+  return 50 + fallbackIndex;
+}
+
+function sortFloorsArchitecturally(floors: Floor[]): Floor[] {
+  return floors
+    .map((f, idx) => ({ floor: f, idx, rank: getFloorOrderRank(f.name, idx) }))
+    .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx))
+    .map((item) => item.floor);
+}
+
+function suggestNextAboveGroundFloorName(existingFloors: Floor[]): string {
+  const usedNames = new Set(existingFloors.map((f) => f.name.trim()));
+  for (const opt of ABOVE_GROUND_SEQUENCE) {
+    if (!usedNames.has(opt.name)) return opt.name;
+  }
+  const maxRank = existingFloors.reduce(
+    (max, f, idx) => Math.max(max, getFloorOrderRank(f.name, idx)),
+    0
+  );
+  return `طابق ${maxRank >= 99 ? existingFloors.length + 1 : maxRank + 1}`;
+}
+
+function suggestNextBasementFloorName(existingFloors: Floor[]): string {
+  const usedNames = new Set(existingFloors.map((f) => f.name.trim()));
+  for (const opt of BASEMENT_SEQUENCE) {
+    if (!usedNames.has(opt.name)) return opt.name;
+  }
+  const basementCount = existingFloors.filter((f) => f.name.includes('قبو')).length;
+  return `طابق القبو ${basementCount + 1}`;
+}
 
 const SPACE_PRESETS: SpaceType[] = [
   'office_dorm',
@@ -95,6 +156,7 @@ export const BlockCard: React.FC<BlockCardProps> = ({
   const [showBlockSummary, setShowBlockSummary] = useState(false);
   const [showGeneralWorks, setShowGeneralWorks] = useState(false);
   const [showFloorEdit, setShowFloorEdit] = useState(false);
+  const [showAddFloorMenu, setShowAddFloorMenu] = useState(false);
   const [showFloorPhotos, setShowFloorPhotos] = useState(false);
   const [showNotes, setShowNotes] = useState(() => Boolean(block.generalNotes.trim()));
 
@@ -165,16 +227,24 @@ export const BlockCard: React.FC<BlockCardProps> = ({
     });
   };
 
-  const addFloor = () => {
-    const nextIdx = block.floors.length;
-    const suggestedName = DEFAULT_FLOOR_NAMES[nextIdx] || `طابق ${nextIdx + 1}`;
+  const addFloorWithName = (chosenName?: string) => {
+    const baseName = (chosenName || suggestNextAboveGroundFloorName(block.floors)).trim();
+    const existingSet = new Set(block.floors.map((f) => f.name.trim()));
+    let finalName = baseName;
+    if (existingSet.has(finalName)) {
+      let n = 2;
+      while (existingSet.has(`${baseName} (${n})`)) n++;
+      finalName = `${baseName} (${n})`;
+    }
     const newFloor: Floor = {
       id: createId('flr'),
-      name: suggestedName,
+      name: finalName,
       spaces: [],
     };
-    updateBlock({ floors: [...block.floors, newFloor] });
+    const sortedFloors = sortFloorsArchitecturally([...block.floors, newFloor]);
+    updateBlock({ floors: sortedFloors });
     setActiveFloorId(newFloor.id);
+    setShowAddFloorMenu(false);
   };
 
   const renameFloor = (floorId: string, name: string) => {
@@ -504,11 +574,15 @@ export const BlockCard: React.FC<BlockCardProps> = ({
             })}
             <button
               type="button"
-              onClick={addFloor}
-              className="inline-flex items-center gap-1 min-h-[38px] px-2.5 rounded-xl border border-dashed border-slate-700 text-xs font-medium text-slate-300 hover:border-cyan-400/60 hover:text-cyan-300 transition-colors whitespace-nowrap shrink-0"
+              onClick={() => setShowAddFloorMenu((v) => !v)}
+              className={`inline-flex items-center gap-1 min-h-[38px] px-2.5 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                showAddFloorMenu
+                  ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
+                  : 'border-dashed border-slate-700 text-slate-300 hover:border-cyan-400/60 hover:text-cyan-300'
+              }`}
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>طابق</span>
+              <span>إضافة طابق</span>
             </button>
           </div>
 
@@ -532,28 +606,83 @@ export const BlockCard: React.FC<BlockCardProps> = ({
               <button
                 type="button"
                 onClick={() => setShowFloorEdit((v) => !v)}
-                title="تعديل أو حذف الطابق"
-                aria-label="تعديل أو حذف الطابق"
-                className={`flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-xl border transition-colors ${
+                title="تعديل اسم أو حذف الطابق"
+                aria-label="تعديل اسم أو حذف الطابق"
+                className={`inline-flex items-center gap-1 min-h-[38px] px-2.5 shrink-0 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap ${
                   showFloorEdit
                     ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-300'
-                    : 'border-slate-800 bg-[#111827] text-slate-400 hover:text-slate-200'
+                    : 'border-slate-800 bg-[#111827] text-slate-300 hover:text-slate-100'
                 }`}
               >
                 <Edit3 className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">تعديل الطابق</span>
               </button>
             </div>
           )}
         </div>
 
+        {/* Ordered Floor Picker Tray (Basements 3/2/1 -> Ground -> 1st -> 2nd ... + Auto Next) */}
+        {showAddFloorMenu && (
+          <div className="rounded-xl border border-cyan-500/35 bg-[#111827] p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-cyan-300">
+                اختر الطابق لإضافته بالترتيب المعماري الصحيح:
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => addFloorWithName(suggestNextAboveGroundFloorName(block.floors))}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1 text-[11px] font-bold text-white transition-colors"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>التالي تلقائياً ({suggestNextAboveGroundFloorName(block.floors)})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => addFloorWithName(suggestNextBasementFloorName(block.floors))}
+                  className="inline-flex items-center gap-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 px-2.5 py-1 text-[11px] font-bold text-white transition-colors"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>قبو تالي ({suggestNextBasementFloorName(block.floors)})</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {ORDERED_FLOOR_PRESETS.map((opt) => {
+                const alreadyExists = block.floors.some((f) => f.name.trim() === opt.name);
+                return (
+                  <button
+                    key={opt.name}
+                    type="button"
+                    onClick={() => addFloorWithName(opt.name)}
+                    className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                      alreadyExists
+                        ? 'border-slate-700/80 bg-[#0b0f19]/60 text-slate-400 hover:border-cyan-500/50 hover:text-cyan-300'
+                        : 'border-slate-700 bg-[#0b0f19] text-slate-200 hover:border-emerald-400 hover:text-emerald-300'
+                    }`}
+                  >
+                    {opt.name}
+                    {alreadyExists ? ' ✓' : ''}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {showFloorEdit && effectiveActiveFloor && (
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/70">
-            <div className="flex items-center gap-2 flex-1 min-w-[180px]">
+            <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+              <span className="text-[11px] font-semibold text-cyan-300 whitespace-nowrap">
+                اسم الطابق:
+              </span>
               <input
                 type="text"
                 value={effectiveActiveFloor.name}
                 onChange={(e) => renameFloor(effectiveActiveFloor.id, e.target.value)}
                 aria-label="تعديل اسم الطابق"
+                placeholder="اكتب اسم الطابق..."
                 className="flex-1 min-h-[38px] rounded-lg bg-[#0b0f19] border border-slate-700 px-3 text-xs font-medium text-slate-200 focus:border-cyan-400/60 outline-none"
               />
               <span className="text-xs text-slate-400 whitespace-nowrap">

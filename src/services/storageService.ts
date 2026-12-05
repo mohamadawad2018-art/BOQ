@@ -1,5 +1,6 @@
 import { AppWorkspaceState, Block, MasterPriceRegistry, Project } from '../types/boq';
 import { createEmptyDemolition, createEmptyMasonry, createId, createNewSpace } from '../utils/calculations';
+import { createDefaultMechanicsState, normalizeMechanicsState } from '../utils/mechanicsDefaults';
 import { getManyPhotoData, savePhotoData } from './photoStorageService';
 
 const STORAGE_KEY = 'boq_site_surveyor_workspace_v1';
@@ -218,6 +219,7 @@ function createStarterWorkspace(): AppWorkspaceState {
     trash: [],
     priceRegistry: createDefaultPriceRegistry(),
     priceHistory: [],
+    mechanics: createDefaultMechanicsState(),
   };
 }
 
@@ -242,6 +244,7 @@ class StorageService {
         ...existing,
         priceRegistry: mergeDefaultMasterPrices(existing.priceRegistry),
         priceHistory: Array.isArray(existing.priceHistory) ? existing.priceHistory : [],
+        mechanics: normalizeMechanicsState(existing.mechanics),
       };
     }
     const starter = createStarterWorkspace();
@@ -306,6 +309,7 @@ class StorageService {
       trash: Array.isArray(parsed.trash) ? parsed.trash : [],
       priceRegistry: mergeDefaultMasterPrices(parsed.priceRegistry),
       priceHistory: Array.isArray(parsed.priceHistory) ? parsed.priceHistory : [],
+      mechanics: normalizeMechanicsState(parsed.mechanics),
     };
   }
 }
