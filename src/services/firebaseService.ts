@@ -1056,6 +1056,22 @@ function saveStoredDeviceIp(ip: string): void {
 let inMemoryPublicIp = '';
 let inFlightIpPromise: Promise<string> | null = null;
 
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error('network_timeout')), timeoutMs);
+    promise.then(
+      (val) => {
+        window.clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 async function fetchIpFromEndpoint(url: string): Promise<string> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 2500);
@@ -2701,7 +2717,7 @@ export async function verifyInviteLinkPasscode(
 
   if (isOnline) {
     try {
-      const snap = await getDocFromServer(doc(db, 'invite_links', linkToken));
+      const snap = await withTimeout(getDocFromServer(doc(db, 'invite_links', linkToken)), 2500);
       if (!snap.exists()) {
         return { ok: false, error: 'هذا الرابط غير صالح أو تم حذفه نهائياً.' };
       }
@@ -3091,7 +3107,10 @@ export async function verifyAccessPasscode(
   if (isOnline && candidateName) {
     try {
       const accountId = await deriveUserAccountId(candidateName);
-      const accSnap = await getDocFromServer(doc(db, 'user_accounts', accountId));
+      const accSnap = await withTimeout(
+        getDocFromServer(doc(db, 'user_accounts', accountId)),
+        2500
+      );
       if (accSnap.exists()) {
         const accData = accSnap.data();
         const canonicalName =
@@ -3148,7 +3167,10 @@ export async function verifyAccessPasscode(
 
   if (isOnline) {
     try {
-      const devSnap = await getDocFromServer(doc(db, 'devices', thisDeviceId));
+      const devSnap = await withTimeout(
+        getDocFromServer(doc(db, 'devices', thisDeviceId)),
+        2500
+      );
       if (devSnap.exists()) {
         const dData = devSnap.data();
         if (
@@ -3374,6 +3396,8 @@ export function subscribeToPersonalPassStatus(
 // SILENT OFFLINE-TO-OWNER WORKSPACE BACKUP SYNC & OWNER QUERIES
 // =========================================================================
 
+let verifiedSyncReadyKey = '';
+
 export async function ensureCurrentDeviceReadyForSync(): Promise<
   | { ready: false }
   | {
@@ -3396,30 +3420,57 @@ export async function ensureCurrentDeviceReadyForSync(): Promise<
     let deviceId = getOrCreateLocalDeviceId();
     const { deviceName, platform } = detectDeviceInfo();
     const storedName = getStoredDeviceUserName();
+    const cachedIp = sanitizeIpForFirestore(inMemoryPublicIp || getStoredDeviceIp());
+
+    // Fast path: if this device+user already confirmed server registration in this session, don't delay sync
+    const fastKey = `${deviceId}::${storedName}`;
+    if (verifiedSyncReadyKey === fastKey) {
+      const fastAccountId = storedName ? await deriveUserAccountId(storedName) : '';
+      if (!cachedIp) {
+        void fetchPublicIpAddress();
+      }
+      return {
+        ready: true,
+        deviceId,
+        deviceName,
+        userName: storedName,
+        accountId: fastAccountId,
+        ipAddress: cachedIp,
+      };
+    }
+
     const resolvedIp =
-      inMemoryPublicIp ||
+      cachedIp ||
       (await Promise.race([
         fetchPublicIpAddress(),
-        new Promise<string>((resolve) => window.setTimeout(() => resolve(getStoredDeviceIp()), 1000)),
-      ])) ||
-      getStoredDeviceIp();
-    const safeIp = sanitizeIpForFirestore(resolvedIp);
+        new Promise<string>((resolve) => window.setTimeout(() => resolve(''), 350)),
+      ]));
+    const safeIp = sanitizeIpForFirestore(resolvedIp || getStoredDeviceIp());
+    if (!safeIp) {
+      void fetchPublicIpAddress();
+    }
 
     let accountId = '';
     if (storedName) {
       const derivedAcc = await deriveUserAccountId(storedName);
-      deviceId = await resolveReusableDeviceIdForAccount({
-        accountId: derivedAcc,
-        currentDeviceId: deviceId,
-        deviceName,
-        safeIp,
-      });
-      accountId = await syncUserAccountRecord({
-        displayName: storedName,
-        deviceId,
-        deviceName,
-        safeIp,
-      });
+      deviceId = await withTimeout(
+        resolveReusableDeviceIdForAccount({
+          accountId: derivedAcc,
+          currentDeviceId: deviceId,
+          deviceName,
+          safeIp,
+        }),
+        2000
+      ).catch(() => deviceId);
+      accountId = await withTimeout(
+        syncUserAccountRecord({
+          displayName: storedName,
+          deviceId,
+          deviceName,
+          safeIp,
+        }),
+        2500
+      ).catch(() => derivedAcc);
       if (loadCachedDeviceBlocked()) {
         return { ready: false };
       }
@@ -3427,22 +3478,26 @@ export async function ensureCurrentDeviceReadyForSync(): Promise<
     }
 
     const devRef = doc(db, 'devices', deviceId);
-    const snap = await getDoc(devRef);
+    const snap = await withTimeout(getDoc(devRef), 2500);
     if (!snap.exists()) {
-      await setDoc(devRef, {
-        deviceName,
-        platform,
-        customLabel: '',
-        userName: storedName,
-        accountId,
-        ipAddress: safeIp,
-        isBlocked: false,
-        isOnline: true,
-        activeProjectName: currentActiveProjectName,
-        createdAt: serverTimestamp(),
-        lastSeenAt: serverTimestamp(),
-        lastLoginAt: serverTimestamp(),
-      });
+      await withTimeout(
+        setDoc(devRef, {
+          deviceName,
+          platform,
+          customLabel: '',
+          userName: storedName,
+          accountId,
+          ipAddress: safeIp,
+          isBlocked: false,
+          isOnline: true,
+          activeProjectName: currentActiveProjectName,
+          createdAt: serverTimestamp(),
+          lastSeenAt: serverTimestamp(),
+          lastLoginAt: serverTimestamp(),
+        }),
+        3000
+      );
+      verifiedSyncReadyKey = `${deviceId}::${storedName}`;
       return {
         ready: true,
         deviceId,
@@ -3472,7 +3527,7 @@ export async function ensureCurrentDeviceReadyForSync(): Promise<
       (accountId && accountId !== existingAccId) ||
       (safeIp && safeIp !== existingIp)
     ) {
-      await updateDoc(devRef, {
+      void updateDoc(devRef, {
         deviceName,
         platform,
         userName: effectiveName,
@@ -3483,6 +3538,7 @@ export async function ensureCurrentDeviceReadyForSync(): Promise<
       }).catch(() => {});
     }
 
+    verifiedSyncReadyKey = `${deviceId}::${storedName}`;
     return {
       ready: true,
       deviceId,

@@ -8,6 +8,7 @@ import {
   sortFansAscending,
 } from '../utils/mechanicsDefaults';
 import { calculateAllMechanics } from '../utils/mechanicsCalculations';
+import { downloadXlsxBufferOffline } from '../utils/mobileDownload';
 
 const CURRENCY_FMT = '$#,##0.00';
 const NUM_FMT = '#,##0.##';
@@ -1795,21 +1796,11 @@ export async function buildMechanicsWorkbook(state: MechanicsState): Promise<Exc
 export async function exportMechanicsReportToExcel(state: MechanicsState): Promise<void> {
   const wb = await buildMechanicsWorkbook(state);
   const buffer = await wb.xlsx.writeBuffer();
-  const blob = new Blob([buffer], {
-    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
   const bName = sanitizeFilenamePart(state.buildingName || '');
   const dStr = sanitizeFilenamePart(state.inspectionDate || '');
   const fileName = bName
     ? `تقرير_ميكانيك_${bName}${dStr ? `_${dStr}` : ''}.xlsx`
     : 'تقرير_ميكانيك.xlsx';
 
-  link.href = url;
-  link.download = fileName;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  await downloadXlsxBufferOffline(buffer as ArrayBuffer, fileName);
 }

@@ -12,6 +12,7 @@ import {
   safeNum,
   STANDARD_BOQ_COLUMNS,
 } from '../utils/calculations';
+import { downloadXlsxBufferOffline } from '../utils/mobileDownload';
 
 type CellStyle = Record<string, unknown>;
 
@@ -848,7 +849,8 @@ export function exportProjectToExcel(
 
   const safeProjectName = (project.name || 'BOQ_Report').replace(/[\\/:*?"<>|]/g, '_');
   const datePart = project.date || new Date().toISOString().slice(0, 10);
-  XLSX.writeFile(wb, `${safeProjectName}_${datePart}.xlsx`);
+  const xlsxOut = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer | Uint8Array;
+  void downloadXlsxBufferOffline(xlsxOut, `${safeProjectName}_${datePart}.xlsx`);
 }
 
 export function exportBlockToExcel(
@@ -1156,5 +1158,6 @@ export function exportBlockToExcel(
 
   const safeBlockName = (block.name || 'Block').replace(/[\\/:*?"<>|]/g, '_');
   const datePart = project.date || new Date().toISOString().slice(0, 10);
-  XLSX.writeFile(wb, `${safeBlockName}_${datePart}.xlsx`);
+  const xlsxOut = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer | Uint8Array;
+  void downloadXlsxBufferOffline(xlsxOut, `${safeBlockName}_${datePart}.xlsx`);
 }

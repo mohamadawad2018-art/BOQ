@@ -44,7 +44,11 @@ import {
 import { PhotoArchiveView } from './components/PhotoArchiveView';
 import { PricingView } from './components/PricingView';
 import { ProjectsRegistryView } from './components/ProjectsRegistryView';
-import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
+import {
+  MobileOfflineInstallBanner,
+  OfflineBanner,
+  PWAInstallButton,
+} from './components/PWAInstallButton';
 import { ResetProjectModal } from './components/ResetProjectModal';
 import { TrashDrawer } from './components/TrashDrawer';
 import { exportBlockToExcel, exportProjectToExcel } from './services/excelExportService';
@@ -74,6 +78,7 @@ import {
 } from './services/firebaseService';
 import {
   flushSilentOwnerSync,
+  hasPendingOwnerSync,
   scheduleSilentOwnerSync,
 } from './services/offlineSyncService';
 import {
@@ -416,23 +421,42 @@ export default function App() {
 
     const handleOnline = () => {
       void syncFromServerOnReconnect();
-      void flushSilentOwnerSync(workspaceRef.current);
+      void flushSilentOwnerSync(workspaceRef.current, { force: hasPendingOwnerSync() });
     };
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
         void syncFromServerOnReconnect();
-        void flushSilentOwnerSync(workspaceRef.current);
+        void flushSilentOwnerSync(workspaceRef.current, { force: hasPendingOwnerSync() });
       }
     };
-    const backgroundSyncInterval = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void flushSilentOwnerSync(workspaceRef.current);
+    const handlePageShow = () => {
+      if (typeof navigator === 'undefined' || navigator.onLine) {
+        void syncFromServerOnReconnect();
+        void flushSilentOwnerSync(workspaceRef.current, { force: hasPendingOwnerSync() });
       }
-    }, 45_000);
+    };
+    let periodicTick = 0;
+    const backgroundSyncInterval = window.setInterval(() => {
+      periodicTick += 1;
+      const isOnlineNow = typeof navigator === 'undefined' ? true : navigator.onLine;
+      if (!isOnlineNow) return;
+      if (hasPendingOwnerSync() || (document.visibilityState === 'visible' && periodicTick % 4 === 0)) {
+        void flushSilentOwnerSync(workspaceRef.current, { force: hasPendingOwnerSync() });
+      }
+    }, 10_000);
+
+    const netConn = (
+      navigator as Navigator & {
+        connection?: EventTarget;
+      }
+    ).connection;
 
     void syncFromServerOnReconnect();
     window.addEventListener('online', handleOnline);
+    window.addEventListener('pageshow', handlePageShow);
+    window.addEventListener('focus', handlePageShow);
     document.addEventListener('visibilitychange', handleVisibility);
+    netConn?.addEventListener('change', handleOnline);
 
     // Optional secret URL query (?owner=1) for quick activation on owner's device
     if (typeof window !== 'undefined' && window.location.search.includes('owner=1')) {
@@ -445,7 +469,10 @@ export default function App() {
       unsubDevice();
       window.clearInterval(backgroundSyncInterval);
       window.removeEventListener('online', handleOnline);
+      window.removeEventListener('pageshow', handlePageShow);
+      window.removeEventListener('focus', handlePageShow);
       document.removeEventListener('visibilitychange', handleVisibility);
+      netConn?.removeEventListener('change', handleOnline);
     };
   }, []);
 
@@ -1678,6 +1705,9 @@ export default function App() {
             </button>
           </section>
         )}
+
+        {/* Mobile Offline-First PWA Install Prompt Banner (hidden automatically when installed) */}
+        <MobileOfflineInstallBanner />
 
         {/* Compact Mobile-First Project & Quick Actions Bar */}
         {activeTab !== 'registry' &&

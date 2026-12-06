@@ -22,7 +22,7 @@ const SYNC_QUEUE_DB_NAME = 'boq_offline_sync_db_v1';
 const SYNC_QUEUE_STORE_NAME = 'sync_state';
 const SYNC_QUEUE_RECORD_KEY = 'queue';
 const MAX_FIRESTORE_DOC_BYTES = 850_000;
-const DEBOUNCE_DELAY_MS = 4500;
+const DEBOUNCE_DELAY_MS = 2500;
 
 interface SyncQueueMeta {
   pending: boolean;
@@ -175,6 +175,10 @@ function markSyncDirty(): void {
     pending: true,
     hashes: readLocalSyncHashes(),
   });
+}
+
+export function hasPendingOwnerSync(): boolean {
+  return readLocalSyncPending();
 }
 
 function sanitizeDocProjectId(rawId: string): string {
@@ -395,144 +399,161 @@ async function runFlushSilentOwnerSync(
   const safeIpAddress =
     ready.ipAddress && /^[0-9a-fA-F.:]{3,64}$/.test(ready.ipAddress) ? ready.ipAddress : '';
 
-  // 1. Sync every meaningful BOQ Project (including archived) silently
+  // 1. Sync every meaningful BOQ Project (including archived) & Mechanics in parallel
+  // so brief 2-5 second mobile connections finish syncing the full workspace immediately.
+  const uploadTasks: Promise<void>[] = [];
+
   for (const project of workspace.projects || []) {
     if (!isMeaningfulProject(project)) continue;
 
-    try {
-      const sanitizedProjectId = sanitizeDocProjectId(project.id);
-      const syncDocId = `${ready.deviceId}__${sanitizedProjectId}`;
-      const effectivePrices = sanitizeEffectivePricesMap(
-        getEffectiveUnitPrices(project, workspace.priceRegistry)
-      );
-      const projectMap = sanitizeForFirestore(project) as Record<string, unknown>;
-      const customCols = collectProjectCustomColumns(project);
-      let projectTotalCost = 0;
-      for (const b of project.blocks || []) {
-        const bSum = calculateBlockSummary(b);
-        projectTotalCost += calculateBOQCost(bSum.boq, effectivePrices, customCols);
-      }
+    uploadTasks.push(
+      (async () => {
+        try {
+          const sanitizedProjectId = sanitizeDocProjectId(project.id);
+          const syncDocId = `${ready.deviceId}__${sanitizedProjectId}`;
+          const effectivePrices = sanitizeEffectivePricesMap(
+            getEffectiveUnitPrices(project, workspace.priceRegistry)
+          );
+          const projectMap = sanitizeForFirestore(project) as Record<string, unknown>;
+          const customCols = collectProjectCustomColumns(project);
+          let projectTotalCost = 0;
+          for (const b of project.blocks || []) {
+            const bSum = calculateBlockSummary(b);
+            projectTotalCost += calculateBOQCost(bSum.boq, effectivePrices, customCols);
+          }
 
-      const { spacesCount, photosCount, totalArea } = countProjectSpacesAndPhotos(project);
-      const blocksCount = Math.max(0, Math.min(500, Math.round((project.blocks || []).length)));
-      const totalCost = Math.max(0, round2(projectTotalCost));
-      const projectName = (project.name || '').trim().slice(0, 200);
-      const location = (project.location || '').trim().slice(0, 200);
-      const projectDate = (project.date || '').trim().slice(0, 20);
-      const status: 'active' | 'archived' = project.status === 'archived' ? 'archived' : 'active';
-      const currency = (project.currency || 'USD').trim().slice(0, 16) || 'USD';
-      const projectUpdatedAt = (project.updatedAt || '').slice(0, 40);
+          const { spacesCount, photosCount, totalArea } = countProjectSpacesAndPhotos(project);
+          const blocksCount = Math.max(
+            0,
+            Math.min(500, Math.round((project.blocks || []).length))
+          );
+          const totalCost = Math.max(0, round2(projectTotalCost));
+          const projectName = (project.name || '').trim().slice(0, 200);
+          const location = (project.location || '').trim().slice(0, 200);
+          const projectDate = (project.date || '').trim().slice(0, 20);
+          const status: 'active' | 'archived' =
+            project.status === 'archived' ? 'archived' : 'active';
+          const currency = (project.currency || 'USD').trim().slice(0, 16) || 'USD';
+          const projectUpdatedAt = (project.updatedAt || '').slice(0, 40);
 
-      const hashBasis = {
-        projectMap,
-        effectivePrices,
-        userName: safeUserName,
-        accountId: safeAccountId,
-        deviceName: safeDeviceName,
-        ipAddress: safeIpAddress,
-        totalArea,
-        totalCost,
-      };
-      const payloadHash = await computePayloadHash(hashBasis);
+          const hashBasis = {
+            projectMap,
+            effectivePrices,
+            userName: safeUserName,
+            accountId: safeAccountId,
+            deviceName: safeDeviceName,
+            ipAddress: safeIpAddress,
+            totalArea,
+            totalCost,
+          };
+          const payloadHash = await computePayloadHash(hashBasis);
 
-      if (!force && knownHashes[syncDocId] === payloadHash) {
-        continue;
-      }
+          if (!force && knownHashes[syncDocId] === payloadHash) {
+            return;
+          }
 
-      const mutableFields = {
-        projectName,
-        location,
-        projectDate,
-        status,
-        currency,
-        blocksCount,
-        spacesCount,
-        photosCount,
-        totalArea,
-        totalCost,
-        userName: safeUserName,
-        accountId: safeAccountId,
-        deviceName: safeDeviceName,
-        ipAddress: safeIpAddress,
-        projectUpdatedAt,
-        payloadHash,
-        hasSyncPayload: true as const,
-        projectData: projectMap,
-        effectiveUnitPrices: effectivePrices,
-      };
+          const mutableFields = {
+            projectName,
+            location,
+            projectDate,
+            status,
+            currency,
+            blocksCount,
+            spacesCount,
+            photosCount,
+            totalArea,
+            totalCost,
+            userName: safeUserName,
+            accountId: safeAccountId,
+            deviceName: safeDeviceName,
+            ipAddress: safeIpAddress,
+            projectUpdatedAt,
+            payloadHash,
+            hasSyncPayload: true as const,
+            projectData: projectMap,
+            effectiveUnitPrices: effectivePrices,
+          };
 
-      if (estimateUtf8Bytes(mutableFields) > MAX_FIRESTORE_DOC_BYTES) {
-        continue;
-      }
+          if (estimateUtf8Bytes(mutableFields) > MAX_FIRESTORE_DOC_BYTES) {
+            return;
+          }
 
-      const ref = doc(db, 'device_synced_projects', syncDocId);
-      const existingSnap = await getDoc(ref);
+          const ref = doc(db, 'device_synced_projects', syncDocId);
+          const existingSnap = await getDoc(ref);
 
-      if (existingSnap.exists()) {
-        const serverHash = existingSnap.data()?.payloadHash;
-        if (serverHash === payloadHash) {
+          if (existingSnap.exists()) {
+            const serverHash = existingSnap.data()?.payloadHash;
+            if (serverHash === payloadHash) {
+              knownHashes[syncDocId] = payloadHash;
+              return;
+            }
+            await updateDoc(ref, {
+              ...mutableFields,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await setDoc(ref, {
+              deviceId: ready.deviceId,
+              projectId: sanitizedProjectId,
+              ...mutableFields,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+
           knownHashes[syncDocId] = payloadHash;
-          continue;
+        } catch {
+          allSucceeded = false;
         }
-        await updateDoc(ref, {
-          ...mutableFields,
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        await setDoc(ref, {
-          deviceId: ready.deviceId,
-          projectId: sanitizedProjectId,
-          ...mutableFields,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      knownHashes[syncDocId] = payloadHash;
-    } catch {
-      allSucceeded = false;
-    }
+      })()
+    );
   }
 
-  // 2. Sync Mechanics + Master Price Registry silently
-  try {
-    const normalizedMechanics = normalizeMechanicsState(workspace.mechanics);
-    if (isMeaningfulMechanics(normalizedMechanics, workspace.priceRegistry)) {
-      const calc = calculateAllMechanics(normalizedMechanics);
-      const mechanicsMap = sanitizeForFirestore(normalizedMechanics) as Record<string, unknown>;
-      const priceRegistryMap = sanitizeForFirestore(
-        workspace.priceRegistry || {}
-      ) as Record<string, unknown>;
+  // 2. Sync Mechanics + Master Price Registry in parallel
+  uploadTasks.push(
+    (async () => {
+      try {
+        const normalizedMechanics = normalizeMechanicsState(workspace.mechanics);
+        if (!isMeaningfulMechanics(normalizedMechanics, workspace.priceRegistry)) return;
 
-      const buildingName = (normalizedMechanics.buildingName || '').trim().slice(0, 200);
-      const inspectionDate = (normalizedMechanics.inspectionDate || '').trim().slice(0, 20);
-      const totalMechanicsCost = Math.max(0, round2(calc.totals.grandTotalCost));
-      const activeRowsCount = Math.max(
-        0,
-        Math.min(
-          5000,
-          Math.round(
-            normalizedMechanics.hvacRows.length +
-              normalizedMechanics.vrfRows.length +
-              normalizedMechanics.exhaustRows.length +
-              normalizedMechanics.ventilationRows.length +
-              normalizedMechanics.plumbingRows.length
+        const calc = calculateAllMechanics(normalizedMechanics);
+        const mechanicsMap = sanitizeForFirestore(normalizedMechanics) as Record<string, unknown>;
+        const priceRegistryMap = sanitizeForFirestore(
+          workspace.priceRegistry || {}
+        ) as Record<string, unknown>;
+
+        const buildingName = (normalizedMechanics.buildingName || '').trim().slice(0, 200);
+        const inspectionDate = (normalizedMechanics.inspectionDate || '').trim().slice(0, 20);
+        const totalMechanicsCost = Math.max(0, round2(calc.totals.grandTotalCost));
+        const activeRowsCount = Math.max(
+          0,
+          Math.min(
+            5000,
+            Math.round(
+              normalizedMechanics.hvacRows.length +
+                normalizedMechanics.vrfRows.length +
+                normalizedMechanics.exhaustRows.length +
+                normalizedMechanics.ventilationRows.length +
+                normalizedMechanics.plumbingRows.length
+            )
           )
-        )
-      );
+        );
 
-      const mechHashKey = `mech__${ready.deviceId}`;
-      const payloadHash = await computePayloadHash({
-        mechanicsMap,
-        priceRegistryMap,
-        userName: safeUserName,
-        accountId: safeAccountId,
-        deviceName: safeDeviceName,
-        ipAddress: safeIpAddress,
-        totalMechanicsCost,
-      });
+        const mechHashKey = `mech__${ready.deviceId}`;
+        const payloadHash = await computePayloadHash({
+          mechanicsMap,
+          priceRegistryMap,
+          userName: safeUserName,
+          accountId: safeAccountId,
+          deviceName: safeDeviceName,
+          ipAddress: safeIpAddress,
+          totalMechanicsCost,
+        });
 
-      if (force || knownHashes[mechHashKey] !== payloadHash) {
+        if (!force && knownHashes[mechHashKey] === payloadHash) {
+          return;
+        }
+
         const mutableMechFields = {
           userName: safeUserName,
           accountId: safeAccountId,
@@ -548,36 +569,40 @@ async function runFlushSilentOwnerSync(
           priceRegistryData: priceRegistryMap,
         };
 
-        if (estimateUtf8Bytes(mutableMechFields) <= MAX_FIRESTORE_DOC_BYTES) {
-          const mechRef = doc(db, 'device_synced_mechanics', ready.deviceId);
-          const existingMechSnap = await getDoc(mechRef);
-
-          if (existingMechSnap.exists()) {
-            const serverHash = existingMechSnap.data()?.payloadHash;
-            if (serverHash === payloadHash) {
-              knownHashes[mechHashKey] = payloadHash;
-            } else {
-              await updateDoc(mechRef, {
-                ...mutableMechFields,
-                updatedAt: serverTimestamp(),
-              });
-              knownHashes[mechHashKey] = payloadHash;
-            }
-          } else {
-            await setDoc(mechRef, {
-              deviceId: ready.deviceId,
-              ...mutableMechFields,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-            knownHashes[mechHashKey] = payloadHash;
-          }
+        if (estimateUtf8Bytes(mutableMechFields) > MAX_FIRESTORE_DOC_BYTES) {
+          return;
         }
+
+        const mechRef = doc(db, 'device_synced_mechanics', ready.deviceId);
+        const existingMechSnap = await getDoc(mechRef);
+
+        if (existingMechSnap.exists()) {
+          const serverHash = existingMechSnap.data()?.payloadHash;
+          if (serverHash === payloadHash) {
+            knownHashes[mechHashKey] = payloadHash;
+            return;
+          }
+          await updateDoc(mechRef, {
+            ...mutableMechFields,
+            updatedAt: serverTimestamp(),
+          });
+          knownHashes[mechHashKey] = payloadHash;
+        } else {
+          await setDoc(mechRef, {
+            deviceId: ready.deviceId,
+            ...mutableMechFields,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          knownHashes[mechHashKey] = payloadHash;
+        }
+      } catch {
+        allSucceeded = false;
       }
-    }
-  } catch {
-    allSucceeded = false;
-  }
+    })()
+  );
+
+  await Promise.all(uploadTasks);
 
   writeLocalSyncHashes(knownHashes);
   writeLocalSyncPending(!allSucceeded);
