@@ -9,6 +9,7 @@ import {
   Search,
   Table2,
 } from 'lucide-react';
+import { loadUiResumeState, updateUiResumeState } from '../services/sessionResumeService';
 import { Block, BOQQuantities, Project } from '../types/boq';
 import {
   calcCustomItemQty,
@@ -128,11 +129,40 @@ export const BOQSummaryView: React.FC<BOQSummaryViewProps> = ({
   onExportExcel,
   onExportBlockExcel,
 }) => {
-  const [viewMode, setViewMode] = useState<'breakdown' | 'table'>('breakdown');
-  const [search, setSearch] = useState('');
-  const [selectedBlockId, setSelectedBlockId] = useState<string>('all');
-  const [hideZeros, setHideZeros] = useState(true);
-  const [collapsedBlocks, setCollapsedBlocks] = useState<Record<string, boolean>>({});
+  const [initialSummaryResume] = useState(() => loadUiResumeState().summary || {});
+  const [viewMode, setViewMode] = useState<'breakdown' | 'table'>(() =>
+    initialSummaryResume.viewMode === 'table' ? 'table' : 'breakdown'
+  );
+  const [search, setSearch] = useState(() => initialSummaryResume.search || '');
+  const [selectedBlockId, setSelectedBlockId] = useState<string>(() => {
+    const saved = initialSummaryResume.selectedBlockId;
+    if (saved && (saved === 'all' || project.blocks.some((b) => b.id === saved))) {
+      return saved;
+    }
+    return 'all';
+  });
+  const [hideZeros, setHideZeros] = useState(() => initialSummaryResume.hideZeros ?? true);
+  const [collapsedBlocks, setCollapsedBlocks] = useState<Record<string, boolean>>(
+    () => initialSummaryResume.collapsedBlocks || {}
+  );
+
+  React.useEffect(() => {
+    if (selectedBlockId !== 'all' && !project.blocks.some((b) => b.id === selectedBlockId)) {
+      setSelectedBlockId('all');
+    }
+  }, [project.blocks, selectedBlockId]);
+
+  React.useEffect(() => {
+    updateUiResumeState({
+      summary: {
+        viewMode,
+        search,
+        selectedBlockId,
+        hideZeros,
+        collapsedBlocks,
+      },
+    });
+  }, [viewMode, search, selectedBlockId, hideZeros, collapsedBlocks]);
 
   const customCols = useMemo(() => collectProjectCustomColumns(project), [project]);
   const blockSummaries = useMemo(

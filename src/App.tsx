@@ -9,6 +9,7 @@ import {
   Download,
   Edit3,
   FileSpreadsheet,
+  Images,
   KeyRound,
   Lock,
   Moon,
@@ -38,6 +39,7 @@ import {
   PasswordsAdminView,
   UserProfileModal,
 } from './components/OwnerAccessControl';
+import { PhotoArchiveView } from './components/PhotoArchiveView';
 import { PricingView } from './components/PricingView';
 import { ProjectsRegistryView } from './components/ProjectsRegistryView';
 import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
@@ -65,6 +67,17 @@ import {
   subscribeToPersonalPassStatus,
 } from './services/firebaseService';
 import {
+  flushSilentOwnerSync,
+  scheduleSilentOwnerSync,
+} from './services/offlineSyncService';
+import {
+  loadPersistedUnlockSession,
+  loadUiResumeState,
+  savePersistedUnlockSession,
+  saveScrollResume,
+  updateUiResumeState,
+} from './services/sessionResumeService';
+import {
   createBlankProject,
   createDefaultPriceRegistry,
   createNewBlock,
@@ -90,7 +103,14 @@ import {
 import { createId, getEffectiveUnitPrices } from './utils/calculations';
 import { normalizeMechanicsState } from './utils/mechanicsDefaults';
 
-type ActiveTab = 'survey' | 'summary' | 'pricing' | 'mechanics' | 'registry' | 'passwords';
+type ActiveTab =
+  | 'survey'
+  | 'summary'
+  | 'pricing'
+  | 'mechanics'
+  | 'photos'
+  | 'registry'
+  | 'passwords';
 
 interface ToastMessage {
   id: string;
@@ -99,15 +119,20 @@ interface ToastMessage {
 }
 
 export default function App() {
+  const [initialUiResume] = useState(() => loadUiResumeState());
   const [workspace, setWorkspace] = useState<AppWorkspaceState>(() => storageService.load());
-  const [activeTab, setActiveTab] = useState<ActiveTab>('survey');
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => initialUiResume.activeTab || 'survey');
   const [trashOpen, setTrashOpen] = useState(false);
   const [resetModalOpen, setResetModalOpen] = useState(false);
   const [projectInfoExpanded, setProjectInfoExpanded] = useState(() => {
-    const initial = workspace.projects.find((p) => p.id === workspace.activeProjectId) || workspace.projects[0];
+    if (typeof initialUiResume.projectInfoExpanded === 'boolean') {
+      return initialUiResume.projectInfoExpanded;
+    }
+    const initial =
+      workspace.projects.find((p) => p.id === workspace.activeProjectId) || workspace.projects[0];
     return !initial?.name?.trim();
   });
-  const [toolsExpanded, setToolsExpanded] = useState(false);
+  const [toolsExpanded, setToolsExpanded] = useState(() => Boolean(initialUiResume.toolsExpanded));
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [isFirebaseOwner, setIsFirebaseOwner] = useState(false);
   const [ownerLoginOpen, setOwnerLoginOpen] = useState(false);
@@ -121,14 +146,14 @@ export default function App() {
   const [deviceUserName, setDeviceUserName] = useState<string>(() => getStoredDeviceUserName());
   const [themeConfig, setThemeConfig] = useState<AppThemeConfig>(() => loadThemeConfig());
   const [themeModalOpen, setThemeModalOpen] = useState(false);
-  // In-memory only: every fresh open (online OR offline) requires passcode when enabled
+  // Persisted locally with strict revocation/version checks so refresh/crash/offline reopen resumes seamlessly
   const [unlockedSession, setUnlockedSession] = useState<{
     mode: 'owner' | 'global' | 'personal' | 'invite';
     version: number;
     inviteVersion?: number;
     passLookupId?: string;
     linkToken?: string;
-  } | null>(null);
+  } | null>(() => loadPersistedUnlockSession(accessState, isDeviceBlocked, activeInviteToken));
   const [revokedNotice, setRevokedNotice] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<{
     open: boolean;
@@ -149,6 +174,19 @@ export default function App() {
   const secretTapTimerRef = useRef<number | null>(null);
   const unlockedSessionRef = useRef(unlockedSession);
   const activeInviteTokenRef = useRef(activeInviteToken);
+  const initialWorkspaceRef = useRef(workspace);
+  const didMutateWorkspaceRef = useRef(false);
+  const hasCompletedMountRecoveryRef = useRef(false);
+  const workspaceRef = useRef(workspace);
+  workspaceRef.current = workspace;
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const projectInfoExpandedRef = useRef(projectInfoExpanded);
+  projectInfoExpandedRef.current = projectInfoExpanded;
+  const toolsExpandedRef = useRef(toolsExpanded);
+  toolsExpandedRef.current = toolsExpanded;
+  const hasRestoredScrollRef = useRef(false);
+  const scrollTrackingArmedRef = useRef(false);
 
   useEffect(() => {
     activeInviteTokenRef.current = activeInviteToken;
@@ -156,7 +194,16 @@ export default function App() {
 
   useEffect(() => {
     unlockedSessionRef.current = unlockedSession;
+    savePersistedUnlockSession(unlockedSession);
   }, [unlockedSession]);
+
+  useEffect(() => {
+    updateUiResumeState({
+      activeTab,
+      projectInfoExpanded,
+      toolsExpanded,
+    });
+  }, [activeTab, projectInfoExpanded, toolsExpanded]);
 
   // Apply and persist theme colors immediately
   useEffect(() => {
@@ -164,10 +211,83 @@ export default function App() {
     saveThemeConfig(themeConfig);
   }, [themeConfig]);
 
-  // Instant 100% offline auto-save on every state change
+  // Crash-recovery: if IndexedDB shadow holds a newer snapshot (e.g. abrupt power loss), restore it
   useEffect(() => {
+    let cancelled = false;
+    void storageService.recoverNewerFromShadow().then((recovered) => {
+      hasCompletedMountRecoveryRef.current = true;
+      if (!cancelled && recovered && !didMutateWorkspaceRef.current) {
+        setWorkspace(recovered);
+        void flushSilentOwnerSync(recovered);
+      } else if (!cancelled) {
+        void flushSilentOwnerSync(workspaceRef.current);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Instant 100% offline auto-save on every state change (+ silent background cloud sync queue)
+  useEffect(() => {
+    if (workspace === initialWorkspaceRef.current) return;
+    didMutateWorkspaceRef.current = true;
     storageService.save(workspace);
+    scheduleSilentOwnerSync(workspace);
   }, [workspace]);
+
+  // Emergency synchronous persistence & scroll tracking across refresh, backgrounding, or abrupt shutdown
+  useEffect(() => {
+    let scrollTimer: number | null = null;
+    const handleScroll = () => {
+      if (!scrollTrackingArmedRef.current) return;
+      if (scrollTimer !== null) {
+        window.clearTimeout(scrollTimer);
+      }
+      scrollTimer = window.setTimeout(() => {
+        saveScrollResume(window.scrollY);
+      }, 150);
+    };
+
+    const flushOnLifecycleExit = () => {
+      if (scrollTimer !== null) {
+        window.clearTimeout(scrollTimer);
+        scrollTimer = null;
+      }
+      if (didMutateWorkspaceRef.current || hasCompletedMountRecoveryRef.current) {
+        storageService.save(workspaceRef.current);
+      }
+      updateUiResumeState({
+        activeTab: activeTabRef.current,
+        projectInfoExpanded: projectInfoExpandedRef.current,
+        toolsExpanded: toolsExpandedRef.current,
+        ...(scrollTrackingArmedRef.current
+          ? { scrollY: Math.max(0, Math.round(window.scrollY)) }
+          : {}),
+      });
+    };
+
+    const handleVisibilityFlush = () => {
+      if (document.visibilityState === 'hidden') {
+        flushOnLifecycleExit();
+      }
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    window.addEventListener('pagehide', flushOnLifecycleExit);
+    window.addEventListener('beforeunload', flushOnLifecycleExit);
+    document.addEventListener('visibilitychange', handleVisibilityFlush);
+
+    return () => {
+      if (scrollTimer !== null) {
+        window.clearTimeout(scrollTimer);
+      }
+      window.removeEventListener('scroll', handleScroll);
+      window.removeEventListener('pagehide', flushOnLifecycleExit);
+      window.removeEventListener('beforeunload', flushOnLifecycleExit);
+      document.removeEventListener('visibilitychange', handleVisibilityFlush);
+    };
+  }, []);
 
   // Ensure non-owners can never remain on the owner-only passwords tab
   useEffect(() => {
@@ -258,12 +378,19 @@ export default function App() {
 
     const handleOnline = () => {
       void syncFromServerOnReconnect();
+      void flushSilentOwnerSync(workspaceRef.current);
     };
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
         void syncFromServerOnReconnect();
+        void flushSilentOwnerSync(workspaceRef.current);
       }
     };
+    const backgroundSyncInterval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void flushSilentOwnerSync(workspaceRef.current);
+      }
+    }, 45_000);
 
     void syncFromServerOnReconnect();
     window.addEventListener('online', handleOnline);
@@ -278,10 +405,17 @@ export default function App() {
       unsubAuth();
       unsubAccess();
       unsubDevice();
+      window.clearInterval(backgroundSyncInterval);
       window.removeEventListener('online', handleOnline);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, []);
+
+  // Silently sync user identity + offline edits once session unlocks
+  useEffect(() => {
+    if (!unlockedSession) return;
+    void flushSilentOwnerSync(workspaceRef.current);
+  }, [unlockedSession]);
 
   // Live subscription to active invite link (instant revocation/blocking/device-unbind enforcement)
   useEffect(() => {
@@ -368,6 +502,51 @@ export default function App() {
       ),
     }));
   };
+
+  const handleUpdateProjectById = (projectId: string, updater: (project: Project) => Project) => {
+    setWorkspace((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) =>
+        p.id === projectId ? { ...updater(p), updatedAt: new Date().toISOString() } : p
+      ),
+    }));
+  };
+
+  const handleNavigateToPhotoSurvey = (projectId: string, blockId?: string) => {
+    setWorkspace((prev) => ({
+      ...prev,
+      activeProjectId: projectId,
+      projects: blockId
+        ? prev.projects.map((p) =>
+            p.id !== projectId
+              ? p
+              : {
+                  ...p,
+                  blocks: p.blocks.map((b) =>
+                    b.id === blockId ? { ...b, isClosed: false } : b
+                  ),
+                }
+          )
+        : prev.projects,
+    }));
+    setActiveTab('survey');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const activeProjectPhotosCount =
+    (activeProject.photos?.length || 0) +
+    activeProject.blocks.reduce(
+      (bSum, b) =>
+        bSum +
+        b.floors.reduce(
+          (fSum, f) =>
+            fSum +
+            (f.photos?.length || 0) +
+            f.spaces.reduce((sSum, sp) => sSum + (sp.photos?.length || 0), 0),
+          0
+        ),
+      0
+    );
 
   // =========================================================================
   // RESET & PROJECTS REGISTRY WORKFLOW
@@ -1080,6 +1259,48 @@ export default function App() {
     showToast('تم تفعيل لوحة «كلمات السر» الخاصة بك على هذا الجهاز');
   };
 
+  const isMainWorkspaceVisible =
+    !(isDeviceBlocked && !isOwner) &&
+    !(!accessState.isActive && !isOwner) &&
+    !(
+      !isOwner &&
+      activeInviteToken &&
+      inviteGateInfo &&
+      inviteGateInfo.status !== 'ready' &&
+      inviteGateInfo.status !== 'loading'
+    ) &&
+    !((accessState.passcodeEnabled || Boolean(activeInviteToken)) && !isOwner && !unlockedSession);
+
+  useEffect(() => {
+    if (!isMainWorkspaceVisible) {
+      scrollTrackingArmedRef.current = false;
+      return;
+    }
+    if (hasRestoredScrollRef.current) {
+      scrollTrackingArmedRef.current = true;
+      return;
+    }
+    hasRestoredScrollRef.current = true;
+    const targetY = initialUiResume.scrollY || 0;
+    if (targetY <= 0) {
+      scrollTrackingArmedRef.current = true;
+      return;
+    }
+    let timerId: number | null = null;
+    const rafId = window.requestAnimationFrame(() => {
+      window.scrollTo({ top: targetY, behavior: 'auto' });
+      timerId = window.setTimeout(() => {
+        window.scrollTo({ top: targetY, behavior: 'auto' });
+        scrollTrackingArmedRef.current = true;
+      }, 90);
+    });
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      if (timerId !== null) window.clearTimeout(timerId);
+      scrollTrackingArmedRef.current = true;
+    };
+  }, [isMainWorkspaceVisible, initialUiResume.scrollY]);
+
   // Enforce per-device permanent block (works real-time online AND cached offline)
   if (isDeviceBlocked && !isOwner) {
     return (
@@ -1261,8 +1482,8 @@ export default function App() {
             </div>
           </button>
 
-          {/* Zone 2: 5 concise single-line navigation links */}
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
+          {/* Zone 2: Main navigation links */}
+          <nav className="hidden md:flex items-center gap-5 text-sm font-medium">
             <button
               type="button"
               onClick={() => setActiveTab('survey')}
@@ -1307,6 +1528,20 @@ export default function App() {
             >
               <Wrench className="h-3.5 w-3.5" />
               <span>قسم الميكانيك</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('photos')}
+              className={`inline-flex items-center gap-1.5 py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                activeTab === 'photos'
+                  ? 'border-cyan-400 text-cyan-300 font-bold'
+                  : 'border-transparent text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              <Images className="h-3.5 w-3.5" />
+              <span>
+                سجل الصور{activeProjectPhotosCount > 0 ? ` (${activeProjectPhotosCount})` : ''}
+              </span>
             </button>
             <button
               type="button"
@@ -1369,7 +1604,10 @@ export default function App() {
       {/* Main Content Container */}
       <main className="mx-auto max-w-7xl px-3.5 sm:px-6 pt-4 sm:pt-5 space-y-5">
         {/* Compact Mobile-First Project & Quick Actions Bar */}
-        {activeTab !== 'registry' && activeTab !== 'passwords' && activeTab !== 'mechanics' && (
+        {activeTab !== 'registry' &&
+          activeTab !== 'passwords' &&
+          activeTab !== 'mechanics' &&
+          activeTab !== 'photos' && (
           <section className="rounded-2xl bg-[#111827] border border-slate-800/90 overflow-hidden">
             {/* Always-visible 1-row summary bar */}
             <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 sm:px-5 py-3">
@@ -1679,6 +1917,16 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'photos' && (
+          <PhotoArchiveView
+            projects={workspace.projects}
+            activeProjectId={activeProject.id}
+            onUpdateProject={handleUpdateProjectById}
+            onNavigateToSurvey={handleNavigateToPhotoSurvey}
+            onNotify={(msg) => showToast(msg)}
+          />
+        )}
+
         {activeTab === 'registry' && (
           <ProjectsRegistryView
             projects={workspace.projects}
@@ -1703,6 +1951,34 @@ export default function App() {
               setInviteGateInfo(null);
               showToast('تم فصل رابط التجربة عن جهازك والعودة للوضع العام');
             }}
+            onOpenSyncedProjectInOwnerWorkspace={(syncedProj, effectivePrices) => {
+              if (!syncedProj || !Array.isArray(syncedProj.blocks)) return;
+              const importedId = createId('prj');
+              const normalizedProj: Project = {
+                ...syncedProj,
+                id: importedId,
+                unitPrices: { ...(syncedProj.unitPrices || {}), ...effectivePrices },
+                status: 'active',
+                updatedAt: new Date().toISOString(),
+              };
+              setWorkspace((prev) => ({
+                ...prev,
+                projects: [normalizedProj, ...prev.projects],
+                activeProjectId: importedId,
+              }));
+              setActiveTab('summary');
+              showToast(`تم فتح المشروع المزامَن "${normalizedProj.name || 'BOQ'}" في مساحتك`);
+            }}
+            onImportSyncedMechanicsInOwnerWorkspace={(importedMechanics) => {
+              setWorkspace((prev) => ({
+                ...prev,
+                mechanics: normalizeMechanicsState(importedMechanics),
+              }));
+              setActiveTab('mechanics');
+              showToast(
+                `تم فتح كشف الميكانيك المزامَن "${importedMechanics.buildingName || 'الموقع'}"`
+              );
+            }}
             onStatusChanged={(msg) => showToast(msg)}
             onSignedOut={() => {
               setUnlockedSession(null);
@@ -1721,11 +1997,11 @@ export default function App() {
 
       {/* Mobile Bottom Navigation Bar */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-slate-800/90 bg-[#0b0f19]/95 backdrop-blur-md pb-safe">
-        <div className={`grid ${isOwner ? 'grid-cols-7' : 'grid-cols-6'} h-14 items-center`}>
+        <div className="flex items-center overflow-x-auto h-14 px-1">
           <button
             type="button"
             onClick={() => setActiveTab('survey')}
-            className={`flex flex-col items-center justify-center gap-0.5 h-full transition-colors ${
+            className={`flex flex-col items-center justify-center gap-0.5 h-full flex-1 min-w-[54px] transition-colors ${
               activeTab === 'survey' ? 'text-emerald-400' : 'text-slate-400'
             }`}
           >
@@ -1736,7 +2012,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('summary')}
-            className={`flex flex-col items-center justify-center gap-0.5 h-full transition-colors ${
+            className={`flex flex-col items-center justify-center gap-0.5 h-full flex-1 min-w-[54px] transition-colors ${
               activeTab === 'summary' ? 'text-emerald-400' : 'text-slate-400'
             }`}
           >
@@ -1747,7 +2023,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('pricing')}
-            className={`flex flex-col items-center justify-center gap-0.5 h-full transition-colors ${
+            className={`flex flex-col items-center justify-center gap-0.5 h-full flex-1 min-w-[54px] transition-colors ${
               activeTab === 'pricing' ? 'text-emerald-400' : 'text-slate-400'
             }`}
           >
@@ -1758,7 +2034,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('mechanics')}
-            className={`flex flex-col items-center justify-center gap-0.5 h-full transition-colors ${
+            className={`flex flex-col items-center justify-center gap-0.5 h-full flex-1 min-w-[54px] transition-colors ${
               activeTab === 'mechanics' ? 'text-cyan-400' : 'text-slate-400'
             }`}
           >
@@ -1768,21 +2044,34 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => setActiveTab('photos')}
+            className={`flex flex-col items-center justify-center gap-0.5 h-full flex-1 min-w-[54px] transition-colors ${
+              activeTab === 'photos' ? 'text-cyan-400' : 'text-slate-400'
+            }`}
+          >
+            <Images className="h-5 w-5" />
+            <span className="text-[10px] font-semibold">
+              الصور{activeProjectPhotosCount > 0 ? ` (${activeProjectPhotosCount})` : ''}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTab('registry')}
-            className={`flex flex-col items-center justify-center gap-0.5 h-full transition-colors ${
+            className={`flex flex-col items-center justify-center gap-0.5 h-full flex-1 min-w-[54px] transition-colors ${
               activeTab === 'registry' ? 'text-cyan-400' : 'text-slate-400'
             }`}
           >
             <Archive className="h-5 w-5" />
             <span className="text-[10px] font-semibold">
-              السجل ({workspace.projects.length})
+              المشاريع ({workspace.projects.length})
             </span>
           </button>
 
           <button
             type="button"
             onClick={() => setTrashOpen(true)}
-            className="flex flex-col items-center justify-center gap-0.5 h-full text-slate-400 hover:text-slate-200 transition-colors"
+            className="flex flex-col items-center justify-center gap-0.5 h-full flex-1 min-w-[52px] text-slate-400 hover:text-slate-200 transition-colors"
           >
             <Trash2 className="h-5 w-5" />
             <span className="text-[10px] font-semibold">
@@ -1794,7 +2083,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveTab('passwords')}
-              className={`flex flex-col items-center justify-center gap-0.5 h-full transition-colors ${
+              className={`flex flex-col items-center justify-center gap-0.5 h-full flex-1 min-w-[56px] transition-colors ${
                 activeTab === 'passwords' ? 'text-amber-400' : 'text-amber-400/75'
               }`}
             >

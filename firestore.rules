@@ -19,8 +19,20 @@ service cloud.firestore {
       return id is string && id.size() == 20 && id.matches('^dev_[a-f0-9]{16}$');
     }
 
+    function isValidSyncDocId(id) {
+      return id is string && id.size() >= 23 && id.size() <= 160 && id.matches('^dev_[a-f0-9]{16}__[a-zA-Z0-9_\\-]+$');
+    }
+
     function isValidInviteToken(id) {
       return id is string && id.size() == 28 && id.matches('^lnk_[a-f0-9]{24}$');
+    }
+
+    function isValidAccountId(id) {
+      return id is string && id.size() == 28 && id.matches('^usr_[a-f0-9]{24}$');
+    }
+
+    function isValidIpHintId(id) {
+      return id is string && id.size() == 35 && id.matches('^ip_[a-f0-9]{32}$');
     }
 
     function isValidOptionalDate(val) {
@@ -49,6 +61,12 @@ service cloud.firestore {
         && request.auth.token.email_verified == true
         && request.auth.token.email is string
         && request.auth.token.email.lower() == 'mohamad.awad.2018@gmail.com';
+    }
+
+    function isUnblockedRegisteredDevice(deviceId) {
+      return isValidDeviceId(deviceId)
+        && exists(/databases/$(database)/documents/devices/$(deviceId))
+        && get(/databases/$(database)/documents/devices/$(deviceId)).data.isBlocked == false;
     }
 
     // Pillar 2: Validation Blueprints (Anti-Update-Gap)
@@ -190,6 +208,7 @@ service cloud.firestore {
           'platform',
           'customLabel',
           'userName',
+          'accountId',
           'ipAddress',
           'devicePassSalt',
           'devicePassHash',
@@ -208,6 +227,7 @@ service cloud.firestore {
         && data.customLabel is string
         && data.customLabel.size() <= 60
         && (!('userName' in data) || (data.userName is string && data.userName.size() <= 80))
+        && (!('accountId' in data) || (data.accountId is string && (data.accountId == '' || isValidAccountId(data.accountId))))
         && (!('ipAddress' in data) || (data.ipAddress is string && data.ipAddress.size() <= 64 && data.ipAddress.matches('^(|[0-9a-fA-F.:]+)$')))
         && (!('devicePassSalt' in data) || isValidHexOrEmpty(data.devicePassSalt, 64))
         && (!('devicePassHash' in data) || isValidHexOrEmpty(data.devicePassHash, 128))
@@ -217,6 +237,233 @@ service cloud.firestore {
         && data.isOnline is bool
         && data.createdAt is timestamp
         && data.lastSeenAt is timestamp;
+    }
+
+    function isValidUserAccount(data) {
+      return data.keys().hasAll([
+          'displayName',
+          'passSalt',
+          'passHash',
+          'encryptedPass',
+          'passwordChangedByUser',
+          'isBlocked',
+          'lastDeviceId',
+          'lastDeviceName',
+          'lastIpAddress',
+          'createdAt',
+          'lastSeenAt'
+        ])
+        && data.keys().hasOnly([
+          'displayName',
+          'passSalt',
+          'passHash',
+          'encryptedPass',
+          'passwordChangedByUser',
+          'isBlocked',
+          'lastDeviceId',
+          'lastDeviceName',
+          'lastIpAddress',
+          'createdAt',
+          'lastSeenAt'
+        ])
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && isValidHexOrEmpty(data.passSalt, 64)
+        && isValidHexOrEmpty(data.passHash, 128)
+        && data.encryptedPass is string
+        && data.encryptedPass.size() <= 1024
+        && data.passwordChangedByUser is bool
+        && data.isBlocked is bool
+        && data.lastDeviceId is string
+        && (data.lastDeviceId == '' || isValidDeviceId(data.lastDeviceId))
+        && data.lastDeviceName is string
+        && data.lastDeviceName.size() <= 64
+        && data.lastIpAddress is string
+        && data.lastIpAddress.size() <= 64
+        && data.lastIpAddress.matches('^(|[0-9a-fA-F.:]+)$')
+        && data.createdAt is timestamp
+        && data.lastSeenAt is timestamp;
+    }
+
+    function isValidIpHint(data) {
+      return data.keys().hasAll([
+          'displayName',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'displayName',
+          'updatedAt'
+        ])
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDeviceSyncedProject(data) {
+      return data.keys().hasAll([
+          'deviceId',
+          'projectId',
+          'projectName',
+          'location',
+          'projectDate',
+          'status',
+          'currency',
+          'blocksCount',
+          'spacesCount',
+          'photosCount',
+          'totalArea',
+          'totalCost',
+          'userName',
+          'accountId',
+          'deviceName',
+          'ipAddress',
+          'projectUpdatedAt',
+          'payloadHash',
+          'hasSyncPayload',
+          'projectData',
+          'effectiveUnitPrices',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'deviceId',
+          'projectId',
+          'projectName',
+          'location',
+          'projectDate',
+          'status',
+          'currency',
+          'blocksCount',
+          'spacesCount',
+          'photosCount',
+          'totalArea',
+          'totalCost',
+          'userName',
+          'accountId',
+          'deviceName',
+          'ipAddress',
+          'projectUpdatedAt',
+          'payloadHash',
+          'hasSyncPayload',
+          'projectData',
+          'effectiveUnitPrices',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidDeviceId(data.deviceId)
+        && isValidId(data.projectId)
+        && data.projectName is string
+        && data.projectName.size() <= 200
+        && data.location is string
+        && data.location.size() <= 200
+        && data.projectDate is string
+        && data.projectDate.size() <= 20
+        && data.status is string
+        && data.status in ['active', 'archived']
+        && data.currency is string
+        && data.currency.size() <= 16
+        && data.blocksCount is int
+        && data.blocksCount >= 0
+        && data.blocksCount <= 500
+        && data.spacesCount is int
+        && data.spacesCount >= 0
+        && data.spacesCount <= 5000
+        && data.photosCount is int
+        && data.photosCount >= 0
+        && data.photosCount <= 5000
+        && data.totalArea is number
+        && data.totalArea >= 0
+        && data.totalCost is number
+        && data.totalCost >= 0
+        && data.userName is string
+        && data.userName.size() <= 80
+        && data.accountId is string
+        && (data.accountId == '' || isValidAccountId(data.accountId))
+        && data.deviceName is string
+        && data.deviceName.size() <= 64
+        && data.ipAddress is string
+        && data.ipAddress.size() <= 64
+        && data.ipAddress.matches('^(|[0-9a-fA-F.:]+)$')
+        && data.projectUpdatedAt is string
+        && data.projectUpdatedAt.size() <= 40
+        && data.payloadHash is string
+        && data.payloadHash.size() >= 8
+        && data.payloadHash.size() <= 64
+        && data.payloadHash.matches('^[a-f0-9]+$')
+        && data.hasSyncPayload is bool
+        && data.hasSyncPayload == true
+        && data.projectData is map
+        && data.effectiveUnitPrices is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDeviceSyncedMechanics(data) {
+      return data.keys().hasAll([
+          'deviceId',
+          'userName',
+          'accountId',
+          'deviceName',
+          'ipAddress',
+          'buildingName',
+          'inspectionDate',
+          'totalMechanicsCost',
+          'activeRowsCount',
+          'payloadHash',
+          'hasSyncPayload',
+          'mechanicsData',
+          'priceRegistryData',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'deviceId',
+          'userName',
+          'accountId',
+          'deviceName',
+          'ipAddress',
+          'buildingName',
+          'inspectionDate',
+          'totalMechanicsCost',
+          'activeRowsCount',
+          'payloadHash',
+          'hasSyncPayload',
+          'mechanicsData',
+          'priceRegistryData',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidDeviceId(data.deviceId)
+        && data.userName is string
+        && data.userName.size() <= 80
+        && data.accountId is string
+        && (data.accountId == '' || isValidAccountId(data.accountId))
+        && data.deviceName is string
+        && data.deviceName.size() <= 64
+        && data.ipAddress is string
+        && data.ipAddress.size() <= 64
+        && data.ipAddress.matches('^(|[0-9a-fA-F.:]+)$')
+        && data.buildingName is string
+        && data.buildingName.size() <= 200
+        && data.inspectionDate is string
+        && data.inspectionDate.size() <= 20
+        && data.totalMechanicsCost is number
+        && data.totalMechanicsCost >= 0
+        && data.activeRowsCount is int
+        && data.activeRowsCount >= 0
+        && data.activeRowsCount <= 5000
+        && data.payloadHash is string
+        && data.payloadHash.size() >= 8
+        && data.payloadHash.size() <= 64
+        && data.payloadHash.matches('^[a-f0-9]+$')
+        && data.hasSyncPayload is bool
+        && data.hasSyncPayload == true
+        && data.mechanicsData is map
+        && data.priceRegistryData is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     // 1. Single-document global access control (/app_config/access_control)
@@ -342,7 +589,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().lastSeenAt == request.time;
 
-      // Tiered updates: Owner moderation vs unblocked device identity, self-service password & heartbeat (terminal lock when blocked)
+      // Tiered updates: Owner moderation vs unblocked device identity, account link, password & heartbeat
       allow update: if isValidDeviceId(deviceId)
         && isValidDeviceSession(incoming())
         && incoming().createdAt == existing().createdAt
@@ -353,6 +600,7 @@ service cloud.firestore {
               'isBlocked',
               'customLabel',
               'userName',
+              'accountId',
               'devicePassSalt',
               'devicePassHash',
               'encryptedDevicePass',
@@ -368,6 +616,7 @@ service cloud.firestore {
               'deviceName',
               'platform',
               'userName',
+              'accountId',
               'ipAddress',
               'devicePassSalt',
               'devicePassHash',
@@ -561,6 +810,162 @@ service cloud.firestore {
         );
 
       allow delete: if isOwnerAdmin() && isValidInviteToken(linkToken);
+    }
+
+    // 7. Cross-device engineer accounts (/user_accounts/{accountId})
+    match /user_accounts/{accountId} {
+      // Single-doc blind get by deterministic SHA-256 accountId; owner-only list
+      allow get: if isValidAccountId(accountId);
+      allow list: if isOwnerAdmin() && resource.data.isBlocked in [false, true];
+
+      allow create: if isValidAccountId(accountId)
+        && isValidUserAccount(incoming())
+        && incoming().isBlocked == false
+        && incoming().passwordChangedByUser == false
+        && incoming().createdAt == request.time
+        && incoming().lastSeenAt == request.time;
+
+      allow update: if isValidAccountId(accountId)
+        && isValidUserAccount(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().lastSeenAt == request.time
+        && (
+          (isOwnerAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'passSalt',
+              'passHash',
+              'encryptedPass',
+              'passwordChangedByUser',
+              'isBlocked',
+              'lastDeviceId',
+              'lastDeviceName',
+              'lastIpAddress',
+              'lastSeenAt'
+            ]))
+          ||
+          (existing().isBlocked == false
+            && incoming().isBlocked == false
+            && incoming().displayName == existing().displayName
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'lastDeviceId',
+                'lastDeviceName',
+                'lastIpAddress',
+                'lastSeenAt'
+              ])
+              ||
+              (incoming().passwordChangedByUser == true
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'passSalt',
+                  'passHash',
+                  'encryptedPass',
+                  'passwordChangedByUser',
+                  'lastDeviceId',
+                  'lastDeviceName',
+                  'lastIpAddress',
+                  'lastSeenAt'
+                ]))
+            ))
+        );
+
+      allow delete: if isOwnerAdmin() && isValidAccountId(accountId);
+    }
+
+    // 8. Blind-lookup IP greeting hints for Incognito auto-recognition (/ip_hints/{ipHash})
+    match /ip_hints/{ipHash} {
+      allow get: if isValidIpHintId(ipHash);
+      allow list: if false;
+
+      allow create, update: if isValidIpHintId(ipHash)
+        && isValidIpHint(incoming())
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isOwnerAdmin() && isValidIpHintId(ipHash);
+    }
+
+    // 9. Silent offline-first BOQ project backups synced to owner's internal vault (/device_synced_projects/{syncDocId})
+    match /device_synced_projects/{syncDocId} {
+      allow get: if isOwnerAdmin() || isValidSyncDocId(syncDocId);
+      allow list: if isOwnerAdmin() && resource.data.hasSyncPayload == true;
+
+      allow create: if isValidSyncDocId(syncDocId)
+        && isValidDeviceSyncedProject(incoming())
+        && syncDocId == incoming().deviceId + '__' + incoming().projectId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isUnblockedRegisteredDevice(incoming().deviceId);
+
+      allow update: if isValidSyncDocId(syncDocId)
+        && isValidDeviceSyncedProject(incoming())
+        && incoming().deviceId == existing().deviceId
+        && incoming().projectId == existing().projectId
+        && syncDocId == incoming().deviceId + '__' + incoming().projectId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'projectName',
+          'location',
+          'projectDate',
+          'status',
+          'currency',
+          'blocksCount',
+          'spacesCount',
+          'photosCount',
+          'totalArea',
+          'totalCost',
+          'userName',
+          'accountId',
+          'deviceName',
+          'ipAddress',
+          'projectUpdatedAt',
+          'payloadHash',
+          'hasSyncPayload',
+          'projectData',
+          'effectiveUnitPrices',
+          'updatedAt'
+        ])
+        && isUnblockedRegisteredDevice(existing().deviceId);
+
+      allow delete: if isOwnerAdmin() && isValidSyncDocId(syncDocId);
+    }
+
+    // 10. Silent offline-first mechanics & price registry backups synced to owner's internal vault (/device_synced_mechanics/{deviceId})
+    match /device_synced_mechanics/{deviceId} {
+      allow get: if isOwnerAdmin() || isValidDeviceId(deviceId);
+      allow list: if isOwnerAdmin() && resource.data.hasSyncPayload == true;
+
+      allow create: if isValidDeviceId(deviceId)
+        && isValidDeviceSyncedMechanics(incoming())
+        && incoming().deviceId == deviceId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isUnblockedRegisteredDevice(deviceId);
+
+      allow update: if isValidDeviceId(deviceId)
+        && isValidDeviceSyncedMechanics(incoming())
+        && incoming().deviceId == existing().deviceId
+        && incoming().deviceId == deviceId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'userName',
+          'accountId',
+          'deviceName',
+          'ipAddress',
+          'buildingName',
+          'inspectionDate',
+          'totalMechanicsCost',
+          'activeRowsCount',
+          'payloadHash',
+          'hasSyncPayload',
+          'mechanicsData',
+          'priceRegistryData',
+          'updatedAt'
+        ])
+        && isUnblockedRegisteredDevice(deviceId);
+
+      allow delete: if isOwnerAdmin() && isValidDeviceId(deviceId);
     }
   }
 }

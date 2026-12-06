@@ -11,6 +11,7 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
+import { loadUiResumeState, updateUiResumeState } from '../services/sessionResumeService';
 import {
   MasterPriceRegistry,
   PriceChangeLogEntry,
@@ -116,11 +117,26 @@ export const PricingView: React.FC<PricingViewProps> = ({
   onClearPriceHistory,
   onExportExcel,
 }) => {
-  const [subTab, setSubTab] = useState<PricingTab>('project');
-  const [onlyActive, setOnlyActive] = useState(true);
-  const [search, setSearch] = useState('');
-  const [historySearch, setHistorySearch] = useState('');
+  const [initialPricingResume] = useState(() => loadUiResumeState().pricing || {});
+  const [subTab, setSubTab] = useState<PricingTab>(() => {
+    const saved = initialPricingResume.subTab;
+    return saved === 'registry' || saved === 'history' ? saved : 'project';
+  });
+  const [onlyActive, setOnlyActive] = useState(() => initialPricingResume.onlyActive ?? true);
+  const [search, setSearch] = useState(() => initialPricingResume.search || '');
+  const [historySearch, setHistorySearch] = useState(() => initialPricingResume.historySearch || '');
   const [editNote, setEditNote] = useState('');
+
+  React.useEffect(() => {
+    updateUiResumeState({
+      pricing: {
+        subTab,
+        onlyActive,
+        search,
+        historySearch,
+      },
+    });
+  }, [subTab, onlyActive, search, historySearch]);
 
   const customCols = useMemo(() => collectProjectCustomColumns(project), [project]);
   const projectBOQ = useMemo(() => calculateProjectBOQ(project), [project]);

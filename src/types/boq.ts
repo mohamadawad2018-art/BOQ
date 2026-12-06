@@ -185,6 +185,7 @@ export interface Project {
   currency: string;
   status?: 'active' | 'archived';
   archivedAt?: string;
+  photos?: FieldPhoto[];
   updatedAt: string;
 }
 

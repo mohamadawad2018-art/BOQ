@@ -45,6 +45,18 @@ export async function derivePassLookupId(rawCode: string): Promise<string> {
   return digest.slice(0, 32);
 }
 
+export async function deriveUserAccountId(rawName: string): Promise<string> {
+  const normalized = rawName.trim().replace(/\s+/g, ' ').toLowerCase();
+  const digest = await sha256Hex(`BOQ_USER_ACCOUNT_V1:${normalized}`);
+  return `usr_${digest.slice(0, 24)}`;
+}
+
+export async function deriveIpHintId(ipAddress: string): Promise<string> {
+  const cleanIp = ipAddress.trim().toLowerCase();
+  const digest = await sha256Hex(`BOQ_IP_HINT_V1:${cleanIp}`);
+  return `ip_${digest.slice(0, 32)}`;
+}
+
 export async function hashPasscodePBKDF2(
   rawCode: string,
   saltHex: string

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   Camera,
@@ -29,6 +29,7 @@ import {
   SPACE_TYPE_META,
   STANDARD_BOQ_COLUMNS,
 } from '../utils/calculations';
+import { getBlockUiResume, updateBlockUiResume } from '../services/sessionResumeService';
 import { CustomItemsSection } from './CustomItemsSection';
 import { FieldPhotosSection } from './FieldPhotosSection';
 import { NumericInput } from './NumericInput';
@@ -150,15 +151,42 @@ export const BlockCard: React.FC<BlockCardProps> = ({
   onDeleteFloorToTrash,
   onDeleteSpaceToTrash,
 }) => {
-  const [activeFloorId, setActiveFloorId] = useState<string>(block.floors[0]?.id || '');
+  const [initialUi] = useState(() => getBlockUiResume(block.id));
+  const [activeFloorId, setActiveFloorId] = useState<string>(() => {
+    if (initialUi.activeFloorId && block.floors.some((f) => f.id === initialUi.activeFloorId)) {
+      return initialUi.activeFloorId;
+    }
+    return block.floors[0]?.id || '';
+  });
   const [newlyAddedSpaceId, setNewlyAddedSpaceId] = useState<string | null>(null);
   const [expandSignal, setExpandSignal] = useState<{ value: boolean; seq: number } | null>(null);
-  const [showBlockSummary, setShowBlockSummary] = useState(false);
-  const [showGeneralWorks, setShowGeneralWorks] = useState(false);
-  const [showFloorEdit, setShowFloorEdit] = useState(false);
+  const [showBlockSummary, setShowBlockSummary] = useState(Boolean(initialUi.showBlockSummary));
+  const [showGeneralWorks, setShowGeneralWorks] = useState(Boolean(initialUi.showGeneralWorks));
+  const [showFloorEdit, setShowFloorEdit] = useState(Boolean(initialUi.showFloorEdit));
   const [showAddFloorMenu, setShowAddFloorMenu] = useState(false);
-  const [showFloorPhotos, setShowFloorPhotos] = useState(false);
-  const [showNotes, setShowNotes] = useState(() => Boolean(block.generalNotes.trim()));
+  const [showFloorPhotos, setShowFloorPhotos] = useState(Boolean(initialUi.showFloorPhotos));
+  const [showNotes, setShowNotes] = useState(() =>
+    initialUi.showNotes !== undefined ? initialUi.showNotes : Boolean(block.generalNotes.trim())
+  );
+
+  useEffect(() => {
+    updateBlockUiResume(block.id, {
+      activeFloorId,
+      showBlockSummary,
+      showGeneralWorks,
+      showFloorEdit,
+      showFloorPhotos,
+      showNotes,
+    });
+  }, [
+    block.id,
+    activeFloorId,
+    showBlockSummary,
+    showGeneralWorks,
+    showFloorEdit,
+    showFloorPhotos,
+    showNotes,
+  ]);
 
   const blockCustomCols = useMemo(
     () =>

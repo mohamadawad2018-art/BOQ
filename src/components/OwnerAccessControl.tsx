@@ -2,11 +2,14 @@ import React, { useEffect, useState } from 'react';
 import {
   Ban,
   Check,
+  Cloud,
   Copy,
   Copyright,
   Edit3,
   Eye,
   EyeOff,
+  FileSpreadsheet,
+  FolderOpen,
   Globe,
   KeyRound,
   Laptop,
@@ -16,6 +19,7 @@ import {
   Plus,
   Power,
   RefreshCw,
+  Search,
   Share2,
   ShieldAlert,
   ShieldCheck,
@@ -28,6 +32,7 @@ import {
   UserCog,
   UserX,
   Users,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
@@ -36,6 +41,8 @@ import {
   createPersonalAccessKey,
   deleteDeviceRecord,
   deletePersonalAccessKey,
+  deleteSyncedMechanicsBackup,
+  deleteSyncedProjectBackup,
   DeviceSessionRecord,
   fetchPublicIpAddress,
   formatEngineerGreeting,
@@ -43,6 +50,7 @@ import {
   getStoredDeviceUserName,
   InviteLinkGateInfo,
   InviteLinkGateStatus,
+  lookupIpGreetingHint,
   MAX_DEVICE_LABEL_LENGTH,
   MAX_DEVICE_USER_NAME_LENGTH,
   MAX_KEY_LABEL_LENGTH,
@@ -61,21 +69,33 @@ import {
   saveStoredDeviceUserName,
   setDeviceBlockedStatus,
   setEngineerAccountBlocked,
+  setUserAccountBlockedStatus,
   signInOwnerWithGoogle,
   signOutOwner,
   subscribeToConnectedDevices,
   subscribeToOwnerAccessKeys,
   subscribeToOwnerInviteLinks,
+  subscribeToSyncedMechanicsForOwner,
+  subscribeToSyncedProjectsForOwner,
+  subscribeToUserAccounts,
+  SyncedMechanicsBackupRecord,
+  SyncedProjectBackupRecord,
   syncDeviceLoginIdentity,
   unbindInviteLinkDevice,
   updateOwnUserProfile,
+  UserAccountRecord,
   verifyAccessPasscode,
   verifyInviteLinkPasscode,
   verifyOwnerPasscode,
 } from '../services/firebaseService';
+import { exportProjectToExcel } from '../services/excelExportService';
+import { exportMechanicsReportToExcel } from '../services/mechanicsExcelService';
+import type { Project } from '../types/boq';
+import type { MechanicsState } from '../types/mechanics';
+import { normalizeMechanicsState } from '../utils/mechanicsDefaults';
 import { generateReadableAccessCode, isDateExpired } from '../utils/passcodeCrypto';
 
-type AdminDetailTab = 'devices' | 'users' | 'settings';
+type AdminDetailTab = 'devices' | 'users' | 'synced' | 'settings';
 
 function formatRelativeTime(ms: number, nowMs: number): string {
   if (!ms) return 'غير معروف';
@@ -93,6 +113,11 @@ interface PasswordsAdminViewProps {
   isFirebaseOwner: boolean;
   activeInviteToken?: string | null;
   onClearLocalInviteToken?: () => void;
+  onOpenSyncedProjectInOwnerWorkspace?: (
+    project: Project,
+    effectivePrices: Record<string, number>
+  ) => void;
+  onImportSyncedMechanicsInOwnerWorkspace?: (mechanics: MechanicsState) => void;
   onStatusChanged: (msg: string) => void;
   onSignedOut: () => void;
 }
@@ -102,6 +127,8 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
   isFirebaseOwner,
   activeInviteToken,
   onClearLocalInviteToken,
+  onOpenSyncedProjectInOwnerWorkspace,
+  onImportSyncedMechanicsInOwnerWorkspace,
   onStatusChanged,
   onSignedOut,
 }) => {
@@ -110,8 +137,12 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
   const [errorText, setErrorText] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // Silent connected devices state
+  // Silent connected devices & cross-device accounts state
   const [devices, setDevices] = useState<DeviceSessionRecord[]>([]);
+  const [userAccounts, setUserAccounts] = useState<UserAccountRecord[]>([]);
+  const [syncedProjects, setSyncedProjects] = useState<SyncedProjectBackupRecord[]>([]);
+  const [syncedMechanics, setSyncedMechanics] = useState<SyncedMechanicsBackupRecord[]>([]);
+  const [syncSearchQuery, setSyncSearchQuery] = useState('');
   const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
   const [deviceLabelDraft, setDeviceLabelDraft] = useState('');
   const localDeviceId = getOrCreateLocalDeviceId();
@@ -172,6 +203,9 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
       setPersonalKeys([]);
       setInviteLinksMap({});
       setDevices([]);
+      setUserAccounts([]);
+      setSyncedProjects([]);
+      setSyncedMechanics([]);
       return;
     }
     const unsubKeys = subscribeToOwnerAccessKeys((list) => {
@@ -183,10 +217,22 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
     const unsubDevices = subscribeToConnectedDevices((list) => {
       setDevices(list);
     });
+    const unsubAccounts = subscribeToUserAccounts((list) => {
+      setUserAccounts(list);
+    });
+    const unsubSyncedProjects = subscribeToSyncedProjectsForOwner((list) => {
+      setSyncedProjects(list);
+    });
+    const unsubSyncedMechanics = subscribeToSyncedMechanicsForOwner((list) => {
+      setSyncedMechanics(list);
+    });
     return () => {
       unsubKeys();
       unsubInvites();
       unsubDevices();
+      unsubAccounts();
+      unsubSyncedProjects();
+      unsubSyncedMechanics();
     };
   }, [isFirebaseOwner]);
 
@@ -397,7 +443,7 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
     }
   };
 
-  const handleOwnerSaveDevicePass = async (deviceId: string) => {
+  const handleOwnerSaveDevicePass = async (deviceId: string, accountId?: string) => {
     const trimmed = draftDeviceResetPass.trim();
     if (trimmed.length < 4) {
       setErrorText('يجب أن تتكون كلمة السر من 4 أحرف أو أرقام على الأقل.');
@@ -406,10 +452,10 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
     setBusy(true);
     setErrorText(null);
     try {
-      await ownerUpdateDevicePasscode({ deviceId, newPasscode: trimmed });
+      await ownerUpdateDevicePasscode({ deviceId, newPasscode: trimmed, accountId });
       setEditingDevicePassId(null);
       setDraftDeviceResetPass('');
-      onStatusChanged('تم تحديث كلمة السر الخاصة بهذا الجهاز بنجاح');
+      onStatusChanged('تم تحديث كلمة السر الخاصة بهذا الحساب بنجاح');
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : 'تعذر تحديث كلمة سر الجهاز.');
     } finally {
@@ -417,16 +463,37 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
     }
   };
 
-  const handleOwnerClearDevicePass = async (deviceId: string) => {
+  const handleOwnerClearDevicePass = async (deviceId: string, accountId?: string) => {
     setBusy(true);
     setErrorText(null);
     try {
-      await ownerUpdateDevicePasscode({ deviceId, newPasscode: null });
+      await ownerUpdateDevicePasscode({ deviceId, newPasscode: null, accountId });
       setEditingDevicePassId(null);
       setDraftDeviceResetPass('');
-      onStatusChanged('تمت إعادة الجهاز للدخول بكلمة السر العامة');
+      onStatusChanged('تمت إعادة الحساب للدخول بكلمة السر العامة');
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : 'تعذر إعادة تعيين كلمة سر الجهاز.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleUnifiedUserAccountBlock = async (
+    account: UserAccountRecord,
+    linkedDevices: DeviceSessionRecord[]
+  ) => {
+    setBusy(true);
+    setErrorText(null);
+    try {
+      const nextBlocked = !account.isBlocked;
+      await setUserAccountBlockedStatus(account.id, linkedDevices, nextBlocked);
+      onStatusChanged(
+        nextBlocked
+          ? `تم حظر حساب "${account.displayName}" وجميع أجهزته (${linkedDevices.length}) فوراً`
+          : `تم فك الحظر عن حساب "${account.displayName}" وجميع أجهزته`
+      );
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : 'تعذر تحديث حالة الحساب.');
     } finally {
       setBusy(false);
     }
@@ -616,12 +683,96 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
     isLiveNow: !d.isBlocked && d.isOnline && d.lastSeenMs > 0 && nowMs - d.lastSeenMs < 180_000,
   }));
   const devicesById: Record<string, DeviceSessionRecord> = {};
+  const devicesByAccountId: Record<string, DeviceSessionRecord[]> = {};
   for (const d of liveDevices) {
     devicesById[d.id] = d;
+    if (d.accountId) {
+      if (!devicesByAccountId[d.accountId]) devicesByAccountId[d.accountId] = [];
+      devicesByAccountId[d.accountId].push(d);
+    }
+  }
+  const accountsById: Record<string, UserAccountRecord> = {};
+  for (const acc of userAccounts) {
+    accountsById[acc.id] = acc;
   }
   const onlineCount = liveDevices.filter((d) => d.isLiveNow).length;
   const blockedCount = liveDevices.filter((d) => d.isBlocked).length;
   const otherDevicesCount = liveDevices.filter((d) => d.id !== localDeviceId).length;
+  const syncedProjectsCountByDevice: Record<string, number> = {};
+  for (const sp of syncedProjects) {
+    syncedProjectsCountByDevice[sp.deviceId] = (syncedProjectsCountByDevice[sp.deviceId] || 0) + 1;
+  }
+  const normalizedSyncQuery = syncSearchQuery.trim().toLowerCase();
+  const filteredSyncedProjects = syncedProjects.filter((rec) => {
+    if (!normalizedSyncQuery) return true;
+    const devLabel = devicesById[rec.deviceId]?.customLabel || '';
+    const hay = `${rec.projectName} ${rec.location} ${rec.userName} ${rec.deviceName} ${devLabel} ${rec.ipAddress}`.toLowerCase();
+    return hay.includes(normalizedSyncQuery);
+  });
+  const filteredSyncedMechanics = syncedMechanics.filter((rec) => {
+    if (!normalizedSyncQuery) return true;
+    const devLabel = devicesById[rec.deviceId]?.customLabel || '';
+    const hay = `${rec.buildingName} ${rec.userName} ${rec.deviceName} ${devLabel} ${rec.ipAddress}`.toLowerCase();
+    return hay.includes(normalizedSyncQuery);
+  });
+
+  const handleExportSyncedProjectExcel = (record: SyncedProjectBackupRecord) => {
+    try {
+      const rawProject = record.projectData as unknown as Project;
+      if (!rawProject || !Array.isArray(rawProject.blocks)) {
+        setErrorText('بيانات هذا المشروع المزامَن غير مكتملة.');
+        return;
+      }
+      exportProjectToExcel(
+        rawProject,
+        accessState.ownerSignature,
+        record.effectiveUnitPrices
+      );
+      onStatusChanged(`تم تصدير ملف Excel للمشروع المزامَن "${record.projectName || 'BOQ'}"`);
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : 'تعذر تصدير ملف Excel.');
+    }
+  };
+
+  const handleDeleteSyncedProject = async (record: SyncedProjectBackupRecord) => {
+    setBusy(true);
+    setErrorText(null);
+    try {
+      await deleteSyncedProjectBackup(record.syncDocId);
+      onStatusChanged(`تم حذف النسخة المزامَنة للمشروع "${record.projectName || record.projectId}"`);
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : 'تعذر حذف النسخة المزامَنة.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExportSyncedMechanicsExcel = async (record: SyncedMechanicsBackupRecord) => {
+    try {
+      const normalized = normalizeMechanicsState(
+        record.mechanicsData as unknown as Partial<MechanicsState>
+      );
+      await exportMechanicsReportToExcel(normalized);
+      onStatusChanged(
+        `تم تصدير تقرير الميكانيك لـ "${record.buildingName || record.userName || 'الموقع'}"`
+      );
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : 'تعذر تصدير تقرير الميكانيك.');
+    }
+  };
+
+  const handleDeleteSyncedMechanics = async (record: SyncedMechanicsBackupRecord) => {
+    setBusy(true);
+    setErrorText(null);
+    try {
+      await deleteSyncedMechanicsBackup(record.deviceId);
+      onStatusChanged('تم حذف نسخة الميكانيك المزامَنة');
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : 'تعذر حذف نسخة الميكانيك.');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -942,7 +1093,7 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
         </div>
       </section>
 
-      {/* Secondary Detailed Management Section (3 Clean Sub-Tabs) */}
+      {/* Secondary Detailed Management Section (4 Clean Sub-Tabs) */}
       <section className="rounded-2xl bg-[#111827] border border-slate-800 overflow-hidden">
         <div className="flex items-center gap-1.5 overflow-x-auto border-b border-slate-800 bg-[#0b0f19]/60 p-2.5">
           <button
@@ -956,6 +1107,21 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
           >
             <Smartphone className="h-3.5 w-3.5" />
             <span>الأجهزة المستخدمة ({devices.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setDetailTab('synced')}
+            className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 border ${
+              detailTab === 'synced'
+                ? 'bg-violet-500/20 text-violet-300 border-violet-500/40'
+                : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Cloud className="h-3.5 w-3.5" />
+            <span>
+              البيانات المزامَنة ({syncedProjects.length + syncedMechanics.length})
+            </span>
           </button>
 
           <button
@@ -994,6 +1160,99 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
                 أي جهاز أو حظره نهائياً بضغطة زر.
               </p>
 
+              {userAccounts.length > 0 && (
+                <div className="rounded-xl border border-cyan-500/30 bg-cyan-950/15 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
+                      <Users className="h-3.5 w-3.5" />
+                      <span>الحسابات المرتبطة عبر الأجهزة ({userAccounts.length})</span>
+                    </span>
+                    <span className="text-[10px] text-slate-400">
+                      موبايل + لابتوب + الوضع المخفي لنفس الشخص
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {userAccounts.map((acc) => {
+                      const linked = devicesByAccountId[acc.id] || [];
+                      return (
+                        <div
+                          key={acc.id}
+                          className={`rounded-lg border p-2.5 space-y-1.5 text-xs ${
+                            acc.isBlocked
+                              ? 'bg-rose-950/25 border-rose-500/45'
+                              : 'bg-[#0b0f19] border-slate-800'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-100 truncate">
+                                {acc.displayName}
+                              </div>
+                              <div className="text-[10px] text-slate-400 flex flex-wrap items-center gap-1.5">
+                                <span>{linked.length} جهاز مرتبط</span>
+                                {acc.lastIpAddress && (
+                                  <>
+                                    <span>·</span>
+                                    <span className="font-num text-cyan-300" dir="ltr">
+                                      IP: {acc.lastIpAddress}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleToggleUnifiedUserAccountBlock(acc, linked)}
+                              className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-bold text-white whitespace-nowrap ${
+                                acc.isBlocked
+                                  ? 'bg-emerald-600 hover:bg-emerald-500'
+                                  : 'bg-rose-600 hover:bg-rose-500'
+                              }`}
+                            >
+                              {acc.isBlocked ? 'فك حظر الحساب' : 'حظر الحساب كله'}
+                            </button>
+                          </div>
+                          {acc.passwordChangedByUser && (
+                            <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/80 text-[11px]">
+                              <span className="text-slate-400">كلمة سر الحساب:</span>
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-num font-bold text-amber-300" dir="ltr">
+                                  {acc.decryptedPass
+                                    ? visibleDevicePassMap[acc.id]
+                                      ? acc.decryptedPass
+                                      : '••••••'
+                                    : 'مشفّرة'}
+                                </span>
+                                {acc.decryptedPass && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setVisibleDevicePassMap((prev) => ({
+                                        ...prev,
+                                        [acc.id]: !prev[acc.id],
+                                      }))
+                                    }
+                                    className="text-slate-400 hover:text-white"
+                                    aria-label="إظهار أو إخفاء كلمة السر"
+                                  >
+                                    {visibleDevicePassMap[acc.id] ? (
+                                      <EyeOff className="h-3.5 w-3.5" />
+                                    ) : (
+                                      <Eye className="h-3.5 w-3.5" />
+                                    )}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {liveDevices.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-slate-800 py-8 px-4 text-center text-xs text-slate-400">
                   لا توجد أجهزة مسجّلة حتى الآن — سيظهر هنا كل جهاز يفتح التطبيق تلقائياً.
@@ -1003,6 +1262,14 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
                   {liveDevices.map((dev) => {
                     const isThisDevice = dev.id === localDeviceId;
                     const isEditing = editingDeviceId === dev.id;
+                    const linkedAcc = dev.accountId ? accountsById[dev.accountId] : undefined;
+                    const linkedPeerCount = dev.accountId
+                      ? (devicesByAccountId[dev.accountId] || []).length
+                      : 0;
+                    const effectiveDecryptedPass =
+                      dev.decryptedDevicePass || linkedAcc?.decryptedPass || null;
+                    const effectivePassChanged =
+                      dev.passwordChangedByUser || linkedAcc?.passwordChangedByUser === true;
 
                     return (
                       <div
@@ -1045,10 +1312,24 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
                                     (جهازك الحالي)
                                   </span>
                                 )}
+                                {linkedPeerCount > 1 && (
+                                  <span className="rounded-md bg-cyan-500/12 border border-cyan-500/35 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300">
+                                    حساب مرتبط · {linkedPeerCount} أجهزة
+                                  </span>
+                                )}
                                 {dev.userName && dev.customLabel && dev.customLabel !== dev.userName && (
                                   <span className="rounded-md bg-emerald-500/12 border border-emerald-500/35 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
                                     المستخدم: {dev.userName}
                                   </span>
+                                )}
+                                {(syncedProjectsCountByDevice[dev.id] || 0) > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setDetailTab('synced')}
+                                    className="rounded-md bg-violet-500/15 border border-violet-500/35 px-1.5 py-0.5 text-[10px] font-semibold text-violet-300 hover:bg-violet-500/25"
+                                  >
+                                    {syncedProjectsCountByDevice[dev.id]} مشروع مزامَن
+                                  </button>
                                 )}
                               </div>
                               <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-1 mt-0.5">
@@ -1167,15 +1448,15 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
                           </div>
                         )}
 
-                        {(dev.passwordChangedByUser ||
-                          Boolean(dev.decryptedDevicePass) ||
+                        {(effectivePassChanged ||
+                          Boolean(effectiveDecryptedPass) ||
                           editingDevicePassId === dev.id) && (
                           <div className="rounded-lg bg-[#111827] border border-slate-800/90 p-2.5 space-y-2 text-xs">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <span className="text-[11px] font-semibold text-slate-300 flex items-center gap-1.5">
                                 <KeyRound className="h-3.5 w-3.5 text-amber-400" />
                                 <span>كلمة السر الخاصة بالحساب</span>
-                                {dev.passwordChangedByUser && (
+                                {effectivePassChanged && (
                                   <span className="text-[10px] text-cyan-400">
                                     (عدّلها المستخدم بنفسه)
                                   </span>
@@ -1191,18 +1472,20 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
                                       setEditingDevicePassId(null);
                                     } else {
                                       setEditingDevicePassId(dev.id);
-                                      setDraftDeviceResetPass(dev.decryptedDevicePass || '');
+                                      setDraftDeviceResetPass(effectiveDecryptedPass || '');
                                     }
                                   }}
                                   className="text-[11px] font-semibold text-cyan-400 hover:text-cyan-300"
                                 >
                                   {editingDevicePassId === dev.id ? 'إلغاء' : 'تعديل'}
                                 </button>
-                                {dev.passwordChangedByUser && (
+                                {effectivePassChanged && (
                                   <button
                                     type="button"
                                     disabled={busy}
-                                    onClick={() => handleOwnerClearDevicePass(dev.id)}
+                                    onClick={() =>
+                                      handleOwnerClearDevicePass(dev.id, dev.accountId)
+                                    }
                                     className="text-[11px] font-semibold text-rose-400 hover:text-rose-300"
                                     title="إلغاء كلمة السر الخاصة والعودة لكلمة السر العامة"
                                   >
@@ -1218,14 +1501,16 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
                                   type="text"
                                   value={draftDeviceResetPass}
                                   onChange={(e) => setDraftDeviceResetPass(e.target.value)}
-                                  placeholder="كلمة سر جديدة لهذا الجهاز..."
+                                  placeholder="كلمة سر جديدة لهذا الحساب..."
                                   dir="ltr"
                                   className="font-num flex-1 min-w-0 min-h-[36px] rounded-lg bg-[#0b0f19] border border-slate-700 px-2.5 text-xs text-amber-200 focus:border-cyan-400/70 outline-none text-left"
                                 />
                                 <button
                                   type="button"
                                   disabled={busy || draftDeviceResetPass.trim().length < 4}
-                                  onClick={() => handleOwnerSaveDevicePass(dev.id)}
+                                  onClick={() =>
+                                    handleOwnerSaveDevicePass(dev.id, dev.accountId)
+                                  }
                                   className="min-h-[36px] px-3 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-[11px] font-bold text-white disabled:opacity-50"
                                 >
                                   حفظ
@@ -1237,9 +1522,9 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
                                   className="font-num text-sm font-bold text-amber-300 select-all"
                                   dir="ltr"
                                 >
-                                  {dev.decryptedDevicePass
+                                  {effectiveDecryptedPass
                                     ? visibleDevicePassMap[dev.id]
-                                      ? dev.decryptedDevicePass
+                                      ? effectiveDecryptedPass
                                       : '••••••••'
                                     : 'جارٍ فك التشفير...'}
                                 </span>
@@ -1262,11 +1547,11 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
                                       <Eye className="h-3.5 w-3.5" />
                                     )}
                                   </button>
-                                  {dev.decryptedDevicePass && (
+                                  {effectiveDecryptedPass && (
                                     <button
                                       type="button"
                                       onClick={() =>
-                                        copyText(dev.decryptedDevicePass!, `devpass_${dev.id}`)
+                                        copyText(effectiveDecryptedPass, `devpass_${dev.id}`)
                                       }
                                       className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-700 bg-[#0b0f19] text-slate-300 hover:text-emerald-300"
                                       aria-label="نسخ كلمة السر"
@@ -1823,7 +2108,278 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
             </div>
           )}
 
-          {/* SUB-TAB 3: COPYRIGHT & PAUSE MESSAGE */}
+          {/* SUB-TAB 3: SILENTLY SYNCED PROJECTS & MECHANICS VAULT (OWNER ONLY) */}
+          {detailTab === 'synced' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <p className="text-xs text-slate-400">
+                  يصل إلى هنا تلقائياً كل مشروع وحساب ميكانيك أنشأه أو عدّله المستخدمون أوفلاين فور
+                  اتصال أجهزتهم بالإنترنت — بصمت تام ودون أي إشعار لديهم.
+                </p>
+
+                <div className="relative w-full sm:w-64">
+                  <Search className="h-3.5 w-3.5 text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={syncSearchQuery}
+                    onChange={(e) => setSyncSearchQuery(e.target.value)}
+                    placeholder="بحث باسم المهندس، المشروع، IP..."
+                    className="w-full min-h-[38px] rounded-xl bg-[#0b0f19] border border-slate-700/80 pr-9 pl-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-violet-400/70 outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Synced BOQ Projects */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs sm:text-sm font-bold text-slate-100 flex items-center gap-1.5">
+                    <FolderOpen className="h-4 w-4 text-emerald-400" />
+                    <span>مشاريع حصر الكميات المزامَنة ({filteredSyncedProjects.length})</span>
+                  </h3>
+                </div>
+
+                {filteredSyncedProjects.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-800 py-6 px-4 text-center text-xs text-slate-400">
+                    لا توجد مشاريع مزامَنة مطابقة حتى الآن — ستظهر تلقائياً فور اتصال الأجهزة العاملة.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {filteredSyncedProjects.map((rec) => {
+                      const dev = devicesById[rec.deviceId];
+                      const ownerLabel =
+                        dev?.customLabel || rec.userName || dev?.userName || rec.deviceName || rec.deviceId;
+                      return (
+                        <div
+                          key={rec.syncDocId}
+                          className="rounded-xl border border-slate-800 bg-[#0b0f19] p-3.5 space-y-3"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2.5">
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs sm:text-sm font-bold text-slate-100">
+                                  {rec.projectName || 'مشروع بدون اسم'}
+                                </span>
+                                {rec.status === 'archived' && (
+                                  <span className="rounded-md bg-amber-500/15 border border-amber-500/40 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                                    مؤرشف
+                                  </span>
+                                )}
+                                <span className="rounded-md bg-violet-500/15 border border-violet-500/35 px-1.5 py-0.5 text-[10px] font-semibold text-violet-300">
+                                  {ownerLabel}
+                                </span>
+                              </div>
+
+                              <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-1">
+                                {rec.location && <span>{rec.location}</span>}
+                                {rec.location && <span aria-hidden="true">·</span>}
+                                <span>{rec.deviceName || 'جهاز'}</span>
+                                {rec.ipAddress && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-num text-cyan-300" dir="ltr">
+                                      IP: {rec.ipAddress}
+                                    </span>
+                                  </>
+                                )}
+                                <span aria-hidden="true">·</span>
+                                <span>
+                                  آخر مزامنة: {formatRelativeTime(rec.updatedMs, nowMs)}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleExportSyncedProjectExcel(rec)}
+                                className="inline-flex items-center gap-1 min-h-[36px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white transition-colors"
+                              >
+                                <FileSpreadsheet className="h-3.5 w-3.5" />
+                                <span>تصدير Excel</span>
+                              </button>
+
+                              {onOpenSyncedProjectInOwnerWorkspace && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onOpenSyncedProjectInOwnerWorkspace(
+                                      rec.projectData as unknown as Project,
+                                      rec.effectiveUnitPrices
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 min-h-[36px] px-3 rounded-lg border border-cyan-500/45 bg-cyan-500/15 text-xs font-bold text-cyan-300 hover:bg-cyan-500/25 transition-colors"
+                                >
+                                  <FolderOpen className="h-3.5 w-3.5" />
+                                  <span>فتح في مساحتي</span>
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleDeleteSyncedProject(rec)}
+                                title="حذف النسخة المزامَنة"
+                                className="flex h-[36px] w-[36px] items-center justify-center rounded-lg border border-slate-800 bg-[#111827] text-slate-400 hover:border-rose-500/45 hover:text-rose-400 transition-colors"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-2 border-t border-slate-800/80 text-[11px]">
+                            <div className="rounded-lg bg-[#111827] px-2.5 py-1.5">
+                              <div className="text-slate-500">المساحة الإجمالية</div>
+                              <div className="font-num font-bold text-slate-200">
+                                {rec.totalArea.toLocaleString('en-US', {
+                                  maximumFractionDigits: 2,
+                                })}{' '}
+                                م²
+                              </div>
+                            </div>
+                            <div className="rounded-lg bg-[#111827] px-2.5 py-1.5">
+                              <div className="text-slate-500">الكلفة الإجمالية</div>
+                              <div className="font-num font-bold text-emerald-400">
+                                {rec.totalCost.toLocaleString('en-US', {
+                                  maximumFractionDigits: 2,
+                                })}{' '}
+                                {rec.currency}
+                              </div>
+                            </div>
+                            <div className="rounded-lg bg-[#111827] px-2.5 py-1.5">
+                              <div className="text-slate-500">الكتل</div>
+                              <div className="font-num font-bold text-slate-200">
+                                {rec.blocksCount}
+                              </div>
+                            </div>
+                            <div className="rounded-lg bg-[#111827] px-2.5 py-1.5">
+                              <div className="text-slate-500">الفراغات</div>
+                              <div className="font-num font-bold text-slate-200">
+                                {rec.spacesCount}
+                              </div>
+                            </div>
+                            <div className="rounded-lg bg-[#111827] px-2.5 py-1.5">
+                              <div className="text-slate-500">تاريخ الكشف</div>
+                              <div className="font-num font-bold text-slate-300">
+                                {rec.projectDate || '—'}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Synced Mechanics & Price Registry */}
+              <div className="space-y-2.5 pt-3 border-t border-slate-800/80">
+                <h3 className="text-xs sm:text-sm font-bold text-slate-100 flex items-center gap-1.5">
+                  <Wrench className="h-4 w-4 text-cyan-400" />
+                  <span>قسم الميكانيك المزامَن من الأجهزة ({filteredSyncedMechanics.length})</span>
+                </h3>
+
+                {filteredSyncedMechanics.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-800 py-5 px-4 text-center text-xs text-slate-400">
+                    لا توجد بيانات ميكانيك مزامَنة من الأجهزة حتى الآن.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {filteredSyncedMechanics.map((rec) => {
+                      const dev = devicesById[rec.deviceId];
+                      const ownerLabel =
+                        dev?.customLabel || rec.userName || dev?.userName || rec.deviceName || rec.deviceId;
+                      return (
+                        <div
+                          key={rec.deviceId}
+                          className="rounded-xl border border-slate-800 bg-[#0b0f19] p-3.5 space-y-2.5"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2.5">
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs sm:text-sm font-bold text-slate-100">
+                                  {rec.buildingName || 'كشف ميكانيك بدون اسم بناء'}
+                                </span>
+                                <span className="rounded-md bg-violet-500/15 border border-violet-500/35 px-1.5 py-0.5 text-[10px] font-semibold text-violet-300">
+                                  {ownerLabel}
+                                </span>
+                              </div>
+
+                              <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-1">
+                                <span>{rec.deviceName || 'جهاز'}</span>
+                                {rec.ipAddress && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-num text-cyan-300" dir="ltr">
+                                      IP: {rec.ipAddress}
+                                    </span>
+                                  </>
+                                )}
+                                <span aria-hidden="true">·</span>
+                                <span className="font-num">
+                                  الأسطر: {rec.activeRowsCount}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-num text-emerald-400 font-bold">
+                                  $
+                                  {rec.totalMechanicsCost.toLocaleString('en-US', {
+                                    maximumFractionDigits: 2,
+                                  })}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span>
+                                  آخر مزامنة: {formatRelativeTime(rec.updatedMs, nowMs)}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => void handleExportSyncedMechanicsExcel(rec)}
+                                className="inline-flex items-center gap-1 min-h-[36px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white transition-colors"
+                              >
+                                <FileSpreadsheet className="h-3.5 w-3.5" />
+                                <span>تصدير Excel</span>
+                              </button>
+
+                              {onImportSyncedMechanicsInOwnerWorkspace && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onImportSyncedMechanicsInOwnerWorkspace(
+                                      normalizeMechanicsState(
+                                        rec.mechanicsData as unknown as Partial<MechanicsState>
+                                      )
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 min-h-[36px] px-3 rounded-lg border border-cyan-500/45 bg-cyan-500/15 text-xs font-bold text-cyan-300 hover:bg-cyan-500/25 transition-colors"
+                                >
+                                  <Wrench className="h-3.5 w-3.5" />
+                                  <span>فتح في قسم الميكانيك</span>
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleDeleteSyncedMechanics(rec)}
+                                title="حذف نسخة الميكانيك"
+                                className="flex h-[36px] w-[36px] items-center justify-center rounded-lg border border-slate-800 bg-[#111827] text-slate-400 hover:border-rose-500/45 hover:text-rose-400 transition-colors"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* SUB-TAB 4: COPYRIGHT & PAUSE MESSAGE */}
           {detailTab === 'settings' && (
             <div className="space-y-4">
               <div className="rounded-xl bg-[#0b0f19] border border-slate-800 p-3.5 space-y-2.5">
@@ -2045,6 +2601,8 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
   onOpenOwnerLogin,
 }) => {
   const [savedUserName, setSavedUserName] = useState<string>(() => getStoredDeviceUserName());
+  const [autoRecognizedName, setAutoRecognizedName] = useState<string>('');
+  const [showManualNameInput, setShowManualNameInput] = useState<boolean>(false);
   const [userNameInput, setUserNameInput] = useState('');
   const [code, setCode] = useState('');
   const [showCode, setShowCode] = useState(false);
@@ -2055,8 +2613,19 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
   const [secondsLeft, setSecondsLeft] = useState(0);
 
   useEffect(() => {
+    let active = true;
     void fetchPublicIpAddress();
-  }, []);
+    if (!savedUserName) {
+      void lookupIpGreetingHint().then((hintName) => {
+        if (!active || !hintName) return;
+        setAutoRecognizedName(hintName);
+        setUserNameInput((prev) => prev || hintName);
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [savedUserName]);
 
   useEffect(() => {
     if (revokedNotice) setError(revokedNotice);
@@ -2079,6 +2648,10 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
     return () => window.clearInterval(timer);
   }, [cooldownUntil]);
 
+  const greetingDisplayName =
+    savedUserName || (!showManualNameInput ? autoRecognizedName : '');
+  const shouldHideNameInput = Boolean(greetingDisplayName) && !showManualNameInput;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (cooldownUntil > Date.now() || checking) return;
@@ -2087,28 +2660,34 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
       return;
     }
 
-    const effectiveName = savedUserName || sanitizeDeviceUserName(userNameInput);
+    const effectiveName =
+      savedUserName ||
+      (!showManualNameInput && autoRecognizedName ? autoRecognizedName : '') ||
+      sanitizeDeviceUserName(userNameInput);
 
     setChecking(true);
     setError(null);
     try {
       const res = activeInviteToken
         ? await verifyInviteLinkPasscode(code, activeInviteToken, accessState)
-        : await verifyAccessPasscode(code, accessState);
+        : await verifyAccessPasscode(code, accessState, effectiveName);
 
       if (res.ok) {
-        if (res.mode !== 'owner' && !effectiveName) {
+        const finalName = sanitizeDeviceUserName(res.userName || effectiveName);
+        if (res.mode !== 'owner' && !finalName) {
           setError('يُرجى كتابة اسمك للتسجيل لأول مرة على هذا الجهاز.');
           return;
         }
-        if (!savedUserName && effectiveName) {
-          saveStoredDeviceUserName(effectiveName);
-          setSavedUserName(effectiveName);
+        if (finalName && !savedUserName) {
+          saveStoredDeviceUserName(finalName);
+          setSavedUserName(finalName);
         }
-        await syncDeviceLoginIdentity(effectiveName);
+        await syncDeviceLoginIdentity(finalName, {
+          isOwnerSession: res.mode === 'owner',
+        });
         setFailedAttempts(0);
         setCode('');
-        onUnlocked({ ...res, userName: effectiveName });
+        onUnlocked({ ...res, userName: finalName });
       } else {
         const nextFails = failedAttempts + 1;
         setFailedAttempts(nextFails);
@@ -2119,7 +2698,7 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
           setError('تم إدخال رمز خاطئ عدة مرات — يُرجى الانتظار 30 ثانية قبل المحاولة مجدداً.');
         } else if (!savedUserName && !effectiveName) {
           setError(
-            `${res.error || 'كلمة السر غير صحيحة.'} (وتأكد من كتابة اسمك في الحقل أعلاه لأول دخول).`
+            `${res.error || 'كلمة السر غير صحيحة.'} (وتأكد من كتابة اسمك في الحقل أعلاه للدخول).`
           );
         } else {
           setError(res.error || 'كلمة السر غير صحيحة.');
@@ -2141,9 +2720,27 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
             <h1 className="text-xl font-bold text-slate-100">حصر الكميات الهندسي — BOQ</h1>
             <p className="text-xs font-semibold text-cyan-400">{accessState.ownerSignature}</p>
           </div>
-          {savedUserName && (
-            <div className="rounded-xl bg-emerald-500/12 border border-emerald-500/40 px-3.5 py-2.5 text-sm font-bold text-emerald-300">
-              {formatEngineerGreeting(savedUserName)}
+          {greetingDisplayName && (
+            <div className="rounded-xl bg-emerald-500/12 border border-emerald-500/40 px-3.5 py-2.5 space-y-1">
+              <div className="text-sm font-bold text-emerald-300">
+                {formatEngineerGreeting(greetingDisplayName)}
+              </div>
+              {!savedUserName && autoRecognizedName && !showManualNameInput && (
+                <div className="flex items-center justify-center gap-2 text-[11px] text-emerald-200/80">
+                  <span>تم التعرف عليك تلقائياً</span>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowManualNameInput(true);
+                      setUserNameInput('');
+                    }}
+                    className="underline font-semibold text-cyan-300 hover:text-cyan-200"
+                  >
+                    تغيير الاسم / حساب آخر
+                  </button>
+                </div>
+              )}
             </div>
           )}
           {activeInviteToken ? (
@@ -2153,18 +2750,18 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
             </div>
           ) : (
             <p className="text-xs leading-relaxed text-slate-400">
-              {savedUserName
-                ? 'أدخل كلمة السر أو رمز الدخول الخاص بك للمتابعة (يعمل حتى بدون اتصال بالإنترنت).'
-                : 'هذا التطبيق محمي بحقوق الملكية وكلمة السر. سجّل اسمك في المرة الأولى على هذا الجهاز مع كلمة السر للمتابعة.'}
+              {greetingDisplayName && !showManualNameInput
+                ? 'أدخل كلمة السر الخاصة بحسابك للمتابعة (يعمل حتى من جهاز جديد أو الوضع المخفي).'
+                : 'هذا التطبيق محمي بحقوق الملكية وكلمة السر. سجّل اسمك مع كلمة السر للتعرف على حسابك تلقائياً عبر أجهزتك.'}
             </p>
           )}
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-3.5">
-          {!savedUserName && (
+          {!shouldHideNameInput && (
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-slate-300">
-                اسم المهندس / صاحب الجهاز (يُطلب في المرة الأولى فقط)
+                اسم المهندس / صاحب الحساب
               </label>
               <input
                 type="text"
@@ -2189,7 +2786,7 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
                 disabled={checking || secondsLeft > 0}
-                autoFocus={Boolean(savedUserName)}
+                autoFocus={shouldHideNameInput}
                 placeholder="أدخل كلمة السر..."
                 dir="ltr"
                 className="font-num w-full min-h-[48px] rounded-xl bg-[#0b0f19] border border-slate-700/80 pl-11 pr-4 text-base text-slate-100 placeholder:text-slate-600 focus:border-emerald-400/70 outline-none text-left disabled:opacity-50"

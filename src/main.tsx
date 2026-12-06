@@ -5,15 +5,15 @@ import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import './index.css';
 
+// Silently request persistent browser storage so mobile browsers do not evict offline IndexedDB/PWA data
+if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.persist === 'function') {
+  navigator.storage.persist().catch(() => {
+    // Ignore unsupported or denied storage persistence requests
+  });
+}
+
 // Register offline-first Service Worker in production builds only (prevents dev-server iframe SW errors)
 if (import.meta.env.PROD && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-  let swReloading = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (swReloading) return;
-    swReloading = true;
-    window.location.reload();
-  });
-
   const safeUpdate = (registration: ServiceWorkerRegistration) => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     registration.update().catch(() => {

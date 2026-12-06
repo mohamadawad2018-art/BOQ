@@ -41,6 +41,7 @@ import {
   syncBathroomAluminumDoors,
   WINDOW_TYPE_LABELS,
 } from '../utils/calculations';
+import { getSpaceUiResume, updateSpaceUiResume } from '../services/sessionResumeService';
 import { CustomItemsSection } from './CustomItemsSection';
 import { FieldPhotosSection } from './FieldPhotosSection';
 import { NumericInput } from './NumericInput';
@@ -84,12 +85,27 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
   onDuplicate,
   onDelete,
 }) => {
-  const [expanded, setExpanded] = useState(defaultExpanded);
+  const [initialUi] = useState(() => getSpaceUiResume(space.id));
+  const [expanded, setExpanded] = useState(() =>
+    initialUi.expanded !== undefined ? initialUi.expanded : defaultExpanded
+  );
   const [activeSection, setActiveSection] = useState<
     'finishes' | 'openings' | 'masonry' | 'extra'
-  >('finishes');
-  const [sinkManuallyShown, setSinkManuallyShown] = useState(space.sinkLength > 0);
+  >(() => initialUi.activeSection || 'finishes');
+  const [sinkManuallyShown, setSinkManuallyShown] = useState(() =>
+    initialUi.sinkManuallyShown !== undefined
+      ? initialUi.sinkManuallyShown
+      : space.sinkLength > 0
+  );
   const cardRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    updateSpaceUiResume(space.id, {
+      expanded,
+      activeSection,
+      sinkManuallyShown,
+    });
+  }, [space.id, expanded, activeSection, sinkManuallyShown]);
 
   const hasMasonryData =
     calcMasonryArea(space.block20) > 0 ||

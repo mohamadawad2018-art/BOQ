@@ -4,6 +4,86 @@ import { createDefaultMechanicsState, normalizeMechanicsState } from '../utils/m
 import { getManyPhotoData, savePhotoData } from './photoStorageService';
 
 const STORAGE_KEY = 'boq_site_surveyor_workspace_v1';
+const STORAGE_SAVED_AT_KEY = 'boq_site_surveyor_saved_at_v1';
+const SHADOW_DB_NAME = 'boq_workspace_shadow_db_v1';
+const SHADOW_STORE_NAME = 'workspace';
+const SHADOW_RECORD_KEY = 'latest';
+
+function openShadowDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB unavailable'));
+      return;
+    }
+    const req = indexedDB.open(SHADOW_DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(SHADOW_STORE_NAME)) {
+        db.createObjectStore(SHADOW_STORE_NAME);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('Shadow DB error'));
+  });
+}
+
+async function writeShadowWorkspace(state: AppWorkspaceState, savedAt: number): Promise<void> {
+  try {
+    const db = await openShadowDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(SHADOW_STORE_NAME, 'readwrite');
+      tx.objectStore(SHADOW_STORE_NAME).put({ state, savedAt }, SHADOW_RECORD_KEY);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    });
+  } catch {
+    // Ignore IndexedDB unavailability in restricted modes
+  }
+}
+
+async function readShadowWorkspace(): Promise<{ state: AppWorkspaceState; savedAt: number } | null> {
+  try {
+    const db = await openShadowDb();
+    return await new Promise<{ state: AppWorkspaceState; savedAt: number } | null>((resolve) => {
+      const tx = db.transaction(SHADOW_STORE_NAME, 'readonly');
+      const req = tx.objectStore(SHADOW_STORE_NAME).get(SHADOW_RECORD_KEY);
+      req.onsuccess = () => {
+        const val = req.result as { state?: AppWorkspaceState; savedAt?: number } | undefined;
+        if (
+          val &&
+          val.state &&
+          Array.isArray(val.state.projects) &&
+          val.state.projects.length > 0 &&
+          typeof val.savedAt === 'number'
+        ) {
+          resolve({ state: val.state, savedAt: val.savedAt });
+        } else {
+          resolve(null);
+        }
+      };
+      req.onerror = () => resolve(null);
+      tx.oncomplete = () => db.close();
+    });
+  } catch {
+    return null;
+  }
+}
+
+function getLocalSavedAt(): number {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_SAVED_AT_KEY);
+    const num = raw ? Number(raw) : 0;
+    return Number.isFinite(num) ? num : 0;
+  } catch {
+    return 0;
+  }
+}
 
 /**
  * Modular Storage Adapter Interface.
@@ -32,15 +112,20 @@ class LocalStorageAdapter implements StorageAdapter {
 
   saveWorkspace(state: AppWorkspaceState): void {
     try {
+      const savedAt = Date.now();
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      window.localStorage.setItem(STORAGE_SAVED_AT_KEY, String(savedAt));
+      void writeShadowWorkspace(state, savedAt);
     } catch (err) {
       console.error('Failed to persist BOQ workspace to localStorage:', err);
+      void writeShadowWorkspace(state, Date.now());
     }
   }
 
   clearWorkspace(): void {
     try {
       window.localStorage.removeItem(STORAGE_KEY);
+      window.localStorage.removeItem(STORAGE_SAVED_AT_KEY);
     } catch {
       // ignore storage errors
     }
@@ -252,6 +337,29 @@ class StorageService {
     return starter;
   }
 
+  async recoverNewerFromShadow(): Promise<AppWorkspaceState | null> {
+    const shadow = await readShadowWorkspace();
+    if (!shadow) return null;
+    const localExisting = this.adapter.loadWorkspace();
+    const localSavedAt = getLocalSavedAt();
+    if (!localExisting || shadow.savedAt > localSavedAt + 1000) {
+      const normalized: AppWorkspaceState = {
+        ...shadow.state,
+        priceRegistry: mergeDefaultMasterPrices(shadow.state.priceRegistry),
+        priceHistory: Array.isArray(shadow.state.priceHistory) ? shadow.state.priceHistory : [],
+        mechanics: normalizeMechanicsState(shadow.state.mechanics),
+      };
+      try {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+        window.localStorage.setItem(STORAGE_SAVED_AT_KEY, String(shadow.savedAt));
+      } catch {
+        // ignore
+      }
+      return normalized;
+    }
+    return null;
+  }
+
   save(state: AppWorkspaceState): void {
     this.adapter.saveWorkspace(state);
   }
@@ -259,6 +367,7 @@ class StorageService {
   async exportJSONBackup(state: AppWorkspaceState): Promise<void> {
     const photoIds: string[] = [];
     for (const p of state.projects) {
+      for (const ph of p.photos || []) photoIds.push(ph.id);
       for (const b of p.blocks) {
         for (const f of b.floors) {
           for (const ph of f.photos || []) photoIds.push(ph.id);

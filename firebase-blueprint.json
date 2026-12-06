@@ -226,6 +226,12 @@
           "maxLength": 80,
           "description": "Display name entered by the device user upon first login (visible to owner only)."
         },
+        "accountId": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^(|usr_[a-f0-9]{24})$",
+          "description": "Optional canonical UserAccount ID linking multiple devices (mobile/laptop/incognito) for the same engineer."
+        },
         "ipAddress": {
           "type": "string",
           "maxLength": 64,
@@ -423,6 +429,353 @@
         "lastUsedAt",
         "updatedAt"
       ]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Canonical cross-device engineer account keyed by SHA-256 of normalized name, allowing seamless login recognition across mobile, desktop, and incognito sessions.",
+      "type": "object",
+      "properties": {
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Engineer display name."
+        },
+        "passSalt": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]*$",
+          "description": "Optional PBKDF2 hex salt for personal account password."
+        },
+        "passHash": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-f0-9]*$",
+          "description": "Optional PBKDF2 hex digest for personal account password."
+        },
+        "encryptedPass": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Optional RSA-OAEP ciphertext decryptable solely by the verified owner."
+        },
+        "passwordChangedByUser": {
+          "type": "boolean",
+          "description": "Whether the user has customized a personal account password."
+        },
+        "isBlocked": {
+          "type": "boolean",
+          "description": "Owner-controlled block flag enforced across all devices for this account."
+        },
+        "lastDeviceId": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^(|dev_[a-f0-9]{16})$",
+          "description": "Most recent device ID used to access this account."
+        },
+        "lastDeviceName": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Most recent OS/Browser device label."
+        },
+        "lastIpAddress": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^(|[0-9a-fA-F.:]+)$",
+          "description": "Most recent public IPv4/IPv6 address used with this account."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp of account creation."
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last cross-device activity."
+        }
+      },
+      "required": [
+        "displayName",
+        "passSalt",
+        "passHash",
+        "encryptedPass",
+        "passwordChangedByUser",
+        "isBlocked",
+        "lastDeviceId",
+        "lastDeviceName",
+        "lastIpAddress",
+        "createdAt",
+        "lastSeenAt"
+      ]
+    },
+    "IpHint": {
+      "title": "IpHint",
+      "description": "Zero-PII blind-lookup display-name greeting hint keyed by SHA-256 of public IP so incognito browsers can greet returning engineers automatically.",
+      "type": "object",
+      "properties": {
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Greeting display name associated with the hashed IP lookup key."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last greeting hint update."
+        }
+      },
+      "required": [
+        "displayName",
+        "updatedAt"
+      ]
+    },
+    "DeviceSyncedProject": {
+      "title": "DeviceSyncedProject",
+      "description": "Silent offline-first project backup synced automatically from a non-blocked device into the owner's internal Firestore vault when connectivity returns.",
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 20,
+          "pattern": "^dev_[a-f0-9]{16}$",
+          "description": "Source device ID matching /devices/{deviceId}."
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique project identifier."
+        },
+        "projectName": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Project display title."
+        },
+        "location": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Site location."
+        },
+        "projectDate": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Survey date string."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "archived"],
+          "description": "Project status on device."
+        },
+        "currency": {
+          "type": "string",
+          "maxLength": 16,
+          "description": "Project currency code."
+        },
+        "blocksCount": {
+          "type": "integer",
+          "description": "Count of blocks in project."
+        },
+        "spacesCount": {
+          "type": "integer",
+          "description": "Total spaces across all floors and blocks."
+        },
+        "photosCount": {
+          "type": "integer",
+          "description": "Count of photo metadata records attached to this project."
+        },
+        "totalArea": {
+          "type": "number",
+          "description": "Total surveyed floor area (m2)."
+        },
+        "totalCost": {
+          "type": "number",
+          "description": "Computed total BOQ cost in project currency."
+        },
+        "userName": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Display name of the engineer on the source device."
+        },
+        "accountId": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^(|usr_[a-f0-9]{24})$",
+          "description": "Linked cross-device engineer account ID."
+        },
+        "deviceName": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Source OS/Browser label."
+        },
+        "ipAddress": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^(|[0-9a-fA-F.:]+)$",
+          "description": "Last known public IP of the source device."
+        },
+        "projectUpdatedAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Client ISO timestamp of last project modification."
+        },
+        "payloadHash": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]+$",
+          "description": "Deterministic SHA-256 hex digest used to skip redundant writes."
+        },
+        "hasSyncPayload": {
+          "type": "boolean",
+          "description": "Marker flag validating payload presence for owner-only list queries."
+        },
+        "projectData": {
+          "type": "object",
+          "description": "Native Firestore Map representation of the Project BOQ structure (without base64 binary blobs)."
+        },
+        "effectiveUnitPrices": {
+          "type": "object",
+          "description": "Resolved effective unit prices map for accurate owner Excel exports."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp of first sync."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest silent sync."
+        }
+      },
+      "required": [
+        "deviceId",
+        "projectId",
+        "projectName",
+        "location",
+        "projectDate",
+        "status",
+        "currency",
+        "blocksCount",
+        "spacesCount",
+        "photosCount",
+        "totalArea",
+        "totalCost",
+        "userName",
+        "accountId",
+        "deviceName",
+        "ipAddress",
+        "projectUpdatedAt",
+        "payloadHash",
+        "hasSyncPayload",
+        "projectData",
+        "effectiveUnitPrices",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DeviceSyncedMechanics": {
+      "title": "DeviceSyncedMechanics",
+      "description": "Silent offline-first mechanics calculator and master price registry snapshot synced automatically to the owner's internal Firestore vault.",
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 20,
+          "pattern": "^dev_[a-f0-9]{16}$",
+          "description": "Source device ID matching /devices/{deviceId}."
+        },
+        "userName": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Display name of the engineer on the source device."
+        },
+        "accountId": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^(|usr_[a-f0-9]{24})$",
+          "description": "Linked cross-device engineer account ID."
+        },
+        "deviceName": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Source OS/Browser label."
+        },
+        "ipAddress": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^(|[0-9a-fA-F.:]+)$",
+          "description": "Last known public IP of the source device."
+        },
+        "buildingName": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Mechanics inspection building name."
+        },
+        "inspectionDate": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Mechanics inspection date."
+        },
+        "totalMechanicsCost": {
+          "type": "number",
+          "description": "Computed grand total mechanics cost ($)."
+        },
+        "activeRowsCount": {
+          "type": "integer",
+          "description": "Number of active rows across all mechanics sections."
+        },
+        "payloadHash": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]+$",
+          "description": "Deterministic SHA-256 hex digest used to skip redundant writes."
+        },
+        "hasSyncPayload": {
+          "type": "boolean",
+          "description": "Marker flag validating payload presence for owner-only list queries."
+        },
+        "mechanicsData": {
+          "type": "object",
+          "description": "Native Firestore Map of MechanicsState."
+        },
+        "priceRegistryData": {
+          "type": "object",
+          "description": "Native Firestore Map of MasterPriceRegistry."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp of first sync."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest silent sync."
+        }
+      },
+      "required": [
+        "deviceId",
+        "userName",
+        "accountId",
+        "deviceName",
+        "ipAddress",
+        "buildingName",
+        "inspectionDate",
+        "totalMechanicsCost",
+        "activeRowsCount",
+        "payloadHash",
+        "hasSyncPayload",
+        "mechanicsData",
+        "priceRegistryData",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -449,6 +802,22 @@
     "/invite_links/{linkToken}": {
       "schema": { "$ref": "#/entities/InviteLink" },
       "description": "Per-engineer shareable invite links with device binding, self-service password update, blocking, and revocation."
+    },
+    "/user_accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Cross-device engineer accounts keyed by SHA-256 of normalized name (single-doc get only; owner-only list)."
+    },
+    "/ip_hints/{ipHash}": {
+      "schema": { "$ref": "#/entities/IpHint" },
+      "description": "Zero-listing blind-lookup greeting hint keyed by SHA-256 of public IP for incognito browser auto-recognition."
+    },
+    "/device_synced_projects/{syncDocId}": {
+      "schema": { "$ref": "#/entities/DeviceSyncedProject" },
+      "description": "Silent offline-first BOQ project backups synced automatically from unblocked devices to the owner's internal system."
+    },
+    "/device_synced_mechanics/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceSyncedMechanics" },
+      "description": "Silent offline-first mechanics and master price registry backups synced automatically from unblocked devices to the owner's internal system."
     }
   }
 }

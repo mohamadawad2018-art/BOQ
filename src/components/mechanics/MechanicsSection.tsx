@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Calendar, Building, Wrench } from 'lucide-react';
 import { MechanicsState } from '../../types/mechanics';
 import { calculateAllMechanics } from '../../utils/mechanicsCalculations';
 import { exportMechanicsReportToExcel } from '../../services/mechanicsExcelService';
+import { loadUiResumeState, updateUiResumeState } from '../../services/sessionResumeService';
 import { MechanicsHvacTab } from './MechanicsHvacTab';
 import { MechanicsVrfTab } from './MechanicsVrfTab';
 import { MechanicsExhaustTab } from './MechanicsExhaustTab';
@@ -38,9 +39,15 @@ interface Props {
 }
 
 export const MechanicsSection: React.FC<Props> = ({ state, onChangeState, onNotify }) => {
-  const [subTab, setSubTab] = useState<MechanicsSubTab>('hvac');
+  const [subTab, setSubTab] = useState<MechanicsSubTab>(
+    () => loadUiResumeState().mechanicsSubTab || 'hvac'
+  );
   const [exportStatus, setExportStatus] = useState<'idle' | 'generating' | 'done'>('idle');
   const [exportError, setExportError] = useState<string | null>(null);
+
+  useEffect(() => {
+    updateUiResumeState({ mechanicsSubTab: subTab });
+  }, [subTab]);
 
   const calc = useMemo(() => calculateAllMechanics(state), [state]);
 
