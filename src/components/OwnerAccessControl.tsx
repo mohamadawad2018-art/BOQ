@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   Ban,
   Check,
+  Clock,
   Cloud,
   Copy,
   Copyright,
@@ -15,6 +17,7 @@ import {
   Laptop,
   Link2,
   Lock,
+  LogIn,
   LogOut,
   Plus,
   Power,
@@ -95,7 +98,7 @@ import type { MechanicsState } from '../types/mechanics';
 import { normalizeMechanicsState } from '../utils/mechanicsDefaults';
 import { generateReadableAccessCode, isDateExpired } from '../utils/passcodeCrypto';
 
-type AdminDetailTab = 'devices' | 'users' | 'synced' | 'settings';
+type AdminDetailTab = 'monitor' | 'devices' | 'users' | 'synced' | 'settings';
 
 function formatRelativeTime(ms: number, nowMs: number): string {
   if (!ms) return 'غير معروف';
@@ -106,6 +109,20 @@ function formatRelativeTime(ms: number, nowMs: number): string {
   const diffHr = Math.floor(diffMin / 60);
   if (diffHr < 24) return `منذ ${diffHr} ساعة`;
   return new Date(ms).toLocaleDateString('ar-EG', { month: 'short', day: 'numeric' });
+}
+
+function formatDateTimeFull(ms: number): string {
+  if (!ms) return '—';
+  try {
+    return new Date(ms).toLocaleString('ar-EG', {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return '—';
+  }
 }
 
 interface PasswordsAdminViewProps {
@@ -132,10 +149,13 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
   onStatusChanged,
   onSignedOut,
 }) => {
-  const [detailTab, setDetailTab] = useState<AdminDetailTab>('devices');
+  const [detailTab, setDetailTab] = useState<AdminDetailTab>('monitor');
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [unauthorizedDomainHint, setUnauthorizedDomainHint] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [monitorQuery, setMonitorQuery] = useState('');
+  const [monitorFilter, setMonitorFilter] = useState<'all' | 'active'>('all');
 
   // Silent connected devices & cross-device accounts state
   const [devices, setDevices] = useState<DeviceSessionRecord[]>([]);
@@ -655,15 +675,21 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
     }
   };
 
-  const handleLinkGoogleCloud = async () => {
+  const handleLinkGoogleCloud = async (forceRedirect = false) => {
     setBusy(true);
     setErrorText(null);
+    setUnauthorizedDomainHint(null);
     try {
-      const res = await signInOwnerWithGoogle();
-      if (res.ok) {
+      const res = await signInOwnerWithGoogle({ forceRedirect });
+      if (res.redirected) {
+        onStatusChanged('جارٍ التحويل لتأكيد حساب المالك عبر Google...');
+      } else if (res.ok) {
         onStatusChanged('تم ربط حساب المالك السحابي وتفعيل المزامنة وحظر الأجهزة على هذا الجهاز');
       } else {
         setErrorText(res.error || 'تعذر ربط حساب Google.');
+        if (res.unauthorizedDomain) {
+          setUnauthorizedDomainHint(res.unauthorizedDomain);
+        }
       }
     } finally {
       setBusy(false);
@@ -678,14 +704,80 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
     onStatusChanged('تم إغلاق لوحة المالك وقفل الجلسة');
   };
 
-  const liveDevices = devices.map((d) => ({
+  const rawLiveDevices = devices.map((d) => ({
     ...d,
     isLiveNow: !d.isBlocked && d.isOnline && d.lastSeenMs > 0 && nowMs - d.lastSeenMs < 180_000,
   }));
-  const devicesById: Record<string, DeviceSessionRecord> = {};
-  const devicesByAccountId: Record<string, DeviceSessionRecord[]> = {};
+
+  // Deduplicate repeated logins on the same physical device & IP so an engineer never shows twice
+  const liveDevices = useMemo(() => {
+    type LiveDeviceItem = (typeof rawLiveDevices)[number] & {
+      duplicateIds: string[];
+      staleDuplicateIds: string[];
+    };
+    const grouped = new Map<string, (typeof rawLiveDevices)[number][]>();
+    for (const dev of rawLiveDevices) {
+      const normName = sanitizeDeviceUserName(dev.userName).toLowerCase();
+      let groupKey = `id:${dev.id}`;
+      if (dev.accountId && dev.ipAddress) {
+        groupKey = `acc:${dev.accountId}::${dev.ipAddress}::${dev.platform}`;
+      } else if (normName && dev.ipAddress) {
+        groupKey = `name:${normName}::${dev.ipAddress}::${dev.platform}`;
+      }
+      const bucket = grouped.get(groupKey);
+      if (bucket) bucket.push(dev);
+      else grouped.set(groupKey, [dev]);
+    }
+
+    const deduped: LiveDeviceItem[] = [];
+    for (const group of grouped.values()) {
+      group.sort((a, b) => {
+        if (a.id === localDeviceId) return -1;
+        if (b.id === localDeviceId) return 1;
+        if (a.isLiveNow !== b.isLiveNow) return a.isLiveNow ? -1 : 1;
+        return b.lastSeenMs - a.lastSeenMs;
+      });
+      const primary = group[0];
+      const maxLoginMs = Math.max(...group.map((g) => g.lastLoginMs || 0));
+      const maxExitMs = Math.max(...group.map((g) => g.lastExitMs || 0));
+      const maxSeenMs = Math.max(...group.map((g) => g.lastSeenMs || 0));
+      const anyLive = group.some((g) => g.isLiveNow);
+      const anyBlocked = group.every((g) => g.isBlocked);
+      const bestLabel = group.find((g) => g.customLabel)?.customLabel || primary.customLabel;
+      const bestProject =
+        group.find((g) => g.activeProjectName)?.activeProjectName || primary.activeProjectName;
+      const bestPass =
+        group.find((g) => g.decryptedDevicePass)?.decryptedDevicePass ||
+        primary.decryptedDevicePass;
+      deduped.push({
+        ...primary,
+        customLabel: bestLabel,
+        activeProjectName: bestProject,
+        decryptedDevicePass: bestPass,
+        passwordChangedByUser: group.some((g) => g.passwordChangedByUser),
+        isBlocked: anyBlocked || primary.isBlocked,
+        isLiveNow: anyLive,
+        lastSeenMs: maxSeenMs,
+        lastLoginMs: maxLoginMs,
+        lastExitMs: maxExitMs,
+        duplicateIds: group.map((g) => g.id),
+        staleDuplicateIds: group.slice(1).map((g) => g.id),
+      });
+    }
+
+    deduped.sort((a, b) => {
+      if (a.isLiveNow !== b.isLiveNow) return a.isLiveNow ? -1 : 1;
+      return b.lastSeenMs - a.lastSeenMs;
+    });
+    return deduped;
+  }, [rawLiveDevices, localDeviceId]);
+
+  const devicesById: Record<string, (typeof liveDevices)[number]> = {};
+  const devicesByAccountId: Record<string, (typeof liveDevices)[number][]> = {};
   for (const d of liveDevices) {
-    devicesById[d.id] = d;
+    for (const rawId of d.duplicateIds) {
+      devicesById[rawId] = d;
+    }
     if (d.accountId) {
       if (!devicesByAccountId[d.accountId]) devicesByAccountId[d.accountId] = [];
       devicesByAccountId[d.accountId].push(d);
@@ -697,11 +789,200 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
   }
   const onlineCount = liveDevices.filter((d) => d.isLiveNow).length;
   const blockedCount = liveDevices.filter((d) => d.isBlocked).length;
-  const otherDevicesCount = liveDevices.filter((d) => d.id !== localDeviceId).length;
+  const otherDevicesCount = liveDevices.filter(
+    (d) => !d.duplicateIds.includes(localDeviceId)
+  ).length;
   const syncedProjectsCountByDevice: Record<string, number> = {};
   for (const sp of syncedProjects) {
     syncedProjectsCountByDevice[sp.deviceId] = (syncedProjectsCountByDevice[sp.deviceId] || 0) + 1;
   }
+
+  // Per-Person Monitoring Box ("صندوق مراقبة البيانات") Aggregation
+  const personMonitorCards = useMemo(() => {
+    interface PersonMonitorEntry {
+      key: string;
+      personName: string;
+      account?: UserAccountRecord;
+      devices: typeof liveDevices;
+      isActiveNow: boolean;
+      isBlocked: boolean;
+      lastSeenMs: number;
+      lastLoginMs: number;
+      lastExitMs: number;
+      activeProjectName: string;
+      ipAddresses: string[];
+      projects: SyncedProjectBackupRecord[];
+      mechanics?: SyncedMechanicsBackupRecord;
+      decryptedPass: string | null;
+      staleDuplicateDeviceIds: string[];
+    }
+
+    const map = new Map<string, PersonMonitorEntry>();
+    const deviceIdToPersonKey = new Map<string, string>();
+
+    const ensureEntry = (key: string, name: string): PersonMonitorEntry => {
+      let existing = map.get(key);
+      if (!existing) {
+        existing = {
+          key,
+          personName: name || 'مستخدم غير مسمى',
+          devices: [],
+          isActiveNow: false,
+          isBlocked: false,
+          lastSeenMs: 0,
+          lastLoginMs: 0,
+          lastExitMs: 0,
+          activeProjectName: '',
+          ipAddresses: [],
+          projects: [],
+          decryptedPass: null,
+          staleDuplicateDeviceIds: [],
+        };
+        map.set(key, existing);
+      } else if (
+        (!existing.personName || existing.personName === 'مستخدم غير مسمى') &&
+        name
+      ) {
+        existing.personName = name;
+      }
+      return existing;
+    };
+
+    for (const acc of userAccounts) {
+      const cleanName = sanitizeDeviceUserName(acc.displayName);
+      const entry = ensureEntry(`acc:${acc.id}`, cleanName || acc.displayName);
+      entry.account = acc;
+      entry.isBlocked = acc.isBlocked;
+      entry.lastSeenMs = Math.max(entry.lastSeenMs, acc.lastSeenMs || 0);
+      entry.lastLoginMs = Math.max(entry.lastLoginMs, acc.lastLoginMs || 0);
+      entry.lastExitMs = Math.max(entry.lastExitMs, acc.lastExitMs || 0);
+      if (acc.activeProjectName) entry.activeProjectName = acc.activeProjectName;
+      if (acc.lastIpAddress && !entry.ipAddresses.includes(acc.lastIpAddress)) {
+        entry.ipAddresses.push(acc.lastIpAddress);
+      }
+      if (acc.decryptedPass) entry.decryptedPass = acc.decryptedPass;
+      if (acc.lastDeviceId) deviceIdToPersonKey.set(acc.lastDeviceId, entry.key);
+    }
+
+    for (const dev of liveDevices) {
+      const normName = sanitizeDeviceUserName(dev.userName).toLowerCase();
+      let personKey = '';
+      if (dev.accountId && map.has(`acc:${dev.accountId}`)) {
+        personKey = `acc:${dev.accountId}`;
+      } else if (normName) {
+        const matchByName = Array.from(map.values()).find(
+          (e) => sanitizeDeviceUserName(e.personName).toLowerCase() === normName
+        );
+        personKey = matchByName ? matchByName.key : `name:${normName}`;
+      } else {
+        personKey = `dev:${dev.id}`;
+      }
+
+      const labelName =
+        sanitizeDeviceUserName(dev.userName) || dev.customLabel || dev.deviceName;
+      const entry = ensureEntry(personKey, labelName);
+      entry.devices.push(dev);
+      for (const rawId of dev.duplicateIds) {
+        deviceIdToPersonKey.set(rawId, entry.key);
+      }
+      for (const staleId of dev.staleDuplicateIds) {
+        if (!entry.staleDuplicateDeviceIds.includes(staleId)) {
+          entry.staleDuplicateDeviceIds.push(staleId);
+        }
+      }
+      if (dev.isLiveNow) entry.isActiveNow = true;
+      if (dev.isBlocked && entry.devices.every((x) => x.isBlocked)) {
+        entry.isBlocked = true;
+      }
+      entry.lastSeenMs = Math.max(entry.lastSeenMs, dev.lastSeenMs || 0);
+      entry.lastLoginMs = Math.max(entry.lastLoginMs, dev.lastLoginMs || 0);
+      entry.lastExitMs = Math.max(entry.lastExitMs, dev.lastExitMs || 0);
+      if (dev.activeProjectName && (!entry.activeProjectName || dev.lastSeenMs >= entry.lastSeenMs)) {
+        entry.activeProjectName = dev.activeProjectName;
+      }
+      if (dev.ipAddress && !entry.ipAddresses.includes(dev.ipAddress)) {
+        entry.ipAddresses.push(dev.ipAddress);
+      }
+      if (!entry.decryptedPass && dev.decryptedDevicePass) {
+        entry.decryptedPass = dev.decryptedDevicePass;
+      }
+    }
+
+    for (const proj of syncedProjects) {
+      const normName = sanitizeDeviceUserName(proj.userName).toLowerCase();
+      let personKey =
+        (proj.accountId && map.has(`acc:${proj.accountId}`) ? `acc:${proj.accountId}` : '') ||
+        deviceIdToPersonKey.get(proj.deviceId) ||
+        '';
+      if (!personKey && normName) {
+        const matchByName = Array.from(map.values()).find(
+          (e) => sanitizeDeviceUserName(e.personName).toLowerCase() === normName
+        );
+        personKey = matchByName ? matchByName.key : `name:${normName}`;
+      }
+      if (!personKey) {
+        personKey = `dev:${proj.deviceId}`;
+      }
+      const entry = ensureEntry(
+        personKey,
+        sanitizeDeviceUserName(proj.userName) || proj.deviceName || 'مهندس'
+      );
+      const existingProjIdx = entry.projects.findIndex((p) => p.projectId === proj.projectId);
+      if (existingProjIdx === -1) {
+        entry.projects.push(proj);
+      } else if (proj.updatedMs > entry.projects[existingProjIdx].updatedMs) {
+        entry.projects[existingProjIdx] = proj;
+      }
+      if (!entry.activeProjectName && proj.projectName) {
+        entry.activeProjectName = proj.projectName;
+      }
+    }
+
+    for (const mech of syncedMechanics) {
+      const personKey =
+        (mech.accountId && map.has(`acc:${mech.accountId}`) ? `acc:${mech.accountId}` : '') ||
+        deviceIdToPersonKey.get(mech.deviceId) ||
+        '';
+      if (personKey && map.has(personKey)) {
+        const entry = map.get(personKey)!;
+        if (!entry.mechanics || mech.updatedMs > entry.mechanics.updatedMs) {
+          entry.mechanics = mech;
+        }
+      }
+    }
+
+    const list = Array.from(map.values());
+    for (const item of list) {
+      item.projects.sort((a, b) => b.updatedMs - a.updatedMs);
+      if (!item.activeProjectName && item.projects[0]?.projectName) {
+        item.activeProjectName = item.projects[0].projectName;
+      }
+    }
+
+    list.sort((a, b) => {
+      if (a.isActiveNow !== b.isActiveNow) return a.isActiveNow ? -1 : 1;
+      return b.lastSeenMs - a.lastSeenMs;
+    });
+    return list;
+  }, [userAccounts, liveDevices, syncedProjects, syncedMechanics]);
+
+  const handleCleanupStaleDuplicates = async (staleIds: string[], personName: string) => {
+    const removable = staleIds.filter((id) => id !== localDeviceId);
+    if (removable.length === 0) return;
+    setBusy(true);
+    setErrorText(null);
+    try {
+      for (const id of removable) {
+        await deleteDeviceRecord(id);
+      }
+      onStatusChanged(`تم تنظيف ${removable.length} سجل جهاز مكرر لـ "${personName}"`);
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : 'تعذر حذف السجلات المكررة.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const normalizedSyncQuery = syncSearchQuery.trim().toLowerCase();
   const filteredSyncedProjects = syncedProjects.filter((rec) => {
     if (!normalizedSyncQuery) return true;
@@ -820,29 +1101,61 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
         </div>
 
         {!isFirebaseOwner && (
-          <div className="rounded-xl bg-amber-500/10 border border-amber-500/40 p-3.5 flex flex-wrap items-center justify-between gap-3">
-            <div className="space-y-0.5 text-xs">
-              <div className="font-bold text-amber-300">
-                تم التعرف عليك كمالك برمز الدخول — يتطلب التحكم السحابي ربطاً لمرة واحدة
+          <div className="rounded-xl bg-amber-500/10 border border-amber-500/40 p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5 text-xs">
+                <div className="font-bold text-amber-300">
+                  تم التعرف عليك كمالك برمز الدخول — يتطلب التحكم السحابي ربطاً لمرة واحدة
+                </div>
+                <p className="text-amber-100/80 leading-relaxed">
+                  لإرسال أوامر الحظر، عرض صندوق المراقبة، أو إدارة روابط المهندسين، اربط حسابك{' '}
+                  <span className="font-num text-cyan-300" dir="ltr">
+                    {OWNER_EMAIL}
+                  </span>{' '}
+                  لمرة واحدة على هذا الجهاز.
+                </p>
               </div>
-              <p className="text-amber-100/80 leading-relaxed">
-                لإرسال أوامر الحظر، إنشاء روابط المهندسين، أو عرض كلمات السر الخاصة بهم،
-                اربط حسابك{' '}
-                <span className="font-num text-cyan-300" dir="ltr">
-                  {OWNER_EMAIL}
-                </span>{' '}
-                لمرة واحدة على هذا الجهاز.
-              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleLinkGoogleCloud(false)}
+                  className="inline-flex items-center gap-1.5 min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white transition-colors whitespace-nowrap disabled:opacity-50"
+                >
+                  <ShieldCheck className="h-4 w-4" />
+                  <span>ربط حساب المالك (Google)</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleLinkGoogleCloud(true)}
+                  className="inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl border border-amber-400/50 bg-[#0b0f19] hover:bg-amber-500/15 text-xs font-bold text-amber-200 transition-colors whitespace-nowrap disabled:opacity-50"
+                >
+                  <Globe className="h-3.5 w-3.5" />
+                  <span>ربط بالتحويل المباشر (للجوال/التطبيق)</span>
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleLinkGoogleCloud}
-              className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white transition-colors whitespace-nowrap disabled:opacity-50"
-            >
-              <ShieldCheck className="h-4 w-4" />
-              <span>ربط حساب المالك (Google)</span>
-            </button>
+
+            {unauthorizedDomainHint && (
+              <div className="rounded-lg bg-[#0b0f19]/90 border border-amber-500/35 p-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">
+                <span>
+                  لإتاحة Google خارج الاستوديو، أضف هذا النطاق في{' '}
+                  <strong className="text-white">Firebase Console → Authorized domains</strong>:{' '}
+                  <code className="font-num text-cyan-300 select-all" dir="ltr">
+                    {unauthorizedDomainHint}
+                  </code>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => copyText(unauthorizedDomainHint, 'domain_hint')}
+                  className="inline-flex items-center gap-1 rounded-lg bg-cyan-600/25 border border-cyan-400/40 px-2.5 py-1 font-bold text-cyan-200 hover:bg-cyan-600/40"
+                >
+                  <Copy className="h-3 w-3" />
+                  <span>{copiedId === 'domain_hint' ? 'تم النسخ' : 'نسخ النطاق'}</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -870,10 +1183,10 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
           </div>
           <div className="rounded-xl bg-[#0b0f19] border border-cyan-500/30 p-3 text-center">
             <div className="font-num text-xl sm:text-2xl font-bold text-cyan-300">
-              {devices.length}
+              {liveDevices.length}
             </div>
             <div className="text-[11px] text-slate-300 font-medium mt-0.5">
-              إجمالي الأجهزة ({otherDevicesCount} غير جهازك)
+              الأجهزة النشطة ({otherDevicesCount} غير جهازك)
             </div>
           </div>
           <div className="rounded-xl bg-[#0b0f19] border border-rose-500/30 p-3 text-center">
@@ -1093,26 +1406,39 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
         </div>
       </section>
 
-      {/* Secondary Detailed Management Section (4 Clean Sub-Tabs) */}
+      {/* Secondary Detailed Management Section (5 Clean Sub-Tabs) */}
       <section className="rounded-2xl bg-[#111827] border border-slate-800 overflow-hidden">
         <div className="flex items-center gap-1.5 overflow-x-auto border-b border-slate-800 bg-[#0b0f19]/60 p-2.5">
           <button
             type="button"
+            onClick={() => setDetailTab('monitor')}
+            className={`inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 border ${
+              detailTab === 'monitor'
+                ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/45'
+                : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Activity className="h-3.5 w-3.5" />
+            <span>صندوق مراقبة البيانات ({personMonitorCards.length})</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setDetailTab('devices')}
-            className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 border ${
+            className={`inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 border ${
               detailTab === 'devices'
                 ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
                 : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-slate-200'
             }`}
           >
             <Smartphone className="h-3.5 w-3.5" />
-            <span>الأجهزة المستخدمة ({devices.length})</span>
+            <span>الأجهزة المستخدمة ({liveDevices.length})</span>
           </button>
 
           <button
             type="button"
             onClick={() => setDetailTab('synced')}
-            className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 border ${
+            className={`inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 border ${
               detailTab === 'synced'
                 ? 'bg-violet-500/20 text-violet-300 border-violet-500/40'
                 : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-slate-200'
@@ -1127,7 +1453,7 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
           <button
             type="button"
             onClick={() => setDetailTab('users')}
-            className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 border ${
+            className={`inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 border ${
               detailTab === 'users'
                 ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
                 : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-slate-200'
@@ -1140,7 +1466,7 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
           <button
             type="button"
             onClick={() => setDetailTab('settings')}
-            className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 border ${
+            className={`inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 border ${
               detailTab === 'settings'
                 ? 'bg-slate-700/60 text-slate-100 border-slate-600'
                 : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-slate-200'
@@ -1152,12 +1478,353 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
         </div>
 
         <div className="p-4 sm:p-5">
+          {/* SUB-TAB 0: ORGANIZED PER-PERSON DATA MONITORING BOX */}
+          {detailTab === 'monitor' && (
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+                    <Activity className="h-4 w-4 text-cyan-400" />
+                    <span>صندوق مراقبة البيانات — ملخص منظم لكل مهندس</span>
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    يعرض كل شخص مرة واحدة: الحالة النشطة الآن، آخر ظهور، وقت الدخول، المشروع الذي
+                    يعمل عليه، وقت الخروج، والمشاريع المزامَنة مع تصدير Excel مباشر.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1.5 rounded-xl bg-[#0b0f19] border border-slate-800 p-1 self-start sm:self-auto">
+                  <button
+                    type="button"
+                    onClick={() => setMonitorFilter('all')}
+                    className={`min-h-[34px] px-3 rounded-lg text-xs font-bold transition-colors ${
+                      monitorFilter === 'all'
+                        ? 'bg-cyan-600 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    الكل ({personMonitorCards.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMonitorFilter('active')}
+                    className={`min-h-[34px] px-3 rounded-lg text-xs font-bold transition-colors ${
+                      monitorFilter === 'active'
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    نشط الآن ({personMonitorCards.filter((p) => p.isActiveNow).length})
+                  </button>
+                </div>
+              </div>
+
+              <div className="relative">
+                <Search className="h-4 w-4 text-slate-500 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={monitorQuery}
+                  onChange={(e) => setMonitorQuery(e.target.value)}
+                  placeholder="ابحث باسم المهندس أو المشروع أو عنوان IP..."
+                  className="w-full min-h-[42px] rounded-xl bg-[#0b0f19] border border-slate-800 pr-10 pl-3 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500 focus:border-cyan-400/70 outline-none"
+                />
+              </div>
+
+              {(() => {
+                const qNorm = monitorQuery.trim().toLowerCase();
+                const visiblePeople = personMonitorCards.filter((person) => {
+                  if (monitorFilter === 'active' && !person.isActiveNow) return false;
+                  if (!qNorm) return true;
+                  const hay = [
+                    person.personName,
+                    person.activeProjectName,
+                    ...person.ipAddresses,
+                    ...person.projects.map((p) => `${p.projectName} ${p.location}`),
+                  ]
+                    .join(' ')
+                    .toLowerCase();
+                  return hay.includes(qNorm);
+                });
+
+                if (visiblePeople.length === 0) {
+                  return (
+                    <div className="rounded-xl border border-dashed border-slate-800 py-10 px-4 text-center text-xs text-slate-400">
+                      {personMonitorCards.length === 0
+                        ? 'لا توجد بيانات مراقبة مسجلة حتى الآن — ستظهر هنا بطاقة منظمة لكل مهندس فور دخوله.'
+                        : 'لا توجد نتائج مطابقة للبحث أو التصفية الحالية.'}
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="space-y-3">
+                    {visiblePeople.map((person) => (
+                      <div
+                        key={person.key}
+                        className={`rounded-2xl border p-4 space-y-3.5 transition-colors ${
+                          person.isBlocked
+                            ? 'bg-rose-950/20 border-rose-500/45'
+                            : person.isActiveNow
+                            ? 'bg-[#0b0f19] border-emerald-500/45 shadow-[0_0_24px_-12px_rgba(16,185,129,0.35)]'
+                            : 'bg-[#0b0f19] border-slate-800'
+                        }`}
+                      >
+                        {/* Card Header: Person Name + Live/Offline Status + IPs */}
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="flex items-start gap-3 min-w-0">
+                            <div
+                              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${
+                                person.isBlocked
+                                  ? 'bg-rose-500/15 border-rose-500/40 text-rose-400'
+                                  : person.isActiveNow
+                                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
+                                  : 'bg-slate-800/80 border-slate-700 text-slate-400'
+                              }`}
+                            >
+                              <UserCheck className="h-5 w-5" />
+                            </div>
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-sm sm:text-base font-bold text-slate-100">
+                                  {person.personName}
+                                </span>
+                                {person.isBlocked ? (
+                                  <span className="rounded-md bg-rose-500/15 border border-rose-500/40 px-2 py-0.5 text-[11px] font-bold text-rose-300">
+                                    محظور
+                                  </span>
+                                ) : person.isActiveNow ? (
+                                  <span className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500/15 border border-emerald-500/40 px-2 py-0.5 text-[11px] font-bold text-emerald-300">
+                                    <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+                                    <span>نشط الآن داخل التطبيق</span>
+                                  </span>
+                                ) : (
+                                  <span className="rounded-md bg-slate-800 border border-slate-700 px-2 py-0.5 text-[11px] font-medium text-slate-300">
+                                    غير نشط · آخر ظهور: {formatRelativeTime(person.lastSeenMs, nowMs)}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                                <span>
+                                  {person.devices.length > 0
+                                    ? person.devices.map((d) => d.deviceName).join(' ، ')
+                                    : 'جهاز مسجل'}
+                                </span>
+                                {person.ipAddresses.map((ip) => (
+                                  <button
+                                    key={ip}
+                                    type="button"
+                                    onClick={() => copyText(ip, `mon_ip_${person.key}_${ip}`)}
+                                    dir="ltr"
+                                    className="inline-flex items-center gap-1 rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 font-num text-[11px] font-semibold text-cyan-300 hover:bg-cyan-500/20"
+                                  >
+                                    <Globe className="h-3 w-3" />
+                                    <span>{ip}</span>
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {person.staleDuplicateDeviceIds.filter((id) => id !== localDeviceId)
+                              .length > 0 && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  handleCleanupStaleDuplicates(
+                                    person.staleDuplicateDeviceIds,
+                                    person.personName
+                                  )
+                                }
+                                className="min-h-[36px] px-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/20"
+                              >
+                                دمج تكرارات سابقة (
+                                {
+                                  person.staleDuplicateDeviceIds.filter(
+                                    (id) => id !== localDeviceId
+                                  ).length
+                                }
+                                )
+                              </button>
+                            )}
+                            {person.account && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  handleToggleUnifiedUserAccountBlock(
+                                    person.account!,
+                                    person.devices
+                                  )
+                                }
+                                className={`min-h-[36px] px-3 rounded-lg text-[11px] font-bold text-white transition-colors ${
+                                  person.isBlocked
+                                    ? 'bg-emerald-600 hover:bg-emerald-500'
+                                    : 'bg-rose-600 hover:bg-rose-500'
+                                }`}
+                              >
+                                {person.isBlocked ? 'فك الحظر' : 'حظر الحساب'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* 3-Metric Structured Activity Grid: Login Time | Current Project | Exit Time */}
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <div className="rounded-xl bg-[#111827] border border-slate-800 p-2.5 space-y-1">
+                            <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                              <LogIn className="h-3.5 w-3.5 text-emerald-400" />
+                              <span>وقت الدخول</span>
+                            </div>
+                            <div className="font-num text-xs font-bold text-slate-100">
+                              {formatDateTimeFull(person.lastLoginMs || person.lastSeenMs)}
+                            </div>
+                          </div>
+
+                          <div className="rounded-xl bg-[#111827] border border-slate-800 p-2.5 space-y-1">
+                            <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                              <FolderOpen className="h-3.5 w-3.5 text-cyan-400" />
+                              <span>المشروع الذي يشتغل عليه</span>
+                            </div>
+                            <div className="text-xs font-bold text-cyan-300 truncate">
+                              {person.activeProjectName || 'لم يُحدد مشروع بعد'}
+                            </div>
+                          </div>
+
+                          <div className="rounded-xl bg-[#111827] border border-slate-800 p-2.5 space-y-1">
+                            <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                              <Clock className="h-3.5 w-3.5 text-amber-400" />
+                              <span>وقت الخروج / آخر ظهور</span>
+                            </div>
+                            <div
+                              className={`font-num text-xs font-bold ${
+                                person.isActiveNow ? 'text-emerald-300' : 'text-slate-100'
+                              }`}
+                            >
+                              {person.isActiveNow
+                                ? 'نشط حالياً (لم يخرج)'
+                                : person.lastExitMs
+                                ? formatDateTimeFull(person.lastExitMs)
+                                : formatDateTimeFull(person.lastSeenMs)}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Engineer's Synced Projects & Mechanics Summary */}
+                        {(person.projects.length > 0 || person.mechanics) && (
+                          <div className="rounded-xl bg-[#111827]/80 border border-slate-800/90 p-3 space-y-2">
+                            <div className="text-[11px] font-bold text-slate-300 flex items-center justify-between gap-2">
+                              <span>
+                                المشاريع والبيانات المسجّلة ({person.projects.length} مشروع)
+                              </span>
+                              {person.decryptedPass && (
+                                <span className="font-num text-amber-300" dir="ltr">
+                                  كلمة السر: {person.decryptedPass}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="space-y-1.5">
+                              {person.projects.map((proj) => (
+                                <div
+                                  key={proj.syncDocId}
+                                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#0b0f19] border border-slate-800/80 px-3 py-2 text-xs"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="font-bold text-slate-100 truncate">
+                                      {proj.projectName || 'مشروع بدون اسم'}
+                                      {proj.location ? ` · ${proj.location}` : ''}
+                                    </div>
+                                    <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2">
+                                      <span>{proj.blocksCount} بناء</span>
+                                      <span>·</span>
+                                      <span>{proj.spacesCount} فراغ</span>
+                                      <span>·</span>
+                                      <span className="font-num text-emerald-300">
+                                        {Math.round(proj.totalArea)} م²
+                                      </span>
+                                      <span>·</span>
+                                      <span>آخر تحديث: {formatRelativeTime(proj.updatedMs, nowMs)}</span>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleExportSyncedProjectExcel(proj)}
+                                      className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[11px] font-bold text-white"
+                                    >
+                                      <FileSpreadsheet className="h-3.5 w-3.5" />
+                                      <span>Excel</span>
+                                    </button>
+                                    {onOpenSyncedProjectInOwnerWorkspace && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const rawProj = proj.projectData as unknown as Project;
+                                          if (rawProj && Array.isArray(rawProj.blocks)) {
+                                            onOpenSyncedProjectInOwnerWorkspace(
+                                              rawProj,
+                                              proj.effectiveUnitPrices
+                                            );
+                                            onStatusChanged(
+                                              `تم فتح مشروع "${proj.projectName}" في مساحتك`
+                                            );
+                                          }
+                                        }}
+                                        className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 text-[11px] font-bold text-cyan-200"
+                                      >
+                                        <FolderOpen className="h-3.5 w-3.5" />
+                                        <span>فتح</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+
+                              {person.mechanics && (
+                                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#0b0f19] border border-amber-500/30 px-3 py-2 text-xs">
+                                  <div className="min-w-0">
+                                    <div className="font-bold text-amber-200">
+                                      حسابات الميكانيك —{' '}
+                                      {person.mechanics.buildingName || 'الموقع العام'}
+                                    </div>
+                                    <div className="text-[11px] text-slate-400">
+                                      {person.mechanics.activeRowsCount} بند · آخر تحديث:{' '}
+                                      {formatRelativeTime(person.mechanics.updatedMs, nowMs)}
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleExportSyncedMechanicsExcel(person.mechanics!)
+                                    }
+                                    className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-[11px] font-bold text-white"
+                                  >
+                                    <Wrench className="h-3.5 w-3.5" />
+                                    <span>Excel ميكانيك</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
           {/* SUB-TAB 1: SILENT CONNECTED DEVICES MONITOR */}
           {detailTab === 'devices' && (
             <div className="space-y-3">
               <p className="text-xs text-slate-400">
-                يتم تسجيل كل جهاز يستخدم التطبيق بصمت تام دون إظهار أي إشعار للمستخدمين. يمكنك تسمية
-                أي جهاز أو حظره نهائياً بضغطة زر.
+                يتم تسجيل كل جهاز يستخدم التطبيق بصمت تام دون إظهار أي إشعار للمستخدمين، ويتم منع
+                تكرار نفس الجهاز تلقائياً. يمكنك تسمية أي جهاز أو حظره نهائياً بضغطة زر.
               </p>
 
               {userAccounts.length > 0 && (
@@ -1260,7 +1927,7 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
               ) : (
                 <div className="space-y-2.5">
                   {liveDevices.map((dev) => {
-                    const isThisDevice = dev.id === localDeviceId;
+                    const isThisDevice = dev.duplicateIds.includes(localDeviceId);
                     const isEditing = editingDeviceId === dev.id;
                     const linkedAcc = dev.accountId ? accountsById[dev.accountId] : undefined;
                     const linkedPeerCount = dev.accountId
@@ -1270,6 +1937,10 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
                       dev.decryptedDevicePass || linkedAcc?.decryptedPass || null;
                     const effectivePassChanged =
                       dev.passwordChangedByUser || linkedAcc?.passwordChangedByUser === true;
+                    const mergedProjectsCount = dev.duplicateIds.reduce(
+                      (sum, id) => sum + (syncedProjectsCountByDevice[id] || 0),
+                      0
+                    );
 
                     return (
                       <div
@@ -1322,13 +1993,13 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
                                     المستخدم: {dev.userName}
                                   </span>
                                 )}
-                                {(syncedProjectsCountByDevice[dev.id] || 0) > 0 && (
+                                {mergedProjectsCount > 0 && (
                                   <button
                                     type="button"
                                     onClick={() => setDetailTab('synced')}
                                     className="rounded-md bg-violet-500/15 border border-violet-500/35 px-1.5 py-0.5 text-[10px] font-semibold text-violet-300 hover:bg-violet-500/25"
                                   >
-                                    {syncedProjectsCountByDevice[dev.id]} مشروع مزامَن
+                                    {mergedProjectsCount} مشروع مزامَن
                                   </button>
                                 )}
                               </div>
@@ -2463,6 +3134,8 @@ export const OwnerLoginModal: React.FC<OwnerLoginModalProps> = ({
   const [showCode, setShowCode] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [unauthorizedHost, setUnauthorizedHost] = useState<string | null>(null);
+  const [copiedHost, setCopiedHost] = useState(false);
 
   if (!open) return null;
 
@@ -2474,6 +3147,7 @@ export const OwnerLoginModal: React.FC<OwnerLoginModalProps> = ({
     }
     setLoading(true);
     setError(null);
+    setUnauthorizedHost(null);
     const ok = await verifyOwnerPasscode(ownerCode, accessState);
     setLoading(false);
     if (ok) {
@@ -2485,16 +3159,34 @@ export const OwnerLoginModal: React.FC<OwnerLoginModalProps> = ({
     }
   };
 
-  const handleGoogleLogin = async () => {
+  const handleGoogleLogin = async (forceRedirect = false) => {
     setLoading(true);
     setError(null);
-    const res = await signInOwnerWithGoogle();
+    setUnauthorizedHost(null);
+    const res = await signInOwnerWithGoogle({ forceRedirect });
     setLoading(false);
+    if (res.redirected) {
+      return;
+    }
     if (res.ok) {
       onSuccess();
       onClose();
     } else {
       setError(res.error || 'تعذر التحقق من صلاحية المالك.');
+      if (res.unauthorizedDomain) {
+        setUnauthorizedHost(res.unauthorizedDomain);
+      }
+    }
+  };
+
+  const handleCopyHost = async () => {
+    if (!unauthorizedHost) return;
+    try {
+      await navigator.clipboard.writeText(unauthorizedHost);
+      setCopiedHost(true);
+      window.setTimeout(() => setCopiedHost(false), 2000);
+    } catch {
+      // ignore clipboard errors
     }
   };
 
@@ -2503,7 +3195,7 @@ export const OwnerLoginModal: React.FC<OwnerLoginModalProps> = ({
       <div
         role="dialog"
         aria-modal="true"
-        className="w-full max-w-sm rounded-2xl bg-[#111827] border border-slate-700/80 p-6 shadow-2xl space-y-4"
+        className="w-full max-w-sm rounded-2xl bg-[#111827] border border-slate-700/80 p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto"
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -2529,7 +3221,7 @@ export const OwnerLoginModal: React.FC<OwnerLoginModalProps> = ({
 
         <form onSubmit={handlePasscodeLogin} className="space-y-2.5">
           <label className="text-xs font-semibold text-slate-300 block">
-            رمز المالك السري (أونلاين وأوفلاين)
+            رمز المالك السري (يعمل فوراً من أي متصفح أو أوفلاين)
           </label>
           <div className="relative">
             <input
@@ -2565,19 +3257,45 @@ export const OwnerLoginModal: React.FC<OwnerLoginModalProps> = ({
         </div>
 
         {error && (
-          <div className="rounded-xl bg-rose-500/10 border border-rose-500/35 px-3.5 py-2.5 text-xs text-rose-300">
-            {error}
+          <div className="rounded-xl bg-rose-500/10 border border-rose-500/35 px-3.5 py-2.5 text-xs text-rose-300 space-y-2 leading-relaxed">
+            <div>{error}</div>
+            {unauthorizedHost && (
+              <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-rose-500/25">
+                <code className="font-num text-[11px] text-cyan-300 truncate" dir="ltr">
+                  {unauthorizedHost}
+                </code>
+                <button
+                  type="button"
+                  onClick={handleCopyHost}
+                  className="inline-flex items-center gap-1 rounded-lg bg-cyan-600/25 border border-cyan-400/40 px-2 py-1 text-[11px] font-bold text-cyan-200 shrink-0"
+                >
+                  <Copy className="h-3 w-3" />
+                  <span>{copiedHost ? 'تم النسخ' : 'نسخ النطاق'}</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
 
-        <button
-          type="button"
-          disabled={loading}
-          onClick={handleGoogleLogin}
-          className="w-full min-h-[44px] rounded-xl border border-slate-700 bg-[#0b0f19] hover:border-emerald-500/50 text-xs font-bold text-slate-200 transition-colors disabled:opacity-50"
-        >
-          تسجيل الدخول بحساب Google للمالك
-        </button>
+        <div className="space-y-2">
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => handleGoogleLogin(false)}
+            className="w-full min-h-[44px] rounded-xl border border-slate-700 bg-[#0b0f19] hover:border-emerald-500/50 text-xs font-bold text-slate-200 transition-colors disabled:opacity-50"
+          >
+            تسجيل الدخول بحساب Google للمالك
+          </button>
+
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => handleGoogleLogin(true)}
+            className="w-full min-h-[40px] rounded-xl border border-slate-800 bg-[#0b0f19]/60 hover:border-cyan-500/40 text-[11px] font-semibold text-cyan-300 transition-colors disabled:opacity-50"
+          >
+            الدخول بالتحويل المباشر لـ Google (للجوال والتطبيق المثبّت)
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -2713,6 +3431,9 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
     <div className="min-h-screen bg-[#0b0f19] text-slate-100 flex items-center justify-center p-4 sm:p-6">
       <div className="w-full max-w-md rounded-2xl bg-[#111827] border border-slate-800 p-6 sm:p-8 shadow-2xl space-y-6">
         <div className="text-center space-y-3">
+          <div className="text-sm sm:text-base font-bold text-emerald-300 tracking-wide">
+            بسم الله الرحمن الرحيم
+          </div>
           <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 shadow-[0_0_24px_-8px_rgba(16,185,129,0.55)]">
             {activeInviteToken ? <Link2 className="h-7 w-7" /> : <Lock className="h-7 w-7" />}
           </div>

@@ -216,8 +216,11 @@ service cloud.firestore {
           'passwordChangedByUser',
           'isBlocked',
           'isOnline',
+          'activeProjectName',
           'createdAt',
-          'lastSeenAt'
+          'lastSeenAt',
+          'lastLoginAt',
+          'lastExitAt'
         ])
         && data.deviceName is string
         && data.deviceName.size() >= 1
@@ -235,8 +238,11 @@ service cloud.firestore {
         && (!('passwordChangedByUser' in data) || data.passwordChangedByUser is bool)
         && data.isBlocked is bool
         && data.isOnline is bool
+        && (!('activeProjectName' in data) || (data.activeProjectName is string && data.activeProjectName.size() <= 200))
         && data.createdAt is timestamp
-        && data.lastSeenAt is timestamp;
+        && data.lastSeenAt is timestamp
+        && (!('lastLoginAt' in data) || data.lastLoginAt is timestamp)
+        && (!('lastExitAt' in data) || data.lastExitAt is timestamp);
     }
 
     function isValidUserAccount(data) {
@@ -263,8 +269,11 @@ service cloud.firestore {
           'lastDeviceId',
           'lastDeviceName',
           'lastIpAddress',
+          'activeProjectName',
           'createdAt',
-          'lastSeenAt'
+          'lastSeenAt',
+          'lastLoginAt',
+          'lastExitAt'
         ])
         && data.displayName is string
         && data.displayName.size() >= 1
@@ -282,8 +291,11 @@ service cloud.firestore {
         && data.lastIpAddress is string
         && data.lastIpAddress.size() <= 64
         && data.lastIpAddress.matches('^(|[0-9a-fA-F.:]+)$')
+        && (!('activeProjectName' in data) || (data.activeProjectName is string && data.activeProjectName.size() <= 200))
         && data.createdAt is timestamp
-        && data.lastSeenAt is timestamp;
+        && data.lastSeenAt is timestamp
+        && (!('lastLoginAt' in data) || data.lastLoginAt is timestamp)
+        && (!('lastExitAt' in data) || data.lastExitAt is timestamp);
     }
 
     function isValidIpHint(data) {
@@ -587,13 +599,17 @@ service cloud.firestore {
         && incoming().customLabel == ''
         && (!('passwordChangedByUser' in incoming()) || incoming().passwordChangedByUser == false)
         && incoming().createdAt == request.time
-        && incoming().lastSeenAt == request.time;
+        && incoming().lastSeenAt == request.time
+        && (!('lastLoginAt' in incoming()) || incoming().lastLoginAt == request.time)
+        && (!('lastExitAt' in incoming()) || incoming().lastExitAt == request.time);
 
-      // Tiered updates: Owner moderation vs unblocked device identity, account link, password & heartbeat
+      // Tiered updates: Owner moderation vs unblocked device identity, account link, password, activity & heartbeat
       allow update: if isValidDeviceId(deviceId)
         && isValidDeviceSession(incoming())
         && incoming().createdAt == existing().createdAt
         && incoming().lastSeenAt == request.time
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['lastLoginAt']) || incoming().lastLoginAt == request.time)
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['lastExitAt']) || incoming().lastExitAt == request.time)
         && (
           (isOwnerAdmin()
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -606,7 +622,10 @@ service cloud.firestore {
               'encryptedDevicePass',
               'passwordChangedByUser',
               'isOnline',
-              'lastSeenAt'
+              'activeProjectName',
+              'lastSeenAt',
+              'lastLoginAt',
+              'lastExitAt'
             ]))
           ||
           (existing().isBlocked == false
@@ -623,7 +642,10 @@ service cloud.firestore {
               'encryptedDevicePass',
               'passwordChangedByUser',
               'isOnline',
-              'lastSeenAt'
+              'activeProjectName',
+              'lastSeenAt',
+              'lastLoginAt',
+              'lastExitAt'
             ]))
         );
 
@@ -823,12 +845,16 @@ service cloud.firestore {
         && incoming().isBlocked == false
         && incoming().passwordChangedByUser == false
         && incoming().createdAt == request.time
-        && incoming().lastSeenAt == request.time;
+        && incoming().lastSeenAt == request.time
+        && (!('lastLoginAt' in incoming()) || incoming().lastLoginAt == request.time)
+        && (!('lastExitAt' in incoming()) || incoming().lastExitAt == request.time);
 
       allow update: if isValidAccountId(accountId)
         && isValidUserAccount(incoming())
         && incoming().createdAt == existing().createdAt
         && incoming().lastSeenAt == request.time
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['lastLoginAt']) || incoming().lastLoginAt == request.time)
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['lastExitAt']) || incoming().lastExitAt == request.time)
         && (
           (isOwnerAdmin()
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -841,7 +867,10 @@ service cloud.firestore {
               'lastDeviceId',
               'lastDeviceName',
               'lastIpAddress',
-              'lastSeenAt'
+              'activeProjectName',
+              'lastSeenAt',
+              'lastLoginAt',
+              'lastExitAt'
             ]))
           ||
           (existing().isBlocked == false
@@ -852,7 +881,10 @@ service cloud.firestore {
                 'lastDeviceId',
                 'lastDeviceName',
                 'lastIpAddress',
-                'lastSeenAt'
+                'activeProjectName',
+                'lastSeenAt',
+                'lastLoginAt',
+                'lastExitAt'
               ])
               ||
               (incoming().passwordChangedByUser == true
@@ -864,7 +896,10 @@ service cloud.firestore {
                   'lastDeviceId',
                   'lastDeviceName',
                   'lastIpAddress',
-                  'lastSeenAt'
+                  'activeProjectName',
+                  'lastSeenAt',
+                  'lastLoginAt',
+                  'lastExitAt'
                 ]))
             ))
         );

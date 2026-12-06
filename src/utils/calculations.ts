@@ -18,7 +18,7 @@ import {
 
 export const STANDARD_BOQ_COLUMNS: BOQColumnDef[] = [
   { key: 'floorGrinding', label: 'جلي أرضيات', unit: 'م²', category: 'الأرضيات والدرج' },
-  { key: 'floorCeramic', label: 'أرضيات', unit: 'م²', category: 'الأرضيات والدرج' },
+  { key: 'floorCeramic', label: 'سيراميك أرضيات', unit: 'م²', category: 'الأرضيات والدرج' },
   { key: 'floorTiles', label: 'توريد بلاط', unit: 'م²', category: 'الأرضيات والدرج' },
   { key: 'floorGranite', label: 'توريد غرانيت', unit: 'م²', category: 'الأرضيات والدرج' },
   { key: 'skirting', label: 'نعلات', unit: 'م.ط', category: 'الأرضيات والدرج' },
@@ -60,6 +60,10 @@ export function isBathroomSpaceType(type: SpaceType): boolean {
   return type === 'bathrooms' || type === 'prefab_bathrooms';
 }
 
+export function isCeramicFloorMandatorySpaceType(type: SpaceType): boolean {
+  return type === 'bathrooms' || type === 'prefab_bathrooms' || type === 'buffet_kitchen';
+}
+
 export const SPACE_TYPE_META: Record<
   SpaceType,
   { label: string; shortDesc: string }
@@ -70,7 +74,7 @@ export const SPACE_TYPE_META: Record<
   },
   bathrooms: {
     label: 'حمامات / خلاءات',
-    shortDesc: 'أبعاد الفراغ الكامل + فراغات فرعية (ارتفاع افتراضي 2م و 1×1 تلقائي)',
+    shortDesc: 'أبعاد الفراغ الكامل + فراغات فرعية + سيراميك أرضيات وجدران',
   },
   prefab_dorm: {
     label: 'مسبق صنع مهجع',
@@ -78,11 +82,11 @@ export const SPACE_TYPE_META: Record<
   },
   prefab_bathrooms: {
     label: 'مسبق صنع خلاءات',
-    shortDesc: 'يعامل كخلاءات: أبعاد الفراغ الكامل + فراغات فرعية (2م و 1×1 تلقائي)',
+    shortDesc: 'يعامل كخلاءات: أبعاد الفراغ الكامل + فراغات فرعية + سيراميك أرضيات وجدران',
   },
   buffet_kitchen: {
     label: 'بوفيه / مطبخ',
-    shortDesc: 'بلاطات 60*60 + سيراميك جدران + أرضيات + المجلى',
+    shortDesc: 'بلاطات 60*60 + سيراميك جدران + سيراميك أرضيات + المجلى',
   },
   corridor: {
     label: 'ممر',
@@ -657,18 +661,30 @@ export function calculateSpace(space: Space): SpaceCalculationResult {
   const singleNetWallArea = Math.max(0, singleGrossWallArea - singleOpeningsArea);
 
   // 3. Floor Finishes, Skirting (نعلات), and Marble Thresholds (براطيش رخام)
+  const mandatoryCeramic = isCeramicFloorMandatorySpaceType(space.spaceType);
   if (space.floorGrinding) {
     boq.floorGrinding += singleFloorArea * mult;
   }
-  if (space.floorCeramic) {
-    boq.floorCeramic += singleFloorArea * mult;
-  }
-  if (space.floorTiles) {
-    const repairPercent =
-      space.floorGrinding
-        ? Math.min(100, Math.max(0, space.floorTileRepairPercent ?? 100))
-        : 100;
-    boq.floorTiles += singleFloorArea * (repairPercent / 100) * mult;
+  if (mandatoryCeramic) {
+    // الحمامات والخلاءات والبوفيه أرضياتها دائماً تحت بند "سيراميك أرضيات" ولا تُحسب كبلاط
+    const shouldCountCeramic =
+      space.floorCeramic ||
+      Boolean(space.floorTiles) ||
+      (!space.floorGrinding && !space.floorGranite);
+    if (shouldCountCeramic) {
+      boq.floorCeramic += singleFloorArea * mult;
+    }
+  } else {
+    if (space.floorCeramic) {
+      boq.floorCeramic += singleFloorArea * mult;
+    }
+    if (space.floorTiles) {
+      const repairPercent =
+        space.floorGrinding
+          ? Math.min(100, Math.max(0, space.floorTileRepairPercent ?? 100))
+          : 100;
+      boq.floorTiles += singleFloorArea * (repairPercent / 100) * mult;
+    }
   }
   if (space.floorGranite) {
     boq.floorGranite += singleFloorArea * mult;
@@ -1043,7 +1059,7 @@ export function buildBlockWorksDescription(
   if (boq.marbleSills > 0) works.push('ملابن رخام');
   if (boq.marbleThresholds > 0) works.push('براطيش رخام');
   if (boq.floorGrinding > 0) works.push('جلي أرضيات');
-  if (boq.floorCeramic > 0) works.push('استبدال أرضيات (سيراميك أرضيات)');
+  if (boq.floorCeramic > 0) works.push('سيراميك أرضيات');
   if (boq.floorTiles > 0) works.push('توريد بلاط');
   if (boq.floorGranite > 0) works.push('توريد غرانيت');
   if (boq.skirting > 0) works.push('نعلات');

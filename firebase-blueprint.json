@@ -267,6 +267,11 @@
           "type": "boolean",
           "description": "Whether the device currently has the app open and active."
         },
+        "activeProjectName": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Display name of the project currently open or last worked on by this device."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -276,6 +281,16 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp of last device heartbeat or owner moderation action."
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of when the user most recently entered or resumed the app."
+        },
+        "lastExitAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of when the user last left or closed the app."
         }
       },
       "required": [
@@ -483,6 +498,11 @@
           "pattern": "^(|[0-9a-fA-F.:]+)$",
           "description": "Most recent public IPv4/IPv6 address used with this account."
         },
+        "activeProjectName": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Display name of the project currently open or last worked on by this engineer."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -492,6 +512,16 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp of last cross-device activity."
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of most recent app entry."
+        },
+        "lastExitAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of most recent app exit."
         }
       },
       "required": [

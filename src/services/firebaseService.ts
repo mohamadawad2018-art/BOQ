@@ -1,9 +1,13 @@
 import { initializeApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
+  setPersistence,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -80,6 +84,9 @@ function createFirestoreDb() {
 
 export const db = createFirestoreDb();
 export const auth = getAuth(app);
+void setPersistence(auth, browserLocalPersistence).catch(() => {
+  // Ignore persistence fallback errors in restricted environments
+});
 
 export const OWNER_EMAIL = 'mohamad.awad.2018@gmail.com';
 export const MAX_PAUSE_MESSAGE_LENGTH = 300;
@@ -239,8 +246,11 @@ export interface DeviceSessionRecord {
   decryptedDevicePass: string | null;
   isBlocked: boolean;
   isOnline: boolean;
+  activeProjectName: string;
   createdMs: number;
   lastSeenMs: number;
+  lastLoginMs: number;
+  lastExitMs: number;
   isCurrentlyConnected: boolean;
 }
 
@@ -253,8 +263,11 @@ export interface UserAccountRecord {
   lastDeviceId: string;
   lastDeviceName: string;
   lastIpAddress: string;
+  activeProjectName: string;
   createdMs: number;
   lastSeenMs: number;
+  lastLoginMs: number;
+  lastExitMs: number;
 }
 
 export interface SyncedProjectBackupRecord {
@@ -469,15 +482,134 @@ export function isOwnerUser(user: User | null): boolean {
   return user.emailVerified === true && user.email.toLowerCase() === OWNER_EMAIL;
 }
 
+const GOOGLE_REDIRECT_PENDING_KEY = 'boq_google_redirect_pending_v1';
+
+export interface GoogleAuthActionResult {
+  ok: boolean;
+  redirected?: boolean;
+  error?: string;
+  unauthorizedDomain?: string;
+}
+
+function markGoogleRedirectPending(): void {
+  try {
+    window.localStorage.setItem(GOOGLE_REDIRECT_PENDING_KEY, String(Date.now()));
+  } catch {
+    // ignore
+  }
+}
+
+export function hasPendingGoogleRedirect(): boolean {
+  try {
+    const raw = window.localStorage.getItem(GOOGLE_REDIRECT_PENDING_KEY);
+    if (!raw) return false;
+    const ts = Number(raw);
+    return Number.isFinite(ts) && Date.now() - ts < 5 * 60 * 1000;
+  } catch {
+    return false;
+  }
+}
+
+export function clearPendingGoogleRedirect(): void {
+  try {
+    window.localStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function buildGoogleAuthErrorResult(err: unknown): GoogleAuthActionResult {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const msg = err instanceof Error ? err.message : String(err);
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+
+  if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
+    return { ok: false, error: 'تم إلغاء نافذة تسجيل الدخول.' };
+  }
+  if (code === 'auth/cancelled-popup-request' || msg.includes('cancelled-popup-request')) {
+    return {
+      ok: false,
+      error: 'توجد نافذة تسجيل دخول أخرى مفتوحة — انتظر لحظة أو جرّب «الدخول بالتحويل المباشر».',
+    };
+  }
+  if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+    return {
+      ok: false,
+      unauthorizedDomain: host,
+      error: host
+        ? `النطاق الحالي (${host}) غير مضاف في قائمة النطاقات المسموحة بـ Firebase Authentication (Authorized domains). أضف النطاق من إعدادات Firebase أو استخدم «رمز المالك السري» للدخول مباشرة.`
+        : 'النطاق الحالي غير مصرح به في Firebase Authentication — استخدم «رمز المالك السري» للدخول مباشرة.',
+    };
+  }
+  return {
+    ok: false,
+    error:
+      'تعذر تسجيل الدخول عبر Google — تأكد من الإنترنت أو جرّب زر «الدخول بالتحويل المباشر» أو استخدم رمز المالك السري.',
+  };
+}
+
+let cachedRedirectPromise: Promise<GoogleAuthActionResult | null> | null = null;
+
+export function resolveOwnerGoogleRedirect(): Promise<GoogleAuthActionResult | null> {
+  if (!cachedRedirectPromise) {
+    cachedRedirectPromise = (async () => {
+      try {
+        const result = await getRedirectResult(auth);
+        if (!result) {
+          return null;
+        }
+        clearPendingGoogleRedirect();
+        if (!isOwnerUser(result.user)) {
+          await signOut(auth);
+          return {
+            ok: false,
+            error: 'هذا الحساب غير مخوّل للتحكم بالتطبيق — الصلاحية محصورة بحساب المالك فقط.',
+          };
+        }
+        return { ok: true };
+      } catch (err) {
+        clearPendingGoogleRedirect();
+        return buildGoogleAuthErrorResult(err);
+      }
+    })();
+  }
+  return cachedRedirectPromise;
+}
+
 export function subscribeToOwnerAuth(callback: (user: User | null, isOwner: boolean) => void) {
   return onAuthStateChanged(auth, (user) => {
     callback(user, isOwnerUser(user));
   });
 }
 
-export async function signInOwnerWithGoogle(): Promise<{ ok: boolean; error?: string }> {
+export async function signInOwnerWithGoogle(options?: {
+  forceRedirect?: boolean;
+}): Promise<GoogleAuthActionResult> {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
+  await setPersistence(auth, browserLocalPersistence).catch(() => {});
+
+  if (options?.forceRedirect) {
+    try {
+      markGoogleRedirectPending();
+      await signInWithRedirect(auth, provider);
+      return { ok: true, redirected: true };
+    } catch (err) {
+      clearPendingGoogleRedirect();
+      return buildGoogleAuthErrorResult(err);
+    }
+  }
+
+  const isStandalonePwa =
+    typeof window !== 'undefined' &&
+    Boolean(
+      window.matchMedia?.('(display-mode: standalone)').matches ||
+        (navigator as Navigator & { standalone?: boolean }).standalone
+    );
+
   try {
     const result = await signInWithPopup(auth, provider);
     if (!isOwnerUser(result.user)) {
@@ -489,11 +621,34 @@ export async function signInOwnerWithGoogle(): Promise<{ ok: boolean; error?: st
     }
     return { ok: true };
   } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
     const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes('popup-closed-by-user')) {
-      return { ok: false, error: 'تم إلغاء نافذة تسجيل الدخول.' };
+
+    const shouldFallbackRedirect =
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment' ||
+      code === 'auth/web-storage-unsupported' ||
+      msg.includes('popup-blocked') ||
+      (isStandalonePwa &&
+        code !== 'auth/popup-closed-by-user' &&
+        code !== 'auth/unauthorized-domain' &&
+        code !== 'auth/network-request-failed');
+
+    if (shouldFallbackRedirect) {
+      try {
+        markGoogleRedirectPending();
+        await signInWithRedirect(auth, provider);
+        return { ok: true, redirected: true };
+      } catch (redirectErr) {
+        clearPendingGoogleRedirect();
+        return buildGoogleAuthErrorResult(redirectErr);
+      }
     }
-    return { ok: false, error: 'تعذر تسجيل الدخول عبر Google — تأكد من الاتصال بالإنترنت.' };
+
+    return buildGoogleAuthErrorResult(err);
   }
 }
 
@@ -696,17 +851,63 @@ export async function saveAccessControlPolicy(
 // CONNECTED DEVICES TRACKING & OWNER-CONTROLLED PER-DEVICE BLOCKING
 // =========================================================================
 
+const DEVICE_META_IDB_NAME = 'boq_device_meta_v1';
+const DEVICE_META_IDB_STORE = 'meta';
+let inMemoryDeviceId = '';
+
+function writeDeviceIdToIndexedDb(deviceId: string): void {
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    const req = indexedDB.open(DEVICE_META_IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const dbInst = req.result;
+      if (!dbInst.objectStoreNames.contains(DEVICE_META_IDB_STORE)) {
+        dbInst.createObjectStore(DEVICE_META_IDB_STORE);
+      }
+    };
+    req.onsuccess = () => {
+      try {
+        const dbInst = req.result;
+        const tx = dbInst.transaction(DEVICE_META_IDB_STORE, 'readwrite');
+        tx.objectStore(DEVICE_META_IDB_STORE).put(deviceId, DEVICE_ID_STORAGE_KEY);
+      } catch {
+        // ignore IDB write errors
+      }
+    };
+  } catch {
+    // ignore IDB errors
+  }
+}
+
+export function persistLocalDeviceId(deviceId: string): void {
+  if (!/^dev_[a-f0-9]{16}$/.test(deviceId)) return;
+  inMemoryDeviceId = deviceId;
+  try {
+    window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, deviceId);
+  } catch {
+    // ignore storage errors
+  }
+  writeDeviceIdToIndexedDb(deviceId);
+}
+
 export function getOrCreateLocalDeviceId(): string {
+  if (inMemoryDeviceId && /^dev_[a-f0-9]{16}$/.test(inMemoryDeviceId)) {
+    return inMemoryDeviceId;
+  }
   try {
     const existing = window.localStorage.getItem(DEVICE_ID_STORAGE_KEY);
     if (existing && /^dev_[a-f0-9]{16}$/.test(existing)) {
+      inMemoryDeviceId = existing;
+      writeDeviceIdToIndexedDb(existing);
       return existing;
     }
     const fresh = `dev_${generateRandomHex(8)}`;
-    window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, fresh);
+    persistLocalDeviceId(fresh);
     return fresh;
   } catch {
-    return `dev_${generateRandomHex(8)}`;
+    const fresh = `dev_${generateRandomHex(8)}`;
+    inMemoryDeviceId = fresh;
+    return fresh;
   }
 }
 
@@ -807,9 +1008,9 @@ export function formatEngineerGreeting(rawName: string): string {
   const clean = sanitizeDeviceUserName(rawName);
   if (!clean) return '';
   if (/^(م\s*\.|م\s*\/|المهندس|مهندس)\s*/.test(clean)) {
-    return `مرحبا ب ${clean}`;
+    return `مرحبا ${clean}`;
   }
-  return `مرحبا ب م. ${clean}`;
+  return `مرحبا م. ${clean}`;
 }
 
 export function getStoredDeviceUserName(): string {
@@ -967,11 +1168,100 @@ export async function lookupIpGreetingHint(): Promise<string> {
   }
 }
 
+let currentActiveProjectName = '';
+let activeProjectSyncTimer: number | null = null;
+let lastPublishedProjectName = '';
+
+function sanitizeProjectNameForPresence(name: string): string {
+  return name.trim().replace(/\s+/g, ' ').slice(0, 200);
+}
+
+export function setActiveProjectNameForPresence(projectName: string): void {
+  const clean = sanitizeProjectNameForPresence(projectName);
+  currentActiveProjectName = clean;
+  if (typeof window === 'undefined') return;
+  if (clean === lastPublishedProjectName) return;
+  if (activeProjectSyncTimer !== null) {
+    window.clearTimeout(activeProjectSyncTimer);
+  }
+  activeProjectSyncTimer = window.setTimeout(() => {
+    activeProjectSyncTimer = null;
+    if (loadCachedDeviceBlocked()) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    const deviceId = getOrCreateLocalDeviceId();
+    const storedName = getStoredDeviceUserName();
+    void updateDoc(doc(db, 'devices', deviceId), {
+      activeProjectName: currentActiveProjectName,
+      isOnline: document.visibilityState === 'visible',
+      lastSeenAt: serverTimestamp(),
+    })
+      .then(() => {
+        lastPublishedProjectName = currentActiveProjectName;
+      })
+      .catch(() => {});
+    if (storedName) {
+      void deriveUserAccountId(storedName)
+        .then((accountId) =>
+          updateDoc(doc(db, 'user_accounts', accountId), {
+            activeProjectName: currentActiveProjectName,
+            lastSeenAt: serverTimestamp(),
+          })
+        )
+        .catch(() => {});
+    }
+  }, 1500);
+}
+
+async function resolveReusableDeviceIdForAccount(params: {
+  accountId: string;
+  currentDeviceId: string;
+  deviceName: string;
+  safeIp: string;
+}): Promise<string> {
+  if (!params.accountId || !/^usr_[a-f0-9]{24}$/.test(params.accountId)) {
+    return params.currentDeviceId;
+  }
+  try {
+    const accSnap = await getDocFromServer(doc(db, 'user_accounts', params.accountId)).catch(() =>
+      getDoc(doc(db, 'user_accounts', params.accountId))
+    );
+    if (!accSnap.exists()) return params.currentDeviceId;
+    const accData = accSnap.data();
+    const candidateId = typeof accData.lastDeviceId === 'string' ? accData.lastDeviceId : '';
+    if (!candidateId || !/^dev_[a-f0-9]{16}$/.test(candidateId) || candidateId === params.currentDeviceId) {
+      return params.currentDeviceId;
+    }
+    const prevIp = sanitizeIpForFirestore(accData.lastIpAddress);
+    const prevDevName = typeof accData.lastDeviceName === 'string' ? accData.lastDeviceName : '';
+    const sameIp = Boolean(params.safeIp && prevIp && prevIp === params.safeIp);
+    const sameDeviceProfile =
+      prevDevName === params.deviceName ||
+      (prevDevName.split('·')[0]?.trim() &&
+        prevDevName.split('·')[0]?.trim() === params.deviceName.split('·')[0]?.trim());
+
+    if (!sameIp || !sameDeviceProfile) {
+      return params.currentDeviceId;
+    }
+
+    const candidateDevSnap = await getDoc(doc(db, 'devices', candidateId));
+    if (!candidateDevSnap.exists() || candidateDevSnap.data().isBlocked === true) {
+      return params.currentDeviceId;
+    }
+
+    // Adopt the existing device ID so repeated logins / Incognito / PWA tabs on the same device & IP never duplicate rows
+    persistLocalDeviceId(candidateId);
+    return candidateId;
+  } catch {
+    return params.currentDeviceId;
+  }
+}
+
 async function syncUserAccountRecord(params: {
   displayName: string;
   deviceId: string;
   deviceName: string;
   safeIp: string;
+  activityEvent?: 'login' | 'exit';
   passUpdate?: {
     salt: string;
     hash: string;
@@ -983,6 +1273,7 @@ async function syncUserAccountRecord(params: {
   if (!cleanName) return '';
   const accountId = await deriveUserAccountId(cleanName);
   const accRef = doc(db, 'user_accounts', accountId);
+  const projectLabel = currentActiveProjectName;
 
   try {
     const snap = await getDocFromServer(accRef).catch(() => getDoc(accRef));
@@ -997,8 +1288,10 @@ async function syncUserAccountRecord(params: {
         lastDeviceId: params.deviceId,
         lastDeviceName: params.deviceName,
         lastIpAddress: params.safeIp,
+        activeProjectName: projectLabel,
         createdAt: serverTimestamp(),
         lastSeenAt: serverTimestamp(),
+        lastLoginAt: serverTimestamp(),
       });
       if (params.passUpdate?.passwordChangedByUser) {
         await updateDoc(accRef, {
@@ -1009,6 +1302,7 @@ async function syncUserAccountRecord(params: {
           lastDeviceId: params.deviceId,
           lastDeviceName: params.deviceName,
           lastIpAddress: params.safeIp,
+          activeProjectName: projectLabel,
           lastSeenAt: serverTimestamp(),
         });
       }
@@ -1022,24 +1316,31 @@ async function syncUserAccountRecord(params: {
     }
 
     const existingIp = sanitizeIpForFirestore(accData.lastIpAddress);
+    const activityPatch: Record<string, unknown> = {
+      lastDeviceId: params.deviceId,
+      lastDeviceName: params.deviceName,
+      lastIpAddress: params.safeIp || existingIp,
+      activeProjectName:
+        projectLabel ||
+        (typeof accData.activeProjectName === 'string' ? accData.activeProjectName : ''),
+      lastSeenAt: serverTimestamp(),
+    };
+    if (params.activityEvent === 'login') {
+      activityPatch.lastLoginAt = serverTimestamp();
+    } else if (params.activityEvent === 'exit') {
+      activityPatch.lastExitAt = serverTimestamp();
+    }
+
     if (params.passUpdate?.passwordChangedByUser) {
       await updateDoc(accRef, {
+        ...activityPatch,
         passSalt: params.passUpdate.salt,
         passHash: params.passUpdate.hash,
         encryptedPass: params.passUpdate.encryptedPass,
         passwordChangedByUser: true,
-        lastDeviceId: params.deviceId,
-        lastDeviceName: params.deviceName,
-        lastIpAddress: params.safeIp || existingIp,
-        lastSeenAt: serverTimestamp(),
       });
     } else {
-      await updateDoc(accRef, {
-        lastDeviceId: params.deviceId,
-        lastDeviceName: params.deviceName,
-        lastIpAddress: params.safeIp || existingIp,
-        lastSeenAt: serverTimestamp(),
-      });
+      await updateDoc(accRef, activityPatch);
     }
     return accountId;
   } catch {
@@ -1065,21 +1366,31 @@ export async function syncDeviceLoginIdentity(
   ]);
   const safeIp = sanitizeIpForFirestore(resolvedIp || getStoredDeviceIp());
 
-  const deviceId = getOrCreateLocalDeviceId();
+  let deviceId = getOrCreateLocalDeviceId();
   const { deviceName, platform } = detectDeviceInfo();
-  const ref = doc(db, 'devices', deviceId);
 
   let accountId = '';
+  if (cleanName) {
+    accountId = await deriveUserAccountId(cleanName);
+    deviceId = await resolveReusableDeviceIdForAccount({
+      accountId,
+      currentDeviceId: deviceId,
+      deviceName,
+      safeIp,
+    });
+  }
+
+  const ref = doc(db, 'devices', deviceId);
+
   if (cleanName && !options?.isOwnerSession) {
     accountId = await syncUserAccountRecord({
       displayName: cleanName,
       deviceId,
       deviceName,
       safeIp,
+      activityEvent: 'login',
     });
     void syncIpGreetingHint(cleanName, safeIp);
-  } else if (cleanName) {
-    accountId = await deriveUserAccountId(cleanName);
   }
 
   try {
@@ -1094,8 +1405,10 @@ export async function syncDeviceLoginIdentity(
         ipAddress: safeIp,
         isBlocked: false,
         isOnline: true,
+        activeProjectName: currentActiveProjectName,
         createdAt: serverTimestamp(),
         lastSeenAt: serverTimestamp(),
+        lastLoginAt: serverTimestamp(),
       });
     } else {
       const data = snap.data();
@@ -1107,6 +1420,8 @@ export async function syncDeviceLoginIdentity(
         typeof data.userName === 'string' ? sanitizeDeviceUserName(data.userName) : '';
       const existingIp = sanitizeIpForFirestore(data.ipAddress);
       const existingAccId = typeof data.accountId === 'string' ? data.accountId : '';
+      const existingProj =
+        typeof data.activeProjectName === 'string' ? data.activeProjectName : '';
       await updateDoc(ref, {
         deviceName,
         platform,
@@ -1114,9 +1429,12 @@ export async function syncDeviceLoginIdentity(
         accountId: accountId || existingAccId,
         ipAddress: safeIp || existingIp,
         isOnline: true,
+        activeProjectName: currentActiveProjectName || existingProj,
         lastSeenAt: serverTimestamp(),
+        lastLoginAt: serverTimestamp(),
       });
     }
+    lastPublishedProjectName = currentActiveProjectName;
   } catch {
     // Offline or transient network issue — heartbeat will sync automatically once online
   }
@@ -1131,17 +1449,76 @@ export function registerAndWatchCurrentDevice(
 
   let disposed = false;
   let knownBlocked = loadCachedDeviceBlocked();
+  let lastOnlineState: boolean | null = null;
+  let unsubSnapshot: () => void = () => {};
 
-  const sendPresence = async (onlineFlag: boolean) => {
+  const attachSnapshot = (targetDeviceId: string) => {
+    unsubSnapshot();
+    unsubSnapshot = onSnapshot(
+      doc(db, 'devices', targetDeviceId),
+      (snap) => {
+        if (!snap.exists()) {
+          if (knownBlocked) {
+            knownBlocked = false;
+            saveCachedDeviceBlocked(false);
+            onBlockStatusChange(false);
+          }
+          return;
+        }
+        const data = snap.data();
+        const blockedNow = data.isBlocked === true;
+        knownBlocked = blockedNow;
+        saveCachedDeviceBlocked(blockedNow);
+        if (
+          data.passwordChangedByUser === true &&
+          typeof data.devicePassSalt === 'string' &&
+          data.devicePassSalt.length >= 16 &&
+          typeof data.devicePassHash === 'string' &&
+          data.devicePassHash.length >= 64
+        ) {
+          saveCachedDeviceCustomPass({
+            devicePassSalt: data.devicePassSalt,
+            devicePassHash: data.devicePassHash,
+            passwordChangedByUser: true,
+          });
+        } else if (data.passwordChangedByUser === false) {
+          clearCachedDeviceCustomPass();
+        }
+        onBlockStatusChange(blockedNow);
+      },
+      () => {
+        // Offline — retain cached block state
+      }
+    );
+  };
+
+  attachSnapshot(deviceId);
+
+  const sendPresence = async (onlineFlag: boolean, isStateTransition = false) => {
     if (disposed || knownBlocked) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     try {
       const storedName = getStoredDeviceUserName();
-      const accountId = storedName ? await deriveUserAccountId(storedName) : '';
       const resolvedIp = onlineFlag
         ? inMemoryPublicIp || (await fetchPublicIpAddress()) || getStoredDeviceIp()
         : inMemoryPublicIp || getStoredDeviceIp();
       const safeIp = sanitizeIpForFirestore(resolvedIp);
+
+      let activeDevId = getOrCreateLocalDeviceId();
+      const accountId = storedName ? await deriveUserAccountId(storedName) : '';
+
+      if (accountId && onlineFlag) {
+        const adoptedId = await resolveReusableDeviceIdForAccount({
+          accountId,
+          currentDeviceId: activeDevId,
+          deviceName,
+          safeIp,
+        });
+        if (adoptedId !== activeDevId) {
+          activeDevId = adoptedId;
+          attachSnapshot(activeDevId);
+        }
+      }
 
       if (accountId) {
         try {
@@ -1158,11 +1535,17 @@ export function registerAndWatchCurrentDevice(
         }
       }
 
-      const snap = await getDoc(ref);
+      const activeRef = activeDevId === deviceId ? ref : doc(db, 'devices', activeDevId);
+      const snap = await getDoc(activeRef);
       if (disposed) return;
+
+      const transitioningToOnline = onlineFlag && (lastOnlineState === null || lastOnlineState === false);
+      const transitioningToOffline = !onlineFlag && (lastOnlineState === true || isStateTransition);
+      lastOnlineState = onlineFlag;
+
       if (!snap.exists()) {
         if (!onlineFlag) return;
-        await setDoc(ref, {
+        await setDoc(activeRef, {
           deviceName,
           platform,
           customLabel: '',
@@ -1171,8 +1554,10 @@ export function registerAndWatchCurrentDevice(
           ipAddress: safeIp,
           isBlocked: false,
           isOnline: true,
+          activeProjectName: currentActiveProjectName,
           createdAt: serverTimestamp(),
           lastSeenAt: serverTimestamp(),
+          lastLoginAt: serverTimestamp(),
         });
       } else {
         const data = snap.data();
@@ -1186,76 +1571,65 @@ export function registerAndWatchCurrentDevice(
           typeof data.userName === 'string' ? sanitizeDeviceUserName(data.userName) : '';
         const existingIp = sanitizeIpForFirestore(data.ipAddress);
         const existingAccId = typeof data.accountId === 'string' ? data.accountId : '';
-        await updateDoc(ref, {
+        const existingProj =
+          typeof data.activeProjectName === 'string' ? data.activeProjectName : '';
+
+        const updatePayload: Record<string, unknown> = {
           deviceName,
           platform,
           userName: storedName || existingName,
           accountId: accountId || existingAccId,
           ipAddress: safeIp || existingIp,
           isOnline: onlineFlag,
+          activeProjectName: currentActiveProjectName || existingProj,
           lastSeenAt: serverTimestamp(),
-        });
+        };
+        if (transitioningToOnline || !data.lastLoginAt) {
+          updatePayload.lastLoginAt = serverTimestamp();
+        }
+        if (transitioningToOffline) {
+          updatePayload.lastExitAt = serverTimestamp();
+        }
+        await updateDoc(activeRef, updatePayload);
       }
+
+      if (accountId && (transitioningToOnline || transitioningToOffline)) {
+        const accPatch: Record<string, unknown> = {
+          lastDeviceId: activeDevId,
+          lastDeviceName: deviceName,
+          lastIpAddress: safeIp,
+          activeProjectName: currentActiveProjectName,
+          lastSeenAt: serverTimestamp(),
+        };
+        if (transitioningToOnline) accPatch.lastLoginAt = serverTimestamp();
+        if (transitioningToOffline) accPatch.lastExitAt = serverTimestamp();
+        void updateDoc(doc(db, 'user_accounts', accountId), accPatch).catch(() => {});
+      }
+      lastPublishedProjectName = currentActiveProjectName;
     } catch {
       // Offline or blocked by security rules — safely ignore without crashing offline BOQ work
     }
   };
 
-  void sendPresence(true);
-
-  const unsubSnapshot = onSnapshot(
-    ref,
-    (snap) => {
-      if (!snap.exists()) {
-        if (knownBlocked) {
-          knownBlocked = false;
-          saveCachedDeviceBlocked(false);
-          onBlockStatusChange(false);
-        }
-        return;
-      }
-      const data = snap.data();
-      const blockedNow = data.isBlocked === true;
-      knownBlocked = blockedNow;
-      saveCachedDeviceBlocked(blockedNow);
-      if (
-        data.passwordChangedByUser === true &&
-        typeof data.devicePassSalt === 'string' &&
-        data.devicePassSalt.length >= 16 &&
-        typeof data.devicePassHash === 'string' &&
-        data.devicePassHash.length >= 64
-      ) {
-        saveCachedDeviceCustomPass({
-          devicePassSalt: data.devicePassSalt,
-          devicePassHash: data.devicePassHash,
-          passwordChangedByUser: true,
-        });
-      } else if (data.passwordChangedByUser === false) {
-        clearCachedDeviceCustomPass();
-      }
-      onBlockStatusChange(blockedNow);
-    },
-    () => {
-      // Offline — retain cached block state
-    }
-  );
+  void sendPresence(true, true);
 
   const heartbeatInterval = window.setInterval(() => {
     if (document.visibilityState === 'visible') {
-      void sendPresence(true);
+      void sendPresence(true, false);
     }
   }, 60_000);
 
   const handleVisibility = () => {
-    void sendPresence(document.visibilityState === 'visible');
+    const visible = document.visibilityState === 'visible';
+    void sendPresence(visible, true);
   };
 
   const handlePageHide = () => {
-    void sendPresence(false);
+    void sendPresence(false, true);
   };
 
   const handleOnline = () => {
-    void sendPresence(true);
+    void sendPresence(true, true);
   };
 
   document.addEventListener('visibilitychange', handleVisibility);
@@ -1341,6 +1715,8 @@ export function subscribeToConnectedDevices(
           const data = d.data();
           const lastSeenMs = timestampToMs(data.lastSeenAt);
           const createdMs = timestampToMs(data.createdAt);
+          const lastLoginMs = timestampToMs(data.lastLoginAt) || createdMs;
+          const lastExitMs = timestampToMs(data.lastExitAt);
           const isBlocked = data.isBlocked === true;
           const isOnline = data.isOnline === true;
           // Consider truly live if isOnline && heartbeat within last 3 minutes
@@ -1370,8 +1746,12 @@ export function subscribeToConnectedDevices(
             decryptedDevicePass,
             isBlocked,
             isOnline,
+            activeProjectName:
+              typeof data.activeProjectName === 'string' ? data.activeProjectName : '',
             createdMs,
             lastSeenMs,
+            lastLoginMs,
+            lastExitMs,
             isCurrentlyConnected,
           };
         })
@@ -1447,8 +1827,12 @@ export function subscribeToUserAccounts(
             lastDeviceId: typeof data.lastDeviceId === 'string' ? data.lastDeviceId : '',
             lastDeviceName: typeof data.lastDeviceName === 'string' ? data.lastDeviceName : '',
             lastIpAddress: typeof data.lastIpAddress === 'string' ? data.lastIpAddress : '',
+            activeProjectName:
+              typeof data.activeProjectName === 'string' ? data.activeProjectName : '',
             createdMs: timestampToMs(data.createdAt),
             lastSeenMs: timestampToMs(data.lastSeenAt),
+            lastLoginMs: timestampToMs(data.lastLoginAt) || timestampToMs(data.createdAt),
+            lastExitMs: timestampToMs(data.lastExitAt),
           };
         })
       );
@@ -3009,7 +3393,7 @@ export async function ensureCurrentDeviceReadyForSync(): Promise<
   }
 
   try {
-    const deviceId = getOrCreateLocalDeviceId();
+    let deviceId = getOrCreateLocalDeviceId();
     const { deviceName, platform } = detectDeviceInfo();
     const storedName = getStoredDeviceUserName();
     const resolvedIp =
@@ -3023,6 +3407,13 @@ export async function ensureCurrentDeviceReadyForSync(): Promise<
 
     let accountId = '';
     if (storedName) {
+      const derivedAcc = await deriveUserAccountId(storedName);
+      deviceId = await resolveReusableDeviceIdForAccount({
+        accountId: derivedAcc,
+        currentDeviceId: deviceId,
+        deviceName,
+        safeIp,
+      });
       accountId = await syncUserAccountRecord({
         displayName: storedName,
         deviceId,
@@ -3047,8 +3438,10 @@ export async function ensureCurrentDeviceReadyForSync(): Promise<
         ipAddress: safeIp,
         isBlocked: false,
         isOnline: true,
+        activeProjectName: currentActiveProjectName,
         createdAt: serverTimestamp(),
         lastSeenAt: serverTimestamp(),
+        lastLoginAt: serverTimestamp(),
       });
       return {
         ready: true,

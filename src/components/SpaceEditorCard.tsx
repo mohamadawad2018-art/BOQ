@@ -32,6 +32,7 @@ import {
   DOOR_TYPE_LABELS,
   formatNum,
   isBathroomSpaceType,
+  isCeramicFloorMandatorySpaceType,
   resolveDefaultSkirtingEnabled,
   resolveEffectiveSubRooms,
   round2,
@@ -1008,50 +1009,73 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
             <div className="space-y-4">
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <span className="text-xs font-medium text-slate-400 block">
-                    تشطيبات الأرضيات والجدران
-                  </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-slate-400">
+                      تشطيبات الأرضيات والجدران
+                    </span>
+                    {isCeramicFloorMandatorySpaceType(space.spaceType) && (
+                      <span className="text-[11px] font-semibold text-emerald-300">
+                        أرضية الحمامات والخلاءات والبوفيه تُحسب تلقائياً ضمن سيراميك أرضيات
+                      </span>
+                    )}
+                  </div>
                   <div className="flex flex-wrap gap-2">
                     {[
                       { key: 'floorGrinding' as const, label: 'جلي أرضيات' },
-                      { key: 'floorCeramic' as const, label: 'أرضيات سيراميك' },
+                      { key: 'floorCeramic' as const, label: 'سيراميك أرضيات' },
                       { key: 'floorTiles' as const, label: 'توريد بلاط' },
                       { key: 'floorGranite' as const, label: 'توريد غرانيت' },
                       { key: 'wallPaint' as const, label: 'دهان جدران' },
                       { key: 'wallCeramic' as const, label: 'سيراميك جدران' },
                       { key: 'wallFullPlaster' as const, label: 'طينة كامل الجدران' },
-                    ].map((toggle) => {
-                      const active = Boolean(space[toggle.key]);
-                      const handleToggle = () => {
-                        if (toggle.key === 'floorGranite' && !active) {
-                          update({ floorGranite: true, floorGrinding: false, floorTiles: false });
-                          return;
-                        }
-                        if (toggle.key === 'floorTiles' && !active) {
-                          update({ floorTiles: true, floorGranite: false });
-                          return;
-                        }
-                        if (toggle.key === 'floorGrinding' && !active) {
-                          update({ floorGrinding: true, floorGranite: false });
-                          return;
-                        }
-                        update({ [toggle.key]: !active });
-                      };
-                      return (
-                        <button
-                          key={toggle.key}
-                          type="button"
-                          onClick={handleToggle}
-                          className={`min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap ${
-                            active
-                              ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-300'
-                              : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200'
-                          }`}
-                        >
-                          {toggle.label}
-                        </button>
-                      );
-                    })}
+                    ]
+                      .filter(
+                        (toggle) =>
+                          !(
+                            isCeramicFloorMandatorySpaceType(space.spaceType) &&
+                            toggle.key === 'floorTiles'
+                          )
+                      )
+                      .map((toggle) => {
+                        const mandatoryCeramic = isCeramicFloorMandatorySpaceType(space.spaceType);
+                        const active =
+                          toggle.key === 'floorCeramic' && mandatoryCeramic
+                            ? Boolean(space.floorCeramic || space.floorTiles)
+                            : Boolean(space[toggle.key]);
+                        const handleToggle = () => {
+                          if (toggle.key === 'floorCeramic' && mandatoryCeramic) {
+                            update({ floorCeramic: !active, floorTiles: false });
+                            return;
+                          }
+                          if (toggle.key === 'floorGranite' && !active) {
+                            update({ floorGranite: true, floorGrinding: false, floorTiles: false });
+                            return;
+                          }
+                          if (toggle.key === 'floorTiles' && !active) {
+                            update({ floorTiles: true, floorGranite: false });
+                            return;
+                          }
+                          if (toggle.key === 'floorGrinding' && !active) {
+                            update({ floorGrinding: true, floorGranite: false });
+                            return;
+                          }
+                          update({ [toggle.key]: !active });
+                        };
+                        return (
+                          <button
+                            key={toggle.key}
+                            type="button"
+                            onClick={handleToggle}
+                            className={`min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap ${
+                              active
+                                ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-300'
+                                : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                            }`}
+                          >
+                            {toggle.label}
+                          </button>
+                        );
+                      })}
 
                     <button
                       type="button"
@@ -1115,8 +1139,10 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                 </div>
               </div>
 
-              {/* Floor Tile Repair Percentage (appears when BOTH جلي أرضيات and توريد بلاط are active) */}
-              {space.floorGrinding && space.floorTiles && (
+              {/* Floor Tile Repair Percentage (appears when BOTH جلي أرضيات and توريد بلاط are active on non-ceramic-mandatory spaces) */}
+              {!isCeramicFloorMandatorySpaceType(space.spaceType) &&
+                space.floorGrinding &&
+                space.floorTiles && (
                 <div className="rounded-xl bg-emerald-500/5 border border-emerald-500/35 p-3.5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>

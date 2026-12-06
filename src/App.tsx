@@ -17,12 +17,14 @@ import {
   Plus,
   RotateCcw,
   Settings2,
+  Sparkles,
   Sun,
   Table2,
   Trash2,
   Upload,
   UserCog,
   Wrench,
+  X,
 } from 'lucide-react';
 import { BlockCard } from './components/BlockCard';
 import { BOQSummaryView } from './components/BOQSummaryView';
@@ -49,18 +51,22 @@ import { exportBlockToExcel, exportProjectToExcel } from './services/excelExport
 import {
   type AppAccessState,
   captureInviteTokenFromUrl,
+  clearPendingGoogleRedirect,
   fetchAccessControlFromServer,
   fetchActiveInviteLinkFromServer,
   fetchCurrentDeviceBlockedFromServer,
   fetchPersonalPassStatusFromServer,
   formatEngineerGreeting,
   getStoredDeviceUserName,
+  hasPendingGoogleRedirect,
   type InviteLinkGateInfo,
   loadCachedAccessState,
   loadCachedDeviceBlocked,
   type PasscodeVerificationResult,
   registerAndWatchCurrentDevice,
+  resolveOwnerGoogleRedirect,
   saveStoredInviteToken,
+  setActiveProjectNameForPresence,
   subscribeToAccessControl,
   subscribeToActiveInviteLink,
   subscribeToOwnerAuth,
@@ -155,6 +161,7 @@ export default function App() {
     linkToken?: string;
   } | null>(() => loadPersistedUnlockSession(accessState, isDeviceBlocked, activeInviteToken));
   const [revokedNotice, setRevokedNotice] = useState<string | null>(null);
+  const [showWelcomeBanner, setShowWelcomeBanner] = useState(true);
   const [confirmState, setConfirmState] = useState<{
     open: boolean;
     title: string;
@@ -174,6 +181,8 @@ export default function App() {
   const secretTapTimerRef = useRef<number | null>(null);
   const unlockedSessionRef = useRef(unlockedSession);
   const activeInviteTokenRef = useRef(activeInviteToken);
+  const accessStateRef = useRef(accessState);
+  accessStateRef.current = accessState;
   const initialWorkspaceRef = useRef(workspace);
   const didMutateWorkspaceRef = useRef(false);
   const hasCompletedMountRecoveryRef = useRef(false);
@@ -300,6 +309,35 @@ export default function App() {
   useEffect(() => {
     const unsubAuth = subscribeToOwnerAuth((_user, ownerFlag) => {
       setIsFirebaseOwner(ownerFlag);
+      if (ownerFlag && hasPendingGoogleRedirect()) {
+        clearPendingGoogleRedirect();
+        setRevokedNotice(null);
+        setUnlockedSession({
+          mode: 'owner',
+          version: accessStateRef.current.passcodeVersion,
+        });
+        setOwnerLoginOpen(false);
+        setShowWelcomeBanner(true);
+        setActiveTab('passwords');
+        showToast('تم تسجيل دخول المالك عبر Google بنجاح');
+      }
+    });
+    void resolveOwnerGoogleRedirect().then((res) => {
+      if (!res) return;
+      if (res.ok) {
+        setRevokedNotice(null);
+        setUnlockedSession({
+          mode: 'owner',
+          version: accessStateRef.current.passcodeVersion,
+        });
+        setOwnerLoginOpen(false);
+        setShowWelcomeBanner(true);
+        setActiveTab('passwords');
+        showToast('تم تسجيل دخول المالك عبر Google بنجاح');
+      } else {
+        setOwnerLoginOpen(true);
+        showToast(res.error || 'تعذر تسجيل الدخول عبر Google');
+      }
     });
     const unsubAccess = subscribeToAccessControl((nextState) => {
       setAccessState(nextState);
@@ -491,6 +529,10 @@ export default function App() {
   const priceRegistry = workspace.priceRegistry || createDefaultPriceRegistry();
   const priceHistory = workspace.priceHistory || [];
   const effectiveUnitPrices = getEffectiveUnitPrices(activeProject, priceRegistry);
+
+  useEffect(() => {
+    setActiveProjectNameForPresence(activeProject?.name || '');
+  }, [activeProject?.name]);
 
   const updateActiveProject = (updater: (project: Project) => Project) => {
     setWorkspace((prev) => ({
@@ -1226,6 +1268,7 @@ export default function App() {
 
   const handlePasscodeUnlocked = (result: PasscodeVerificationResult) => {
     setRevokedNotice(null);
+    setShowWelcomeBanner(true);
     const mode = result.mode || 'global';
     const activeUserName = (result.userName || getStoredDeviceUserName()).trim();
     if (activeUserName) {
@@ -1251,6 +1294,7 @@ export default function App() {
 
   const handleOwnerLoginSuccess = () => {
     setRevokedNotice(null);
+    setShowWelcomeBanner(true);
     setUnlockedSession({
       mode: 'owner',
       version: accessState.passcodeVersion,
@@ -1464,7 +1508,7 @@ export default function App() {
             </div>
           </div>
         </div>
-        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-4 sm:gap-8 px-4 sm:px-6">
+        <div className="mx-auto flex min-h-[56px] max-w-7xl items-center justify-between gap-2 sm:gap-6 px-3 sm:px-6 py-1.5">
           {/* Zone 1: Brand + permanent ownership attribution across all main screens (5 rapid taps reveals hidden Owner Gate) */}
           <button
             type="button"
@@ -1477,7 +1521,7 @@ export default function App() {
             <div className="text-sm sm:text-base font-bold tracking-tight text-slate-100 leading-tight truncate">
               حصر الكميات
             </div>
-            <div className="text-[10px] font-medium text-cyan-400/90 leading-tight truncate max-w-[180px] sm:max-w-[260px]">
+            <div className="text-[10px] font-medium text-cyan-400/90 leading-tight truncate max-w-[140px] sm:max-w-[260px]">
               {accessState.ownerSignature}
             </div>
           </button>
@@ -1578,31 +1622,63 @@ export default function App() {
           </nav>
 
           {/* Zone 3: Primary action + Profile Edit button in header */}
-          <div className="shrink-0 flex items-center gap-2">
+          <div className="shrink-0 flex items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => setProfileModalOpen(true)}
-              className="inline-flex items-center gap-1.5 min-h-[40px] rounded-xl border border-cyan-500/40 bg-cyan-500/12 px-2.5 sm:px-3 py-2 text-xs font-bold text-cyan-300 hover:bg-cyan-500/20 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 min-h-[44px] rounded-xl border border-cyan-500/40 bg-cyan-500/12 px-2.5 sm:px-3 py-2 text-xs font-bold text-cyan-300 hover:bg-cyan-500/20 transition-colors whitespace-nowrap shrink-0"
               title="تعديل الملف الشخصي"
             >
               <UserCog className="h-4 w-4" />
               <span className="hidden sm:inline">تعديل الملف الشخصي</span>
-              <span className="sm:hidden">الملف الشخصي</span>
+              <span className="sm:hidden">الملف</span>
             </button>
             <button
               type="button"
               onClick={() => handleExportProjectExcel(activeProject)}
-              className="inline-flex items-center gap-2 min-h-[40px] rounded-xl bg-emerald-600 hover:bg-emerald-500 px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-bold text-white shadow-[0_0_20px_-6px_rgba(16,185,129,0.7)] transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 sm:gap-2 min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 px-3 sm:px-4 py-2 text-xs sm:text-sm font-bold text-white shadow-[0_0_20px_-6px_rgba(16,185,129,0.7)] transition-colors whitespace-nowrap shrink-0"
             >
               <FileSpreadsheet className="h-4 w-4" />
-              <span>تصدير ملف Excel</span>
+              <span className="hidden sm:inline">تصدير ملف Excel</span>
+              <span className="sm:hidden">Excel</span>
             </button>
           </div>
         </div>
       </header>
 
       {/* Main Content Container */}
-      <main className="mx-auto max-w-7xl px-3.5 sm:px-6 pt-4 sm:pt-5 space-y-5">
+      <main className="mx-auto max-w-7xl px-3 sm:px-6 pt-3.5 sm:pt-5 space-y-4 sm:space-y-5">
+        {/* Startup Greeting Banner: بسم الله الرحمن الرحيم + مرحبا م. فلان الفلاني */}
+        {showWelcomeBanner && (
+          <section className="rounded-2xl bg-[#111827] border border-emerald-500/35 px-4 py-3 flex items-center justify-between gap-3 shadow-[0_0_24px_-14px_rgba(16,185,129,0.45)]">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-400">
+                <Sparkles className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-xs sm:text-sm font-bold text-emerald-300">
+                  بسم الله الرحمن الرحيم
+                </div>
+                <div className="text-sm sm:text-base font-bold text-slate-100 truncate">
+                  {deviceUserName
+                    ? formatEngineerGreeting(deviceUserName)
+                    : isOwner
+                    ? 'مرحبا م. محمد عواد — أهلاً بك في نظام حصر الكميات الهندسي'
+                    : 'مرحباً بك في نظام حصر الكميات الهندسي'}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowWelcomeBanner(false)}
+              aria-label="إغلاق رسالة الترحيب"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-800 bg-[#0b0f19] text-slate-400 hover:text-slate-100 transition-colors"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </section>
+        )}
+
         {/* Compact Mobile-First Project & Quick Actions Bar */}
         {activeTab !== 'registry' &&
           activeTab !== 'passwords' &&
@@ -1648,7 +1724,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setResetModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 min-h-[40px] rounded-xl border border-emerald-500/40 bg-emerald-500/12 px-3 text-xs font-bold text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 min-h-[44px] rounded-xl border border-emerald-500/40 bg-emerald-500/12 px-3 text-xs font-bold text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   <span>مشروع جديد</span>
@@ -1659,7 +1735,7 @@ export default function App() {
                   onClick={() => setToolsExpanded((v) => !v)}
                   aria-label="نسخ احتياطي وأدوات"
                   title="نسخ احتياطي وأدوات"
-                  className={`inline-flex items-center gap-1.5 min-h-[40px] rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  className={`inline-flex items-center gap-1.5 min-h-[44px] rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
                     toolsExpanded
                       ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-300'
                       : 'border-slate-800 bg-[#0b0f19] text-slate-300 hover:border-slate-700'
@@ -1997,12 +2073,14 @@ export default function App() {
 
       {/* Mobile Bottom Navigation Bar */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-slate-800/90 bg-[#0b0f19]/95 backdrop-blur-md pb-safe">
-        <div className="flex items-center overflow-x-auto h-14 px-1">
+        <div className="flex items-center overflow-x-auto h-16 px-1 gap-0.5">
           <button
             type="button"
             onClick={() => setActiveTab('survey')}
-            className={`flex flex-col items-center justify-center gap-0.5 h-full flex-1 min-w-[54px] transition-colors ${
-              activeTab === 'survey' ? 'text-emerald-400' : 'text-slate-400'
+            className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl flex-1 min-w-[58px] px-1 transition-colors ${
+              activeTab === 'survey'
+                ? 'bg-emerald-500/12 text-emerald-400'
+                : 'text-slate-400'
             }`}
           >
             <ClipboardList className="h-5 w-5" />
@@ -2012,8 +2090,10 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('summary')}
-            className={`flex flex-col items-center justify-center gap-0.5 h-full flex-1 min-w-[54px] transition-colors ${
-              activeTab === 'summary' ? 'text-emerald-400' : 'text-slate-400'
+            className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl flex-1 min-w-[58px] px-1 transition-colors ${
+              activeTab === 'summary'
+                ? 'bg-emerald-500/12 text-emerald-400'
+                : 'text-slate-400'
             }`}
           >
             <Table2 className="h-5 w-5" />
@@ -2023,8 +2103,10 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('pricing')}
-            className={`flex flex-col items-center justify-center gap-0.5 h-full flex-1 min-w-[54px] transition-colors ${
-              activeTab === 'pricing' ? 'text-emerald-400' : 'text-slate-400'
+            className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl flex-1 min-w-[58px] px-1 transition-colors ${
+              activeTab === 'pricing'
+                ? 'bg-emerald-500/12 text-emerald-400'
+                : 'text-slate-400'
             }`}
           >
             <Calculator className="h-5 w-5" />
@@ -2034,8 +2116,10 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('mechanics')}
-            className={`flex flex-col items-center justify-center gap-0.5 h-full flex-1 min-w-[54px] transition-colors ${
-              activeTab === 'mechanics' ? 'text-cyan-400' : 'text-slate-400'
+            className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl flex-1 min-w-[58px] px-1 transition-colors ${
+              activeTab === 'mechanics'
+                ? 'bg-cyan-500/12 text-cyan-400'
+                : 'text-slate-400'
             }`}
           >
             <Wrench className="h-5 w-5" />
@@ -2045,8 +2129,10 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('photos')}
-            className={`flex flex-col items-center justify-center gap-0.5 h-full flex-1 min-w-[54px] transition-colors ${
-              activeTab === 'photos' ? 'text-cyan-400' : 'text-slate-400'
+            className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl flex-1 min-w-[58px] px-1 transition-colors ${
+              activeTab === 'photos'
+                ? 'bg-cyan-500/12 text-cyan-400'
+                : 'text-slate-400'
             }`}
           >
             <Images className="h-5 w-5" />
@@ -2058,8 +2144,10 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('registry')}
-            className={`flex flex-col items-center justify-center gap-0.5 h-full flex-1 min-w-[54px] transition-colors ${
-              activeTab === 'registry' ? 'text-cyan-400' : 'text-slate-400'
+            className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl flex-1 min-w-[58px] px-1 transition-colors ${
+              activeTab === 'registry'
+                ? 'bg-cyan-500/12 text-cyan-400'
+                : 'text-slate-400'
             }`}
           >
             <Archive className="h-5 w-5" />
@@ -2071,7 +2159,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setTrashOpen(true)}
-            className="flex flex-col items-center justify-center gap-0.5 h-full flex-1 min-w-[52px] text-slate-400 hover:text-slate-200 transition-colors"
+            className="flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl flex-1 min-w-[54px] px-1 text-slate-400 hover:text-slate-200 transition-colors"
           >
             <Trash2 className="h-5 w-5" />
             <span className="text-[10px] font-semibold">
@@ -2083,8 +2171,10 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveTab('passwords')}
-              className={`flex flex-col items-center justify-center gap-0.5 h-full flex-1 min-w-[56px] transition-colors ${
-                activeTab === 'passwords' ? 'text-amber-400' : 'text-amber-400/75'
+              className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl flex-1 min-w-[60px] px-1 transition-colors ${
+                activeTab === 'passwords'
+                  ? 'bg-amber-500/12 text-amber-400'
+                  : 'text-amber-400/75'
               }`}
             >
               <KeyRound className="h-5 w-5" />
