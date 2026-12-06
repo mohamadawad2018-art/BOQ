@@ -1,9 +1,64 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import { execFile } from 'child_process';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
-import {VitePWA} from 'vite-plugin-pwa';
+import { defineConfig } from 'vite';
+import { VitePWA } from 'vite-plugin-pwa';
+
+function readAppOfflineVersion(rootDir: string): string {
+  try {
+    const src = fs.readFileSync(path.resolve(rootDir, 'src/services/firebaseService.ts'), 'utf8');
+    const match = src.match(/APP_OFFLINE_VERSION\s*=\s*['"]([^'"]+)['"]/);
+    return match?.[1] || '2.1';
+  } catch {
+    return '2.1';
+  }
+}
+
+function getLatestMtimeMs(targetPath: string): number {
+  if (!fs.existsSync(targetPath)) return 0;
+  const stat = fs.statSync(targetPath);
+  if (!stat.isDirectory()) return stat.mtimeMs;
+  let maxMs = stat.mtimeMs;
+  for (const entry of fs.readdirSync(targetPath, { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === '.git') continue;
+    const childMs = getLatestMtimeMs(path.join(targetPath, entry.name));
+    if (childMs > maxMs) maxMs = childMs;
+  }
+  return maxMs;
+}
+
+let pendingStandaloneBuild: Promise<void> | null = null;
+
+function ensureFreshStandaloneHtml(rootDir: string): Promise<string> {
+  const outPath = path.resolve(rootDir, 'dist/BOQ-Offline-App.html');
+  const latestSrcMs = Math.max(
+    getLatestMtimeMs(path.resolve(rootDir, 'src')),
+    getLatestMtimeMs(path.resolve(rootDir, 'public')),
+    getLatestMtimeMs(path.resolve(rootDir, 'index.html')),
+    getLatestMtimeMs(path.resolve(rootDir, 'vite.config.ts'))
+  );
+  const outMs = fs.existsSync(outPath) ? fs.statSync(outPath).mtimeMs : 0;
+
+  if (outMs > 0 && outMs >= latestSrcMs) {
+    return Promise.resolve(outPath);
+  }
+
+  if (!pendingStandaloneBuild) {
+    const viteBin = path.resolve(rootDir, 'node_modules/vite/bin/vite.js');
+    pendingStandaloneBuild = new Promise<void>((resolve, reject) => {
+      execFile(process.execPath, [viteBin, 'build'], { cwd: rootDir }, (err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    }).finally(() => {
+      pendingStandaloneBuild = null;
+    });
+  }
+
+  return pendingStandaloneBuild.then(() => outPath);
+}
 
 export default defineConfig(() => {
   return {
@@ -12,12 +67,19 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        includeAssets: [
+          'icon.svg',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
+        ],
         manifest: {
           id: '/',
           name: 'حصر الكميات الهندسي - BOQ',
           short_name: 'حصر BOQ',
-          description: 'تطبيق حصر كميات ميداني يعمل بدون إنترنت لمشاريع تأهيل الأبنية مع تصدير Excel RTL.',
+          description:
+            'تطبيق حصر كميات ميداني يعمل بدون إنترنت تماماً لمشاريع تأهيل الأبنية مع تصدير Excel RTL.',
           theme_color: '#0b0f19',
           background_color: '#0b0f19',
           display: 'standalone',
@@ -53,40 +115,12 @@ export default defineConfig(() => {
           clientsClaim: true,
           cleanupOutdatedCaches: true,
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/BOQ-Offline-App\.html/],
           ignoreURLParametersMatching: [/.*/],
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,json}'],
-          runtimeCaching: [
-            {
-              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'google-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'gstatic-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-          ],
+          globIgnores: ['**/BOQ-Offline-App.html'],
+          runtimeCaching: [],
         },
         devOptions: {
           enabled: true,
@@ -94,6 +128,91 @@ export default defineConfig(() => {
           navigateFallback: 'index.html',
         },
       }),
+      // Generates dist/BOQ-Offline-App.html on build AND serves it on /BOQ-Offline-App.html in dev mode
+      // so the owner can download the single self-contained offline file with 1 click anytime.
+      {
+        name: 'generate-standalone-offline-html',
+        configureServer(server) {
+          server.middlewares.use('/BOQ-Offline-App.html', (_req, res, next) => {
+            void ensureFreshStandaloneHtml(__dirname)
+              .then((filePath) => {
+                if (!fs.existsSync(filePath)) {
+                  next();
+                  return;
+                }
+                const html = fs.readFileSync(filePath, 'utf8');
+                const appVersion = readAppOfflineVersion(__dirname);
+                res.statusCode = 200;
+                res.setHeader('Content-Type', 'text/html; charset=utf-8');
+                res.setHeader(
+                  'Content-Disposition',
+                  `attachment; filename="BOQ-Offline-v${appVersion}.html"`
+                );
+                res.setHeader('Cache-Control', 'no-store');
+                res.end(html);
+              })
+              .catch((err) => {
+                res.statusCode = 500;
+                res.end(err instanceof Error ? err.message : 'Build failed');
+              });
+          });
+        },
+        closeBundle(error?: Error): void {
+          if (error) return;
+          const distDir = path.resolve(__dirname, 'dist');
+          const indexHtmlPath = path.join(distDir, 'index.html');
+          if (!fs.existsSync(indexHtmlPath)) return;
+
+          let html = fs.readFileSync(indexHtmlPath, 'utf8');
+
+          // Inline SVG favicon as base64 data URI and strip external file/manifest references
+          const svgIconPath = path.join(distDir, 'icon.svg');
+          if (fs.existsSync(svgIconPath)) {
+            const svgB64 = fs.readFileSync(svgIconPath).toString('base64');
+            html = html.replace(
+              /<link[^>]+rel=["']icon["'][^>]*>/gi,
+              `<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,${svgB64}" />`
+            );
+          } else {
+            html = html.replace(/<link[^>]+rel=["']icon["'][^>]*>/gi, '');
+          }
+          html = html.replace(/<link[^>]+rel=["'](apple-touch-icon|manifest|modulepreload)["'][^>]*>/gi, '');
+          html = html.replace(/<script[^>]+id=["']vite-plugin-pwa:register-sw["'][^>]*><\/script>/gi, '');
+
+          // Inline CSS stylesheets
+          html = html.replace(
+            /<link[^>]+rel=["']stylesheet["'][^>]+href=["']([^"']+)["'][^>]*>/gi,
+            (match, href: string) => {
+              const relPath = href.replace(/^\//, '');
+              const cssPath = path.join(distDir, relPath);
+              if (!fs.existsSync(cssPath)) return match;
+              const cssContent = fs.readFileSync(cssPath, 'utf8').replace(/<\/style/gi, '\\3C/style');
+              return `<style>\n${cssContent}\n</style>`;
+            }
+          );
+
+          // Extract and inline JS module scripts safely, placing them right before </body>
+          const inlinedScripts: string[] = [];
+          html = html.replace(
+            /<script([^>]*)src=["']([^"']+)["']([^>]*)><\/script>/gi,
+            (match, _before: string, src: string) => {
+              const relPath = src.replace(/^\//, '');
+              const jsPath = path.join(distDir, relPath);
+              if (!fs.existsSync(jsPath)) return match;
+              const jsContent = fs.readFileSync(jsPath, 'utf8').replace(/<\/script/gi, '\\x3C/script');
+              inlinedScripts.push(`<script type="module">\n${jsContent}\n</script>`);
+              return '';
+            }
+          );
+
+          if (inlinedScripts.length > 0) {
+            const scriptBlock = `${inlinedScripts.join('\n')}\n</body>`;
+            html = html.replace('</body>', () => scriptBlock);
+          }
+
+          fs.writeFileSync(path.join(distDir, 'BOQ-Offline-App.html'), html, 'utf8');
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
@@ -108,7 +227,7 @@ export default defineConfig(() => {
           const srcAssets = path.resolve(__dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+            fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
           }
         },
       },

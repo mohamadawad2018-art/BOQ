@@ -2,22 +2,22 @@ export const XLSX_MIME_TYPE =
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 /**
- * Saves an in-memory .xlsx workbook buffer completely offline on Mobile (Android/iOS PWA & browsers)
+ * Saves an in-memory Blob completely offline on Mobile (Android/iOS PWA, standalone HTML & browsers)
  * and Desktop without any network requests.
  * Keeps Blob ObjectURL alive for 60s because mobile browsers/PWAs fail if revoked immediately.
  */
-export async function downloadXlsxBufferOffline(
-  data: ArrayBuffer | Uint8Array,
-  filename: string
+export async function downloadBlobOffline(
+  blob: Blob,
+  filename: string,
+  mimeType?: string
 ): Promise<void> {
-  const safeName = filename.toLowerCase().endsWith('.xlsx') ? filename : `${filename}.xlsx`;
-  const bytes = data instanceof Uint8Array ? new Uint8Array(data) : new Uint8Array(data);
-  const blob = new Blob([bytes], { type: XLSX_MIME_TYPE });
+  const safeName = filename.trim() || 'download';
 
   // Legacy Edge/IE safety
-  const nav = typeof navigator !== 'undefined'
-    ? (navigator as Navigator & { msSaveOrOpenBlob?: (b: Blob, n: string) => void })
-    : undefined;
+  const nav =
+    typeof navigator !== 'undefined'
+      ? (navigator as Navigator & { msSaveOrOpenBlob?: (b: Blob, n: string) => void })
+      : undefined;
   if (nav?.msSaveOrOpenBlob) {
     nav.msSaveOrOpenBlob(blob, safeName);
     return;
@@ -63,7 +63,9 @@ export async function downloadXlsxBufferOffline(
       canShare?: (data: ShareData) => boolean;
       share?: (data: ShareData) => Promise<void>;
     };
-    const file = new File([blob], safeName, { type: XLSX_MIME_TYPE });
+    const file = new File([blob], safeName, {
+      type: mimeType || blob.type || 'application/octet-stream',
+    });
     if (shareNav.share && (!shareNav.canShare || shareNav.canShare({ files: [file] }))) {
       await shareNav.share({ files: [file], title: safeName });
       return;
@@ -72,4 +74,18 @@ export async function downloadXlsxBufferOffline(
     window.location.assign(fallbackUrl);
     window.setTimeout(() => URL.revokeObjectURL(fallbackUrl), 60_000);
   }
+}
+
+/**
+ * Saves an in-memory .xlsx workbook buffer completely offline on Mobile (Android/iOS PWA & browsers)
+ * and Desktop without any network requests.
+ */
+export async function downloadXlsxBufferOffline(
+  data: ArrayBuffer | Uint8Array,
+  filename: string
+): Promise<void> {
+  const safeName = filename.toLowerCase().endsWith('.xlsx') ? filename : `${filename}.xlsx`;
+  const bytes = data instanceof Uint8Array ? new Uint8Array(data) : new Uint8Array(data);
+  const blob = new Blob([bytes], { type: XLSX_MIME_TYPE });
+  await downloadBlobOffline(blob, safeName, XLSX_MIME_TYPE);
 }

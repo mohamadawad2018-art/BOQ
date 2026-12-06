@@ -8,21 +8,22 @@ import './index.css';
 const OFFLINE_READY_STORAGE_KEY = 'boq_pwa_offline_ready_v1';
 
 // Silently request persistent browser storage so mobile browsers do not evict offline IndexedDB/PWA data
-if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.persist === 'function') {
+if (
+  typeof navigator !== 'undefined' &&
+  navigator.storage &&
+  typeof navigator.storage.persist === 'function'
+) {
   navigator.storage.persist().catch(() => {
     // Ignore unsupported or denied storage persistence requests
   });
 }
 
-// Register offline-first Service Worker across both standalone mobile/shared builds and preview
-if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-  const safeUpdate = (registration: ServiceWorkerRegistration) => {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-    registration.update().catch(() => {
-      // Silently ignore offline/transient SW update failures
-    });
-  };
+const isHttpProtocol =
+  typeof window !== 'undefined' &&
+  (window.location.protocol === 'http:' || window.location.protocol === 'https:');
 
+// Register offline-only Service Worker when opened over HTTP(S); skip cleanly for standalone file:// HTML builds
+if (isHttpProtocol && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
   try {
     registerSW({
       immediate: true,
@@ -35,7 +36,7 @@ if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
         }
       },
       onRegisterError() {
-        // Silently ignore registration errors in restricted iframes
+        // Silently ignore registration errors in restricted or standalone contexts
       },
       onRegisteredSW(_swUrl, registration) {
         if (!registration) return;
@@ -47,22 +48,16 @@ if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
             // ignore
           }
         }
-        safeUpdate(registration);
-        document.addEventListener('visibilitychange', () => {
-          if (document.visibilityState === 'visible') {
-            safeUpdate(registration);
-          }
-        });
-        window.addEventListener('online', () => {
-          safeUpdate(registration);
-        });
-        window.setInterval(() => {
-          safeUpdate(registration);
-        }, 120_000);
       },
     });
   } catch {
     // Never fail app boot if SW registration throws in restricted contexts
+  }
+} else if (typeof window !== 'undefined') {
+  try {
+    window.localStorage.setItem(OFFLINE_READY_STORAGE_KEY, '1');
+  } catch {
+    // ignore storage errors
   }
 }
 

@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Download, Share, Smartphone, WifiOff, X } from 'lucide-react';
+import { CheckCircle2, Download, Share, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
-import { useOnlineStatus } from '../hooks/useOnlineStatus';
 
 const OFFLINE_READY_STORAGE_KEY = 'boq_pwa_offline_ready_v1';
 const INSTALL_BANNER_DISMISSED_KEY = 'boq_install_banner_dismissed_v1';
@@ -9,6 +8,9 @@ const INSTALL_BANNER_DISMISSED_KEY = 'boq_install_banner_dismissed_v1';
 export function useOfflineReadyStatus(): boolean {
   const [offlineReady, setOfflineReady] = useState<boolean>(() => {
     try {
+      if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
+        return true;
+      }
       if (window.localStorage.getItem(OFFLINE_READY_STORAGE_KEY) === '1') return true;
       return Boolean(navigator.serviceWorker?.controller);
     } catch {
@@ -44,7 +46,7 @@ const InstallGuideModal: React.FC<{
       <div className="w-full max-w-sm rounded-2xl bg-[#111827] border border-slate-700/80 p-6 shadow-2xl">
         <div className="flex items-center justify-between gap-3">
           <h3 className="text-base font-bold text-slate-100">
-            {isIOS ? 'تثبيت التطبيق على iPhone / iPad' : 'تثبيت التطبيق على الموبايل (أوفلاين)'}
+            {isIOS ? 'تثبيت التطبيق على iPhone / iPad' : 'تثبيت التطبيق على الموبايل (أوفلاين 100%)'}
           </h3>
           <button
             type="button"
@@ -76,8 +78,8 @@ const InstallGuideModal: React.FC<{
             <li className="flex items-start gap-2.5">
               <span className="font-num text-cyan-400 font-semibold">3.</span>
               <span>
-                افتح الأيقونة من شاشتك — سيعمل التطبيق ويصدر ملفات Excel في أي مكان بدون إنترنت
-                نهائياً، ويزامن تلقائياً فور توفر النت.
+                افتح الأيقونة من شاشتك — يعمل التطبيق ويصدر ملفات Excel محلياً بدون أي حاجة
+                للإنترنت نهائياً.
               </span>
             </li>
           </ol>
@@ -99,8 +101,7 @@ const InstallGuideModal: React.FC<{
             <li className="flex items-start gap-2.5">
               <span className="font-num text-cyan-400 font-semibold">3.</span>
               <span>
-                بعد التثبيت سيظهر كأيقونة تطبيق مستقلة تعمل وتصدر Excel بدون إنترنت وتزامن تلقائياً
-                فور عودة النت.
+                بعد التثبيت يعمل كتطبيق مستقل ويصدر ملفات Excel محلياً بدون إنترنت تماماً.
               </span>
             </li>
           </ol>
@@ -122,11 +123,20 @@ export const PWAInstallButton: React.FC = () => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
 
+  if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
+    return (
+      <span className="inline-flex items-center gap-1.5 min-h-[38px] rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 text-xs font-semibold text-emerald-300 whitespace-nowrap">
+        <CheckCircle2 className="h-3.5 w-3.5" />
+        <span>نسخة ملف مستقل أوفلاين</span>
+      </span>
+    );
+  }
+
   if (isInstalled) {
     return (
       <span className="inline-flex items-center gap-1.5 min-h-[38px] rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 text-xs font-semibold text-emerald-300 whitespace-nowrap">
         <CheckCircle2 className="h-3.5 w-3.5" />
-        <span>مثبّت كتطبيق أوفلاين</span>
+        <span>مثبّت أوفلاين بالكامل</span>
       </span>
     );
   }
@@ -165,7 +175,11 @@ export const MobileOfflineInstallBanner: React.FC = () => {
     }
   });
 
-  if (isInstalled || dismissed) {
+  if (
+    isInstalled ||
+    dismissed ||
+    (typeof window !== 'undefined' && window.location.protocol === 'file:')
+  ) {
     return null;
   }
 
@@ -188,17 +202,17 @@ export const MobileOfflineInstallBanner: React.FC = () => {
           <div className="min-w-0 space-y-0.5">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-xs font-bold text-slate-100">
-                تطبيق الموبايل الأوفلاين (يعمل في أي مكان بدون نت)
+                تطبيق أوفلاين بالكامل (بدون أي اتصال بالإنترنت)
               </span>
               {offlineReady && (
                 <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 border border-emerald-500/35 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
                   <CheckCircle2 className="h-3 w-3" />
-                  <span>جاهز أوفلاين</span>
+                  <span>جاهز أوفلاين 100%</span>
                 </span>
               )}
             </div>
             <p className="text-[11px] text-slate-400 leading-snug">
-              ثبّته على شاشتك لتصدر Excel وتعمل بدون إنترنت، وبمجرد عودة النت لثوانٍ يزامن تلقائياً.
+              ثبّت التطبيق على شاشتك الرئيسية للعمل وتصدير ملفات Excel محلياً بدون أي وصول للإنترنت.
             </p>
           </div>
         </div>
@@ -235,14 +249,5 @@ export const MobileOfflineInstallBanner: React.FC = () => {
 };
 
 export const OfflineBanner: React.FC = () => {
-  const isOnline = useOnlineStatus();
-
-  if (isOnline) return null;
-
-  return (
-    <div className="fixed bottom-20 md:bottom-4 left-3 right-3 sm:right-auto z-40 flex items-center gap-2 rounded-xl border border-amber-500/40 bg-[#111827]/95 backdrop-blur px-3.5 py-2 text-xs font-medium text-amber-300 shadow-lg">
-      <WifiOff className="h-4 w-4 shrink-0" />
-      <span>وضع أوفلاين كامل — الحفظ وتصدير Excel يعملان بدون نت والمزامنة تلقائية عند الاتصال</span>
-    </div>
-  );
+  return null;
 };

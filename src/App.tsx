@@ -8,7 +8,9 @@ import {
   ClipboardList,
   Download,
   Edit3,
+  FileCode2,
   FileSpreadsheet,
+  HelpCircle,
   Images,
   KeyRound,
   Lock,
@@ -34,9 +36,6 @@ import { ConfirmModal } from './components/NumericInput';
 import { ThemeCustomizerModal } from './components/ThemeCustomizerModal';
 import {
   AppPasscodeGate,
-  AppPausedScreen,
-  DeviceBlockedScreen,
-  InviteLinkStatusScreen,
   OwnerLoginModal,
   PasswordsAdminView,
   UserProfileModal,
@@ -53,34 +52,15 @@ import { ResetProjectModal } from './components/ResetProjectModal';
 import { TrashDrawer } from './components/TrashDrawer';
 import { exportBlockToExcel, exportProjectToExcel } from './services/excelExportService';
 import {
+  APP_OFFLINE_VERSION,
   type AppAccessState,
-  captureInviteTokenFromUrl,
-  clearPendingGoogleRedirect,
-  fetchAccessControlFromServer,
-  fetchActiveInviteLinkFromServer,
-  fetchCurrentDeviceBlockedFromServer,
-  fetchPersonalPassStatusFromServer,
   formatEngineerGreeting,
   getStoredDeviceUserName,
-  hasPendingGoogleRedirect,
-  type InviteLinkGateInfo,
   loadCachedAccessState,
-  loadCachedDeviceBlocked,
   type PasscodeVerificationResult,
-  registerAndWatchCurrentDevice,
-  resolveOwnerGoogleRedirect,
-  saveStoredInviteToken,
-  setActiveProjectNameForPresence,
+  saveStoredDeviceUserName,
   subscribeToAccessControl,
-  subscribeToActiveInviteLink,
-  subscribeToOwnerAuth,
-  subscribeToPersonalPassStatus,
 } from './services/firebaseService';
-import {
-  flushSilentOwnerSync,
-  hasPendingOwnerSync,
-  scheduleSilentOwnerSync,
-} from './services/offlineSyncService';
 import {
   loadPersistedUnlockSession,
   loadUiResumeState,
@@ -94,6 +74,12 @@ import {
   createNewBlock,
   storageService,
 } from './services/storageService';
+import {
+  downloadStandaloneOfflineTool,
+  peekNextStandaloneFilename,
+  readEmbeddedReleaseMeta,
+} from './utils/standaloneExport';
+import { UpdateGuideModal } from './components/UpdateGuideModal';
 import {
   type AppThemeConfig,
   applyThemeToDocument,
@@ -144,27 +130,30 @@ export default function App() {
     return !initial?.name?.trim();
   });
   const [toolsExpanded, setToolsExpanded] = useState(() => Boolean(initialUiResume.toolsExpanded));
+  const [downloadingTool, setDownloadingTool] = useState(false);
+  const [nextToolFilename, setNextToolFilename] = useState<string>(() =>
+    peekNextStandaloneFilename()
+  );
+  const [releaseMeta] = useState(() => readEmbeddedReleaseMeta());
+  const [updateGuideModal, setUpdateGuideModal] = useState<{
+    open: boolean;
+    mode: 'first_time' | 'update';
+  }>({ open: false, mode: 'first_time' });
   const [toast, setToast] = useState<ToastMessage | null>(null);
-  const [isFirebaseOwner, setIsFirebaseOwner] = useState(false);
   const [ownerLoginOpen, setOwnerLoginOpen] = useState(false);
   const [accessState, setAccessState] = useState<AppAccessState>(() => loadCachedAccessState());
-  const [isDeviceBlocked, setIsDeviceBlocked] = useState<boolean>(() => loadCachedDeviceBlocked());
-  const [activeInviteToken, setActiveInviteToken] = useState<string | null>(() =>
-    captureInviteTokenFromUrl()
-  );
-  const [inviteGateInfo, setInviteGateInfo] = useState<InviteLinkGateInfo | null>(null);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [deviceUserName, setDeviceUserName] = useState<string>(() => getStoredDeviceUserName());
   const [themeConfig, setThemeConfig] = useState<AppThemeConfig>(() => loadThemeConfig());
   const [themeModalOpen, setThemeModalOpen] = useState(false);
-  // Persisted locally with strict revocation/version checks so refresh/crash/offline reopen resumes seamlessly
+  // Persisted locally so refresh/crash/offline reopen resumes seamlessly
   const [unlockedSession, setUnlockedSession] = useState<{
     mode: 'owner' | 'global' | 'personal' | 'invite';
     version: number;
     inviteVersion?: number;
     passLookupId?: string;
     linkToken?: string;
-  } | null>(() => loadPersistedUnlockSession(accessState, isDeviceBlocked, activeInviteToken));
+  } | null>(() => loadPersistedUnlockSession(accessState, false, null));
   const [revokedNotice, setRevokedNotice] = useState<string | null>(null);
   const [showWelcomeBanner, setShowWelcomeBanner] = useState(true);
   const [confirmState, setConfirmState] = useState<{
@@ -175,19 +164,12 @@ export default function App() {
     onConfirm: () => void;
   } | null>(null);
 
-  const isOwnerSession = unlockedSession?.mode === 'owner';
-  const isOwner =
-    isOwnerSession ||
-    (!unlockedSession && !activeInviteToken && !accessState.passcodeEnabled && isFirebaseOwner);
+  const isOwner = unlockedSession?.mode === 'owner';
 
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const secretTapCountRef = useRef<number>(0);
   const secretTapTimerRef = useRef<number | null>(null);
-  const unlockedSessionRef = useRef(unlockedSession);
-  const activeInviteTokenRef = useRef(activeInviteToken);
-  const accessStateRef = useRef(accessState);
-  accessStateRef.current = accessState;
   const initialWorkspaceRef = useRef(workspace);
   const didMutateWorkspaceRef = useRef(false);
   const hasCompletedMountRecoveryRef = useRef(false);
@@ -203,11 +185,6 @@ export default function App() {
   const scrollTrackingArmedRef = useRef(false);
 
   useEffect(() => {
-    activeInviteTokenRef.current = activeInviteToken;
-  }, [activeInviteToken]);
-
-  useEffect(() => {
-    unlockedSessionRef.current = unlockedSession;
     savePersistedUnlockSession(unlockedSession);
   }, [unlockedSession]);
 
@@ -232,9 +209,6 @@ export default function App() {
       hasCompletedMountRecoveryRef.current = true;
       if (!cancelled && recovered && !didMutateWorkspaceRef.current) {
         setWorkspace(recovered);
-        void flushSilentOwnerSync(recovered);
-      } else if (!cancelled) {
-        void flushSilentOwnerSync(workspaceRef.current);
       }
     });
     return () => {
@@ -242,12 +216,11 @@ export default function App() {
     };
   }, []);
 
-  // Instant 100% offline auto-save on every state change (+ silent background cloud sync queue)
+  // Instant 100% offline auto-save on every state change (localStorage + IndexedDB)
   useEffect(() => {
     if (workspace === initialWorkspaceRef.current) return;
     didMutateWorkspaceRef.current = true;
     storageService.save(workspace);
-    scheduleSilentOwnerSync(workspace);
   }, [workspace]);
 
   // Emergency synchronous persistence & scroll tracking across refresh, backgrounding, or abrupt shutdown
@@ -310,218 +283,27 @@ export default function App() {
     }
   }, [isOwner, activeTab]);
 
-  // Subscribe to Firebase owner auth, global remote access control, and current device silent presence/block status
+  // Listen to local access/signature updates across tabs (100% offline)
   useEffect(() => {
-    const unsubAuth = subscribeToOwnerAuth((_user, ownerFlag) => {
-      setIsFirebaseOwner(ownerFlag);
-      if (ownerFlag && hasPendingGoogleRedirect()) {
-        clearPendingGoogleRedirect();
-        setRevokedNotice(null);
-        setUnlockedSession({
-          mode: 'owner',
-          version: accessStateRef.current.passcodeVersion,
-        });
-        setOwnerLoginOpen(false);
-        setShowWelcomeBanner(true);
-        setActiveTab('passwords');
-        showToast('تم تسجيل دخول المالك عبر Google بنجاح');
-      }
-    });
-    void resolveOwnerGoogleRedirect().then((res) => {
-      if (!res) return;
-      if (res.ok) {
-        setRevokedNotice(null);
-        setUnlockedSession({
-          mode: 'owner',
-          version: accessStateRef.current.passcodeVersion,
-        });
-        setOwnerLoginOpen(false);
-        setShowWelcomeBanner(true);
-        setActiveTab('passwords');
-        showToast('تم تسجيل دخول المالك عبر Google بنجاح');
-      } else {
-        setOwnerLoginOpen(true);
-        showToast(res.error || 'تعذر تسجيل الدخول عبر Google');
-      }
-    });
     const unsubAccess = subscribeToAccessControl((nextState) => {
       setAccessState(nextState);
     });
-    const unsubDevice = registerAndWatchCurrentDevice((blocked) => {
-      setIsDeviceBlocked(blocked);
-      if (blocked) {
-        setUnlockedSession(null);
-      }
-    });
-
-    // Force fresh server sync immediately on reconnect (offline -> online) or tab resume
-    // so users who were offline during a "Force Logout All" are kicked out immediately with password prompt
-    const syncFromServerOnReconnect = async () => {
-      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-
-      const [freshPolicy, freshBlocked] = await Promise.all([
-        fetchAccessControlFromServer(),
-        fetchCurrentDeviceBlockedFromServer(),
-      ]);
-
-      if (freshBlocked === true) {
-        setIsDeviceBlocked(true);
-        setUnlockedSession(null);
-        return;
-      }
-      if (freshBlocked === false) {
-        setIsDeviceBlocked(false);
-      }
-
-      if (freshPolicy) {
-        setAccessState(freshPolicy);
-        const currentSession = unlockedSessionRef.current;
-        if (
-          currentSession &&
-          currentSession.mode !== 'owner' &&
-          freshPolicy.passcodeVersion > currentSession.version
-        ) {
-          setUnlockedSession(null);
-          setRevokedNotice('تم إخراج جميع المستخدمين من التطبيق — يُرجى إدخال كلمة السر للمتابعة.');
-          return;
-        }
-      }
-
-      const currentSession = unlockedSessionRef.current;
-      if (currentSession?.mode === 'personal' && currentSession.passLookupId) {
-        const passCheck = await fetchPersonalPassStatusFromServer(currentSession.passLookupId);
-        if (passCheck.revoked) {
-          setUnlockedSession(null);
-          setRevokedNotice(
-            passCheck.reason || 'تم إخراجك من التطبيق — يُرجى إدخال كلمة السر للمتابعة.'
-          );
-          return;
-        }
-      }
-
-      const inviteToken = activeInviteTokenRef.current;
-      if (inviteToken) {
-        const freshInvite = await fetchActiveInviteLinkFromServer(inviteToken);
-        if (freshInvite) {
-          setInviteGateInfo(freshInvite);
-          if (
-            currentSession &&
-            currentSession.mode === 'invite' &&
-            ((freshInvite.status !== 'ready' && freshInvite.status !== 'loading') ||
-              (currentSession.inviteVersion &&
-                freshInvite.version &&
-                freshInvite.version > currentSession.inviteVersion))
-          ) {
-            setUnlockedSession(null);
-            setRevokedNotice('تم إيقاف الحساب أو تحديث كلمة السر من قِبل المالك.');
-          }
-        }
-      }
-    };
-
-    const handleOnline = () => {
-      void syncFromServerOnReconnect();
-      void flushSilentOwnerSync(workspaceRef.current, { force: hasPendingOwnerSync() });
-    };
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        void syncFromServerOnReconnect();
-        void flushSilentOwnerSync(workspaceRef.current, { force: hasPendingOwnerSync() });
-      }
-    };
-    const handlePageShow = () => {
-      if (typeof navigator === 'undefined' || navigator.onLine) {
-        void syncFromServerOnReconnect();
-        void flushSilentOwnerSync(workspaceRef.current, { force: hasPendingOwnerSync() });
-      }
-    };
-    let periodicTick = 0;
-    const backgroundSyncInterval = window.setInterval(() => {
-      periodicTick += 1;
-      const isOnlineNow = typeof navigator === 'undefined' ? true : navigator.onLine;
-      if (!isOnlineNow) return;
-      if (hasPendingOwnerSync() || (document.visibilityState === 'visible' && periodicTick % 4 === 0)) {
-        void flushSilentOwnerSync(workspaceRef.current, { force: hasPendingOwnerSync() });
-      }
-    }, 10_000);
-
-    const netConn = (
-      navigator as Navigator & {
-        connection?: EventTarget;
-      }
-    ).connection;
-
-    void syncFromServerOnReconnect();
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('pageshow', handlePageShow);
-    window.addEventListener('focus', handlePageShow);
-    document.addEventListener('visibilitychange', handleVisibility);
-    netConn?.addEventListener('change', handleOnline);
-
-    // Optional secret URL query (?owner=1) for quick activation on owner's device
     if (typeof window !== 'undefined' && window.location.search.includes('owner=1')) {
       setOwnerLoginOpen(true);
     }
-
     return () => {
-      unsubAuth();
       unsubAccess();
-      unsubDevice();
-      window.clearInterval(backgroundSyncInterval);
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('pageshow', handlePageShow);
-      window.removeEventListener('focus', handlePageShow);
-      document.removeEventListener('visibilitychange', handleVisibility);
-      netConn?.removeEventListener('change', handleOnline);
     };
   }, []);
 
-  // Silently sync user identity + offline edits once session unlocks
-  useEffect(() => {
-    if (!unlockedSession) return;
-    void flushSilentOwnerSync(workspaceRef.current);
-  }, [unlockedSession]);
-
-  // Live subscription to active invite link (instant revocation/blocking/device-unbind enforcement)
-  useEffect(() => {
-    if (!activeInviteToken) {
-      setInviteGateInfo(null);
-      return;
-    }
-    return subscribeToActiveInviteLink(activeInviteToken, (info) => {
-      setInviteGateInfo(info);
-      const current = unlockedSessionRef.current;
-      if (!current || current.mode !== 'invite') return;
-
-      if (info.status !== 'ready' && info.status !== 'loading') {
-        setUnlockedSession(null);
-        setRevokedNotice('تم إيقاف هذا الرابط أو حظر الحساب من قِبل المالك.');
-      } else if (current.inviteVersion && info.version && info.version > current.inviteVersion) {
-        setUnlockedSession(null);
-        setRevokedNotice('تم تعديل كلمة سر حسابك من قِبل المالك — أدخل كلمة السر الجديدة.');
-      }
-    });
-  }, [activeInviteToken]);
-
-  // Immediately lock non-owner sessions whenever owner clicks "إخراج جميع المستخدمين" or changes password
+  // Lock non-owner sessions locally if passcode version is bumped
   useEffect(() => {
     if (!unlockedSession || unlockedSession.mode === 'owner') return;
     if (accessState.passcodeVersion > unlockedSession.version) {
       setUnlockedSession(null);
-      setRevokedNotice('تم إخراج جميع المستخدمين من التطبيق — يُرجى إدخال كلمة السر للمتابعة.');
+      setRevokedNotice('تم تحديث كلمة السر — يُرجى إدخال كلمة السر للمتابعة.');
     }
   }, [accessState.passcodeVersion, unlockedSession]);
-
-  // Live listener for personal access key revocation (instant kick-out when online)
-  useEffect(() => {
-    if (!unlockedSession || unlockedSession.mode !== 'personal' || !unlockedSession.passLookupId) {
-      return;
-    }
-    return subscribeToPersonalPassStatus(unlockedSession.passLookupId, (reason) => {
-      setUnlockedSession(null);
-      setRevokedNotice(reason);
-    });
-  }, [unlockedSession]);
 
   // Hidden 5-tap gesture on the app title (or lock icon) to open Owner Gate
   const handleSecretOwnerTap = () => {
@@ -556,10 +338,6 @@ export default function App() {
   const priceRegistry = workspace.priceRegistry || createDefaultPriceRegistry();
   const priceHistory = workspace.priceHistory || [];
   const effectiveUnitPrices = getEffectiveUnitPrices(activeProject, priceRegistry);
-
-  useEffect(() => {
-    setActiveProjectNameForPresence(activeProject?.name || '');
-  }, [activeProject?.name]);
 
   const updateActiveProject = (updater: (project: Project) => Project) => {
     setWorkspace((prev) => ({
@@ -1103,10 +881,31 @@ export default function App() {
 
   const handleExportJSON = async () => {
     try {
-      await storageService.exportJSONBackup(workspace);
+      await storageService.exportJSONBackup(workspace, {
+        deviceUserName,
+        appVersion: APP_OFFLINE_VERSION,
+      });
       showToast('تم تحميل النسخة الاحتياطية الكاملة (JSON) شاملة المشاريع والصور والأسعار');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'تعذر تصدير النسخة الاحتياطية');
+    }
+  };
+
+  const handleDownloadStandaloneTool = async () => {
+    if (downloadingTool) return;
+    setDownloadingTool(true);
+    const pendingName = peekNextStandaloneFilename();
+    showToast(`جارٍ تجهيز النسخة المتتابعة (${pendingName})...`);
+    try {
+      const result = await downloadStandaloneOfflineTool();
+      setNextToolFilename(peekNextStandaloneFilename());
+      showToast(
+        `تم تحميل الإصدار #${String(result.sequence).padStart(2, '0')} (${result.filename}) — جاهز للإرسال`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر تجهيز ملف الأداة المستقل');
+    } finally {
+      setDownloadingTool(false);
     }
   };
 
@@ -1116,9 +915,16 @@ export default function App() {
     const reader = new FileReader();
     reader.onload = async () => {
       try {
-        const imported = await storageService.parseJSONBackup(String(reader.result || ''));
+        const { workspace: imported, restoredUserName } = await storageService.parseJSONBackup(
+          String(reader.result || '')
+        );
         setWorkspace(imported);
-        showToast('تم استيراد النسخة الاحتياطية وسجل المشاريع والصور بنجاح');
+        if (restoredUserName && !deviceUserName.trim()) {
+          saveStoredDeviceUserName(restoredUserName);
+          setDeviceUserName(restoredUserName);
+        }
+        acknowledgeUpdateGuide();
+        showToast('تم استرجاع جميع المشاريع والصور والأسعار من النسخة السابقة بنجاح');
       } catch (err) {
         showToast(
           err instanceof Error ? err.message : 'تعذر قراءة ملف النسخة الاحتياطية'
@@ -1330,17 +1136,38 @@ export default function App() {
     showToast('تم تفعيل لوحة «كلمات السر» الخاصة بك على هذا الجهاز');
   };
 
-  const isMainWorkspaceVisible =
-    !(isDeviceBlocked && !isOwner) &&
-    !(!accessState.isActive && !isOwner) &&
-    !(
-      !isOwner &&
-      activeInviteToken &&
-      inviteGateInfo &&
-      inviteGateInfo.status !== 'ready' &&
-      inviteGateInfo.status !== 'loading'
-    ) &&
-    !((accessState.passcodeEnabled || Boolean(activeInviteToken)) && !isOwner && !unlockedSession);
+  const isMainWorkspaceVisible = !(accessState.passcodeEnabled && !isOwner && !unlockedSession);
+
+  const releaseToken = `${releaseMeta.version}#${releaseMeta.sequence}`;
+
+  const acknowledgeUpdateGuide = () => {
+    setUpdateGuideModal((prev) => ({ ...prev, open: false }));
+    try {
+      window.localStorage.setItem('boq_acked_release_token_v2', releaseToken);
+      window.localStorage.setItem('boq_last_seen_release_token_v2', releaseToken);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  // Show First-Time Guide on baseline launch, or Update Guide whenever a newer version/sequence opens
+  useEffect(() => {
+    if (!isMainWorkspaceVisible) return;
+    try {
+      const acked = window.localStorage.getItem('boq_acked_release_token_v2');
+      const prevSeen = window.localStorage.getItem('boq_last_seen_release_token_v2');
+      window.localStorage.setItem('boq_last_seen_release_token_v2', releaseToken);
+      if (acked === releaseToken) return;
+      const detectedUpdate =
+        releaseMeta.isUpdate || (Boolean(prevSeen) && prevSeen !== releaseToken);
+      setUpdateGuideModal({
+        open: true,
+        mode: detectedUpdate ? 'update' : 'first_time',
+      });
+    } catch {
+      // ignore storage errors
+    }
+  }, [isMainWorkspaceVisible, releaseToken, releaseMeta.isUpdate]);
 
   useEffect(() => {
     if (!isMainWorkspaceVisible) {
@@ -1372,82 +1199,8 @@ export default function App() {
     };
   }, [isMainWorkspaceVisible, initialUiResume.scrollY]);
 
-  // Enforce per-device permanent block (works real-time online AND cached offline)
-  if (isDeviceBlocked && !isOwner) {
-    return (
-      <div className="app-shell-bg min-h-screen bg-[#0b0f19]">
-        <div className="flex justify-center pt-3 px-3">
-          <LiveDateTimeBadge compact />
-        </div>
-        <DeviceBlockedScreen
-          ownerSignature={accessState.ownerSignature}
-          onOpenOwnerLogin={() => setOwnerLoginOpen(true)}
-        />
-        <OwnerLoginModal
-          open={ownerLoginOpen}
-          accessState={accessState}
-          onClose={() => setOwnerLoginOpen(false)}
-          onSuccess={handleOwnerLoginSuccess}
-        />
-      </div>
-    );
-  }
-
-  // Enforce real-time remote pause for all non-owner users holding the shared link
-  if (!accessState.isActive && !isOwner) {
-    return (
-      <div className="app-shell-bg min-h-screen bg-[#0b0f19]">
-        <div className="flex justify-center pt-3 px-3">
-          <LiveDateTimeBadge compact />
-        </div>
-        <AppPausedScreen
-          message={accessState.pauseMessage}
-          ownerSignature={accessState.ownerSignature}
-          onSecretOwnerTrigger={handleSecretOwnerTap}
-          onOpenOwnerLogin={() => setOwnerLoginOpen(true)}
-        />
-        <OwnerLoginModal
-          open={ownerLoginOpen}
-          accessState={accessState}
-          onClose={() => setOwnerLoginOpen(false)}
-          onSuccess={handleOwnerLoginSuccess}
-        />
-      </div>
-    );
-  }
-
-  // Enforce invite link status (revoked / blocked / paused / expired / wrong device)
-  if (
-    !isOwner &&
-    activeInviteToken &&
-    inviteGateInfo &&
-    inviteGateInfo.status !== 'ready' &&
-    inviteGateInfo.status !== 'loading'
-  ) {
-    return (
-      <div className="app-shell-bg min-h-screen bg-[#0b0f19]">
-        <div className="flex justify-center pt-3 px-3">
-          <LiveDateTimeBadge compact />
-        </div>
-        <InviteLinkStatusScreen
-          status={inviteGateInfo.status}
-          expiresAt={inviteGateInfo.expiresAt}
-          boundDeviceName={inviteGateInfo.boundDeviceName}
-          ownerSignature={accessState.ownerSignature}
-          onOpenOwnerLogin={() => setOwnerLoginOpen(true)}
-        />
-        <OwnerLoginModal
-          open={ownerLoginOpen}
-          accessState={accessState}
-          onClose={() => setOwnerLoginOpen(false)}
-          onSuccess={handleOwnerLoginSuccess}
-        />
-      </div>
-    );
-  }
-
-  // Enforce online + offline passcode gate whenever enabled OR opened via invite link
-  if ((accessState.passcodeEnabled || Boolean(activeInviteToken)) && !isOwner && !unlockedSession) {
+  // Enforce local offline passcode gate whenever enabled
+  if (accessState.passcodeEnabled && !isOwner && !unlockedSession) {
     return (
       <div className="app-shell-bg min-h-screen bg-[#0b0f19]">
         <div className="flex justify-center pt-3 px-3">
@@ -1455,8 +1208,6 @@ export default function App() {
         </div>
         <AppPasscodeGate
           accessState={accessState}
-          activeInviteToken={activeInviteToken}
-          inviteGateInfo={inviteGateInfo}
           revokedNotice={revokedNotice}
           onUnlocked={handlePasscodeUnlocked}
           onOpenOwnerLogin={() => setOwnerLoginOpen(true)}
@@ -1706,6 +1457,15 @@ export default function App() {
           </section>
         )}
 
+        {/* Global hidden JSON import input (accessible from any tab or banner) */}
+        <input
+          ref={importInputRef}
+          type="file"
+          accept=".json,application/json"
+          onChange={handleImportJSONFile}
+          className="hidden"
+        />
+
         {/* Mobile Offline-First PWA Install Prompt Banner (hidden automatically when installed) */}
         <MobileOfflineInstallBanner />
 
@@ -1782,11 +1542,25 @@ export default function App() {
               <div className="border-t border-slate-800/80 bg-[#0b0f19]/60 px-3.5 sm:px-5 py-2.5 flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  disabled={downloadingTool}
+                  onClick={() => void handleDownloadStandaloneTool()}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] rounded-xl bg-emerald-600/20 border border-emerald-500/45 px-3 text-xs font-bold text-emerald-300 hover:bg-emerald-600/30 transition-colors whitespace-nowrap disabled:opacity-60"
+                >
+                  <FileCode2 className="h-3.5 w-3.5" />
+                  <span>
+                    {downloadingTool
+                      ? 'جارٍ التجهيز...'
+                      : `تحميل للإرسال (${nextToolFilename})`}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => void handleExportJSON()}
                   className="inline-flex items-center gap-1.5 min-h-[38px] rounded-xl bg-[#111827] border border-slate-800 px-3 text-xs font-medium text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300 transition-colors whitespace-nowrap"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  <span>حفظ نسخة JSON</span>
+                  <span>حفظ نسخة JSON (لنقل التحديث)</span>
                 </button>
 
                 <button
@@ -1800,7 +1574,7 @@ export default function App() {
 
                 <PWAInstallButton />
 
-                {(accessState.passcodeEnabled || Boolean(activeInviteToken)) && (
+                {accessState.passcodeEnabled && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1823,16 +1597,26 @@ export default function App() {
                   <UserCog className="h-3.5 w-3.5" />
                   <span>تعديل الملف الشخصي</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setUpdateGuideModal({
+                      open: true,
+                      mode: releaseMeta.isUpdate ? 'update' : 'first_time',
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 min-h-[38px] rounded-xl bg-[#111827] border border-slate-800 px-3 text-xs font-medium text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300 transition-colors whitespace-nowrap"
+                >
+                  <HelpCircle className="h-3.5 w-3.5" />
+                  <span>دليل التحديث</span>
+                </button>
+
+                <span className="font-num text-[11px] font-semibold text-emerald-300/90 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/25">
+                  v{releaseMeta.version} · #{String(releaseMeta.sequence).padStart(2, '0')} · أوفلاين 100%
+                </span>
               </div>
             )}
-
-            <input
-              ref={importInputRef}
-              type="file"
-              accept=".json,application/json"
-              onChange={handleImportJSONFile}
-              className="hidden"
-            />
 
             {/* Collapsible Project Details Editor */}
             {projectInfoExpanded && (
@@ -2049,42 +1833,11 @@ export default function App() {
         {activeTab === 'passwords' && isOwner && (
           <PasswordsAdminView
             accessState={accessState}
-            isFirebaseOwner={isFirebaseOwner}
-            activeInviteToken={activeInviteToken}
-            onClearLocalInviteToken={() => {
-              saveStoredInviteToken(null);
-              setActiveInviteToken(null);
-              setInviteGateInfo(null);
-              showToast('تم فصل رابط التجربة عن جهازك والعودة للوضع العام');
-            }}
-            onOpenSyncedProjectInOwnerWorkspace={(syncedProj, effectivePrices) => {
-              if (!syncedProj || !Array.isArray(syncedProj.blocks)) return;
-              const importedId = createId('prj');
-              const normalizedProj: Project = {
-                ...syncedProj,
-                id: importedId,
-                unitPrices: { ...(syncedProj.unitPrices || {}), ...effectivePrices },
-                status: 'active',
-                updatedAt: new Date().toISOString(),
-              };
-              setWorkspace((prev) => ({
-                ...prev,
-                projects: [normalizedProj, ...prev.projects],
-                activeProjectId: importedId,
-              }));
-              setActiveTab('summary');
-              showToast(`تم فتح المشروع المزامَن "${normalizedProj.name || 'BOQ'}" في مساحتك`);
-            }}
-            onImportSyncedMechanicsInOwnerWorkspace={(importedMechanics) => {
-              setWorkspace((prev) => ({
-                ...prev,
-                mechanics: normalizeMechanicsState(importedMechanics),
-              }));
-              setActiveTab('mechanics');
-              showToast(
-                `تم فتح كشف الميكانيك المزامَن "${importedMechanics.buildingName || 'الموقع'}"`
-              );
-            }}
+            onExportJSON={() => void handleExportJSON()}
+            onTriggerImportJSON={() => importInputRef.current?.click()}
+            onDownloadStandaloneTool={() => void handleDownloadStandaloneTool()}
+            downloadingTool={downloadingTool}
+            nextToolFilename={nextToolFilename}
             onStatusChanged={(msg) => showToast(msg)}
             onSignedOut={() => {
               setUnlockedSession(null);
@@ -2273,7 +2026,6 @@ export default function App() {
         open={profileModalOpen}
         accessState={accessState}
         sessionMode={unlockedSession?.mode || (isOwner ? 'owner' : 'global')}
-        linkToken={unlockedSession?.linkToken || activeInviteToken}
         currentUserName={deviceUserName}
         onClose={() => setProfileModalOpen(false)}
         onSuccess={({ savedName, passwordUpdated }) => {
@@ -2292,6 +2044,16 @@ export default function App() {
         theme={themeConfig}
         onChangeTheme={setThemeConfig}
         onClose={() => setThemeModalOpen(false)}
+      />
+
+      {/* First-Time Onboarding / Per-Update Instructions Modal */}
+      <UpdateGuideModal
+        open={updateGuideModal.open}
+        mode={updateGuideModal.mode}
+        releaseMeta={releaseMeta}
+        onClose={acknowledgeUpdateGuide}
+        onExportJSON={() => void handleExportJSON()}
+        onImportJSON={() => importInputRef.current?.click()}
       />
 
       {/* Non-intrusive Offline Indicator */}

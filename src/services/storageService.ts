@@ -1,6 +1,7 @@
 import { AppWorkspaceState, Block, MasterPriceRegistry, Project } from '../types/boq';
 import { createEmptyDemolition, createEmptyMasonry, createId, createNewSpace } from '../utils/calculations';
 import { createDefaultMechanicsState, normalizeMechanicsState } from '../utils/mechanicsDefaults';
+import { downloadBlobOffline } from '../utils/mobileDownload';
 import { getManyPhotoData, savePhotoData } from './photoStorageService';
 
 const STORAGE_KEY = 'boq_site_surveyor_workspace_v1';
@@ -322,33 +323,41 @@ class StorageService {
     this.adapter = adapter;
   }
 
+  private normalizeLoadedWorkspace(raw: AppWorkspaceState): AppWorkspaceState {
+    const validActiveId = raw.projects.some((p) => p.id === raw.activeProjectId)
+      ? raw.activeProjectId
+      : raw.projects[0].id;
+    return {
+      version: raw.version || 1,
+      projects: raw.projects.map((p) => ({
+        ...p,
+        blocks: Array.isArray(p.blocks) ? p.blocks : [],
+        unitPrices: p.unitPrices && typeof p.unitPrices === 'object' ? p.unitPrices : {},
+      })),
+      activeProjectId: validActiveId,
+      trash: Array.isArray(raw.trash) ? raw.trash : [],
+      priceRegistry: mergeDefaultMasterPrices(raw.priceRegistry),
+      priceHistory: Array.isArray(raw.priceHistory) ? raw.priceHistory : [],
+      mechanics: normalizeMechanicsState(raw.mechanics),
+    };
+  }
+
   load(): AppWorkspaceState {
     const existing = this.adapter.loadWorkspace();
     if (existing) {
-      return {
-        ...existing,
-        priceRegistry: mergeDefaultMasterPrices(existing.priceRegistry),
-        priceHistory: Array.isArray(existing.priceHistory) ? existing.priceHistory : [],
-        mechanics: normalizeMechanicsState(existing.mechanics),
-      };
+      return this.normalizeLoadedWorkspace(existing);
     }
-    const starter = createStarterWorkspace();
-    this.adapter.saveWorkspace(starter);
-    return starter;
+    // Do NOT overwrite IndexedDB shadow before recoverNewerFromShadow() inspects it
+    return createStarterWorkspace();
   }
 
   async recoverNewerFromShadow(): Promise<AppWorkspaceState | null> {
     const shadow = await readShadowWorkspace();
-    if (!shadow) return null;
     const localExisting = this.adapter.loadWorkspace();
     const localSavedAt = getLocalSavedAt();
-    if (!localExisting || shadow.savedAt > localSavedAt + 1000) {
-      const normalized: AppWorkspaceState = {
-        ...shadow.state,
-        priceRegistry: mergeDefaultMasterPrices(shadow.state.priceRegistry),
-        priceHistory: Array.isArray(shadow.state.priceHistory) ? shadow.state.priceHistory : [],
-        mechanics: normalizeMechanicsState(shadow.state.mechanics),
-      };
+
+    if (shadow && (!localExisting || shadow.savedAt > localSavedAt + 1000)) {
+      const normalized = this.normalizeLoadedWorkspace(shadow.state);
       try {
         window.localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
         window.localStorage.setItem(STORAGE_SAVED_AT_KEY, String(shadow.savedAt));
@@ -357,6 +366,13 @@ class StorageService {
       }
       return normalized;
     }
+
+    if (!localExisting && !shadow) {
+      const starter = createStarterWorkspace();
+      this.adapter.saveWorkspace(starter);
+      return starter;
+    }
+
     return null;
   }
 
@@ -364,7 +380,10 @@ class StorageService {
     this.adapter.saveWorkspace(state);
   }
 
-  async exportJSONBackup(state: AppWorkspaceState): Promise<void> {
+  async exportJSONBackup(
+    state: AppWorkspaceState,
+    extraMeta?: { deviceUserName?: string; appVersion?: string }
+  ): Promise<void> {
     const photoIds: string[] = [];
     for (const p of state.projects) {
       for (const ph of p.photos || []) photoIds.push(ph.id);
@@ -378,22 +397,38 @@ class StorageService {
       }
     }
     const photosData = photoIds.length > 0 ? await getManyPhotoData(photoIds) : {};
-    const payload = JSON.stringify({ ...state, photosData }, null, 2);
+    const payload = JSON.stringify(
+      {
+        ...state,
+        photosData,
+        backupMeta: {
+          exportedAt: new Date().toISOString(),
+          appVersion: extraMeta?.appVersion || '',
+          deviceUserName: extraMeta?.deviceUserName || '',
+        },
+      },
+      null,
+      2
+    );
     const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
     const dateStamp = new Date().toISOString().slice(0, 10);
-    link.href = url;
-    link.download = `BOQ_Backup_${dateStamp}.json`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    const verSuffix = extraMeta?.appVersion ? `_v${extraMeta.appVersion}` : '';
+    await downloadBlobOffline(
+      blob,
+      `BOQ_Backup${verSuffix}_${dateStamp}.json`,
+      'application/json;charset=utf-8'
+    );
   }
 
-  async parseJSONBackup(rawText: string): Promise<AppWorkspaceState> {
+  async parseJSONBackup(rawText: string): Promise<{
+    workspace: AppWorkspaceState;
+    restoredUserName?: string;
+  }> {
     const parsed = JSON.parse(rawText) as Partial<
-      AppWorkspaceState & { photosData?: Record<string, string> }
+      AppWorkspaceState & {
+        photosData?: Record<string, string>;
+        backupMeta?: { deviceUserName?: string; appVersion?: string };
+      }
     >;
     if (!parsed || !Array.isArray(parsed.projects) || parsed.projects.length === 0) {
       throw new Error('ملف النسخة الاحتياطية غير صالح أو لا يحتوي على مشاريع.');
@@ -411,16 +446,38 @@ class StorageService {
       ? (parsed.activeProjectId as string)
       : parsed.projects[0].id;
 
+    const restoredUserName =
+      typeof parsed.backupMeta?.deviceUserName === 'string' &&
+      parsed.backupMeta.deviceUserName.trim()
+        ? parsed.backupMeta.deviceUserName.trim()
+        : undefined;
+
     return {
-      version: parsed.version || 1,
-      projects: parsed.projects,
-      activeProjectId: validActiveId,
-      trash: Array.isArray(parsed.trash) ? parsed.trash : [],
-      priceRegistry: mergeDefaultMasterPrices(parsed.priceRegistry),
-      priceHistory: Array.isArray(parsed.priceHistory) ? parsed.priceHistory : [],
-      mechanics: normalizeMechanicsState(parsed.mechanics),
+      workspace: this.normalizeLoadedWorkspace({
+        version: parsed.version || 1,
+        projects: parsed.projects,
+        activeProjectId: validActiveId,
+        trash: Array.isArray(parsed.trash) ? parsed.trash : [],
+        priceRegistry: mergeDefaultMasterPrices(parsed.priceRegistry),
+        priceHistory: Array.isArray(parsed.priceHistory) ? parsed.priceHistory : [],
+        mechanics: normalizeMechanicsState(parsed.mechanics),
+      }),
+      restoredUserName,
     };
   }
+}
+
+export function isUntouchedStarterWorkspace(state: AppWorkspaceState): boolean {
+  if (!state || !Array.isArray(state.projects) || state.projects.length !== 1) return false;
+  if (Array.isArray(state.trash) && state.trash.length > 0) return false;
+  if (Array.isArray(state.priceHistory) && state.priceHistory.length > 0) return false;
+  const onlyProject = state.projects[0];
+  return (
+    onlyProject.name === 'مشروع تأهيل المباني الإدارية' &&
+    onlyProject.blocks.length === 1 &&
+    onlyProject.blocks[0].name === 'كتلة المكاتب والمهاجع' &&
+    !onlyProject.photos?.length
+  );
 }
 
 export const storageService = new StorageService();
