@@ -3,6 +3,7 @@ import { createEmptyDemolition, createEmptyMasonry, createId, createNewSpace } f
 import { createDefaultMechanicsState, normalizeMechanicsState } from '../utils/mechanicsDefaults';
 import { downloadBlobOffline } from '../utils/mobileDownload';
 import { getManyPhotoData, savePhotoData } from './photoStorageService';
+import type { AppThemeConfig } from './themeService';
 
 const STORAGE_KEY = 'boq_site_surveyor_workspace_v1';
 const STORAGE_SAVED_AT_KEY = 'boq_site_surveyor_saved_at_v1';
@@ -382,7 +383,7 @@ class StorageService {
 
   async exportJSONBackup(
     state: AppWorkspaceState,
-    extraMeta?: { deviceUserName?: string; appVersion?: string }
+    extraMeta?: { deviceUserName?: string; appVersion?: string; themeConfig?: AppThemeConfig }
   ): Promise<void> {
     const photoIds: string[] = [];
     for (const p of state.projects) {
@@ -405,6 +406,7 @@ class StorageService {
           exportedAt: new Date().toISOString(),
           appVersion: extraMeta?.appVersion || '',
           deviceUserName: extraMeta?.deviceUserName || '',
+          themeConfig: extraMeta?.themeConfig,
         },
       },
       null,
@@ -423,11 +425,16 @@ class StorageService {
   async parseJSONBackup(rawText: string): Promise<{
     workspace: AppWorkspaceState;
     restoredUserName?: string;
+    restoredThemeConfig?: AppThemeConfig;
   }> {
     const parsed = JSON.parse(rawText) as Partial<
       AppWorkspaceState & {
         photosData?: Record<string, string>;
-        backupMeta?: { deviceUserName?: string; appVersion?: string };
+        backupMeta?: {
+          deviceUserName?: string;
+          appVersion?: string;
+          themeConfig?: AppThemeConfig;
+        };
       }
     >;
     if (!parsed || !Array.isArray(parsed.projects) || parsed.projects.length === 0) {
@@ -452,6 +459,13 @@ class StorageService {
         ? parsed.backupMeta.deviceUserName.trim()
         : undefined;
 
+    const restoredThemeConfig =
+      parsed.backupMeta?.themeConfig &&
+      typeof parsed.backupMeta.themeConfig === 'object' &&
+      parsed.backupMeta.themeConfig.mode
+        ? parsed.backupMeta.themeConfig
+        : undefined;
+
     return {
       workspace: this.normalizeLoadedWorkspace({
         version: parsed.version || 1,
@@ -463,6 +477,7 @@ class StorageService {
         mechanics: normalizeMechanicsState(parsed.mechanics),
       }),
       restoredUserName,
+      restoredThemeConfig,
     };
   }
 }

@@ -95,12 +95,13 @@ export const UpdateGuideModal: React.FC<UpdateGuideModalProps> = ({
                   <ol className="text-xs text-slate-300 mt-1 space-y-1 list-decimal list-inside">
                     <li>
                       إذا لم تظهر مشاريعك السابقة هنا، اضغط{' '}
-                      <strong className="text-white">«استرجاع ملفاتي القديمة (JSON)»</strong> بالأسفل
-                      واختر ملف النسخة الاحتياطية الذي حفظته من النسخة القديمة.
+                      <strong className="text-white">«استعادة نسخة احتياطية (Restore)»</strong>{' '}
+                      بالأسفل واختر ملف النسخة الاحتياطية الذي حفظته من النسخة القديمة.
                     </li>
                     <li>
                       وقبل أي تحديث قادم مستقبلاً، افتح قائمة <strong className="text-white">«أدوات»</strong>{' '}
-                      واضغط <strong className="text-white">«حفظ نسخة JSON»</strong> ليظل عملك آمناً.
+                      واضغط <strong className="text-white">«تصدير نسخة احتياطية (Backup)»</strong>{' '}
+                      ليظل عملك آمناً.
                     </li>
                   </ol>
                 </div>
@@ -129,9 +130,9 @@ export const UpdateGuideModal: React.FC<UpdateGuideModalProps> = ({
                   </div>
                   <p className="text-xs text-slate-300 mt-0.5">
                     على اللابتوب تبقى مشاريعك تلقائياً عند فتح الملف الجديد. وعلى الموبايل
-                    (واتساب/تلغرام) اضغط <strong className="text-white">«حفظ نسخة JSON»</strong>{' '}
-                    من قائمة «أدوات» قبل فتح النسخة الجديدة، ثم استعدها في النسخة الجديدة بضغطة
-                    واحدة.
+                    (واتساب/تلغرام) اضغط{' '}
+                    <strong className="text-white">«تصدير نسخة احتياطية (Backup)»</strong> من قائمة
+                    «أدوات» قبل فتح النسخة الجديدة، ثم استعدها بضغطة واحدة.
                   </p>
                 </div>
               </div>
@@ -147,7 +148,7 @@ export const UpdateGuideModal: React.FC<UpdateGuideModalProps> = ({
               className="inline-flex items-center gap-1.5 min-h-[42px] rounded-xl bg-cyan-600 hover:bg-cyan-500 px-3.5 text-xs font-bold text-white transition-colors"
             >
               <Upload className="h-4 w-4" />
-              <span>استرجاع ملفاتي القديمة (JSON)</span>
+              <span>استعادة نسخة احتياطية (Restore)</span>
             </button>
           )}
 
@@ -157,7 +158,7 @@ export const UpdateGuideModal: React.FC<UpdateGuideModalProps> = ({
             className="inline-flex items-center gap-1.5 min-h-[42px] rounded-xl border border-slate-700 bg-[#111827] hover:border-cyan-500/40 px-3.5 text-xs font-bold text-slate-200 transition-colors"
           >
             <Download className="h-4 w-4" />
-            <span>حفظ نسخة JSON</span>
+            <span>تصدير نسخة احتياطية (Backup)</span>
           </button>
 
           <button

@@ -884,8 +884,9 @@ export default function App() {
       await storageService.exportJSONBackup(workspace, {
         deviceUserName,
         appVersion: APP_OFFLINE_VERSION,
+        themeConfig,
       });
-      showToast('تم تحميل النسخة الاحتياطية الكاملة (JSON) شاملة المشاريع والصور والأسعار');
+      showToast('تم تصدير النسخة الاحتياطية الكاملة (Backup) شاملة المشاريع والصور والأسعار والإعدادات');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'تعذر تصدير النسخة الاحتياطية');
     }
@@ -915,16 +916,21 @@ export default function App() {
     const reader = new FileReader();
     reader.onload = async () => {
       try {
-        const { workspace: imported, restoredUserName } = await storageService.parseJSONBackup(
-          String(reader.result || '')
-        );
+        const {
+          workspace: imported,
+          restoredUserName,
+          restoredThemeConfig,
+        } = await storageService.parseJSONBackup(String(reader.result || ''));
         setWorkspace(imported);
         if (restoredUserName && !deviceUserName.trim()) {
           saveStoredDeviceUserName(restoredUserName);
           setDeviceUserName(restoredUserName);
         }
+        if (restoredThemeConfig) {
+          setThemeConfig(restoredThemeConfig);
+        }
         acknowledgeUpdateGuide();
-        showToast('تم استرجاع جميع المشاريع والصور والأسعار من النسخة السابقة بنجاح');
+        showToast('تمت استعادة النسخة الاحتياطية (Restore) واسترجاع جميع المشاريع والصور بنجاح');
       } catch (err) {
         showToast(
           err instanceof Error ? err.message : 'تعذر قراءة ملف النسخة الاحتياطية'
@@ -1202,7 +1208,7 @@ export default function App() {
   // Enforce local offline passcode gate whenever enabled
   if (accessState.passcodeEnabled && !isOwner && !unlockedSession) {
     return (
-      <div className="app-shell-bg min-h-screen bg-[#0b0f19]">
+      <div className="app-shell-bg min-h-dvh overflow-x-hidden bg-[#0b0f19]">
         <div className="flex justify-center pt-3 px-3">
           <LiveDateTimeBadge compact />
         </div>
@@ -1223,7 +1229,7 @@ export default function App() {
   }
 
   return (
-    <div className="app-shell-bg min-h-screen bg-[#0b0f19] text-slate-100 pb-24 md:pb-12">
+    <div className="app-shell-bg min-h-dvh overflow-x-hidden bg-[#0b0f19] text-slate-100 pb-24 md:pb-12">
       {/* 3-Zone Top Bar + Live Date/Time & Theme Strip */}
       <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#0b0f19]/92 backdrop-blur-md">
         <div className="border-b border-slate-800/60 bg-[#111827]/70">
@@ -1557,19 +1563,19 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => void handleExportJSON()}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] rounded-xl bg-[#111827] border border-slate-800 px-3 text-xs font-medium text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300 transition-colors whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 min-h-[40px] rounded-xl bg-[#111827] border border-slate-800 px-3 text-xs font-medium text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300 transition-colors whitespace-nowrap"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  <span>حفظ نسخة JSON (لنقل التحديث)</span>
+                  <span>تصدير نسخة احتياطية (Backup)</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => importInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] rounded-xl bg-[#111827] border border-slate-800 px-3 text-xs font-medium text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300 transition-colors whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 min-h-[40px] rounded-xl bg-[#111827] border border-slate-800 px-3 text-xs font-medium text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300 transition-colors whitespace-nowrap"
                 >
                   <Upload className="h-3.5 w-3.5" />
-                  <span>استيراد JSON</span>
+                  <span>استعادة نسخة احتياطية (Restore)</span>
                 </button>
 
                 <PWAInstallButton />
@@ -1846,10 +1852,13 @@ export default function App() {
           />
         )}
 
-        {/* Intellectual Property & Ownership Attribution Footer */}
-        <footer className="pt-4 pb-2 border-t border-slate-800/70 text-center">
+        {/* Intellectual Property, Version & Offline Attribution Footer */}
+        <footer className="pt-4 pb-2 border-t border-slate-800/70 text-center space-y-1">
           <p className="text-[11px] font-medium text-slate-500">
             {accessState.ownerSignature}
+          </p>
+          <p className="font-num text-[11px] font-semibold text-slate-400">
+            الإصدار v{APP_OFFLINE_VERSION} · أوفلاين 100%
           </p>
         </footer>
       </main>

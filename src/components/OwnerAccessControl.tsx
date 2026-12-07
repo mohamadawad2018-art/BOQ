@@ -439,7 +439,7 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
             <li>
               <span className="font-semibold text-white">عند إرسال ملف HTML على واتساب/تلغرام للموبايل:</span>{' '}
               تظهر للمستلم تلقائياً رسالة التحديث مع زر{' '}
-              <span className="font-semibold text-cyan-300">«استرجاع ملفاتي القديمة (JSON)»</span>{' '}
+              <span className="font-semibold text-cyan-300">«استعادة نسخة احتياطية (Restore)»</span>{' '}
               ليعيد جميع مشاريعه وصوره بضغطة واحدة من النسخة التي حفظها مسبقاً.
             </li>
           </ul>
@@ -465,7 +465,7 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
             className="inline-flex items-center gap-1.5 min-h-[42px] rounded-xl bg-cyan-600 hover:bg-cyan-500 px-4 text-xs font-bold text-white transition-colors"
           >
             <Download className="h-4 w-4" />
-            <span>تصدير نسخة كاملة (JSON)</span>
+            <span>تصدير نسخة احتياطية (Backup)</span>
           </button>
           <button
             type="button"
@@ -473,7 +473,7 @@ export const PasswordsAdminView: React.FC<PasswordsAdminViewProps> = ({
             className="inline-flex items-center gap-1.5 min-h-[42px] rounded-xl border border-slate-700 bg-[#0b0f19] hover:border-cyan-500/40 px-4 text-xs font-bold text-slate-200 transition-colors"
           >
             <Upload className="h-4 w-4" />
-            <span>استيراد نسخة بيانات (JSON)</span>
+            <span>استعادة نسخة احتياطية (Restore)</span>
           </button>
         </div>
       </section>
@@ -689,7 +689,7 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#0b0f19] text-slate-100 flex items-center justify-center p-4 sm:p-6">
+    <div className="min-h-dvh overflow-x-hidden bg-[#0b0f19] text-slate-100 flex items-center justify-center p-4 sm:p-6">
       <div className="w-full max-w-md rounded-2xl bg-[#111827] border border-slate-800 p-6 sm:p-8 shadow-2xl space-y-6">
         <div className="text-center space-y-3">
           <div className="text-sm sm:text-base font-bold text-emerald-300 tracking-wide">
@@ -786,8 +786,8 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
           </button>
         </form>
 
-        <div className="pt-4 border-t border-slate-800/80 flex items-center justify-between gap-2 text-[11px] text-slate-500">
-          <span>يعمل محلياً 100% أوفلاين</span>
+        <div className="pt-4 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+          <span className="font-num">الإصدار v{APP_OFFLINE_VERSION} · أوفلاين 100%</span>
           <button
             type="button"
             onClick={onOpenOwnerLogin}

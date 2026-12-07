@@ -1,9 +1,18 @@
 export const XLSX_MIME_TYPE =
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
+function isAndroidWebViewOrCapacitor(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const win = window as unknown as {
+    Capacitor?: { isNativePlatform?: () => boolean };
+  };
+  if (win.Capacitor?.isNativePlatform?.()) return true;
+  return /; wv\)/i.test(navigator.userAgent);
+}
+
 /**
- * Saves an in-memory Blob completely offline on Mobile (Android/iOS PWA, standalone HTML & browsers)
- * and Desktop without any network requests.
+ * Saves an in-memory Blob completely offline on Android WebView/Capacitor APK,
+ * Mobile (Android/iOS PWA, standalone HTML & browsers), and Desktop without any network requests.
  * Keeps Blob ObjectURL alive for 60s because mobile browsers/PWAs fail if revoked immediately.
  */
 export async function downloadBlobOffline(
@@ -21,6 +30,33 @@ export async function downloadBlobOffline(
   if (nav?.msSaveOrOpenBlob) {
     nav.msSaveOrOpenBlob(blob, safeName);
     return;
+  }
+
+  // Inside Android WebView / Capacitor APK, prefer native share sheet when available because
+  // WebView's default DownloadListener may ignore blob: links
+  if (
+    isAndroidWebViewOrCapacitor() &&
+    typeof navigator !== 'undefined' &&
+    typeof File !== 'undefined'
+  ) {
+    const shareNav = navigator as Navigator & {
+      canShare?: (data: ShareData) => boolean;
+      share?: (data: ShareData) => Promise<void>;
+    };
+    const file = new File([blob], safeName, {
+      type: mimeType || blob.type || 'application/octet-stream',
+    });
+    if (shareNav.share && (!shareNav.canShare || shareNav.canShare({ files: [file] }))) {
+      try {
+        await shareNav.share({ files: [file], title: safeName });
+        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+        // Fall through to anchor download if WebView share failed
+      }
+    }
   }
 
   let anchorTriggered = false;

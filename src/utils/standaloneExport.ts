@@ -115,7 +115,7 @@ export async function downloadStandaloneOfflineTool(): Promise<{
   if (isHttpOrigin) {
     let html = '';
     try {
-      const res = await fetch(`/BOQ-Offline-App.html?t=${Date.now()}`, { cache: 'no-store' });
+      const res = await fetch(`./BOQ-Offline-App.html?t=${Date.now()}`, { cache: 'no-store' });
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
       }
