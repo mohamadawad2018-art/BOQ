@@ -25,13 +25,7 @@ jobs:
       - name: Wrap into Android APK
         run: |
           npm install @capacitor/core @capacitor/cli @capacitor/android --legacy-peer-deps
-          cat << 'EOF' > capacitor.config.json
-          {
-            "appId": "com.mohamadawad.boq",
-            "appName": "BOQ",
-            "webDir": "dist"
-          }
-          EOF
+          node -e 'require("fs").writeFileSync("capacitor.config.json", JSON.stringify({appId:"com.mohamadawad.boq",appName:"BOQ",webDir:"dist"},null,2))'
           npx cap add android
           npx cap sync
       - name: Sign and Build APK
