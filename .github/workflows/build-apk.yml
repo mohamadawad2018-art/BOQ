@@ -1,4 +1,4 @@
-name: Build Offline APK
+ name: Build Offline APK
 on:
   push:
     branches: [ main ]
@@ -12,7 +12,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
@@ -25,7 +25,13 @@ jobs:
       - name: Wrap into Android APK
         run: |
           npm install @capacitor/core @capacitor/cli @capacitor/android --legacy-peer-deps
-          npx cap init "BOQ" "com.mohamadawad.boq" --web-dir=dist
+          cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "com.mohamadawad.boq",
+            "appName": "BOQ",
+            "webDir": "dist"
+          }
+          EOF
           npx cap add android
           npx cap sync
       - name: Sign and Build APK
@@ -41,4 +47,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: BOQ-Offline-APK
-          path: android/app/build/outputs/apk/release/app-release.apk 
+          path: android/app/build/outputs/apk/release/app-release.apk
