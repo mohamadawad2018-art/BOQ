@@ -1,4 +1,4 @@
- name: Build Offline APK
+name: Build Offline APK
 on:
   push:
     branches: [ main ]
