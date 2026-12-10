@@ -36,10 +36,11 @@ jobs:
 
       - name: Sign and Build APK
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > android/app/release.jks
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > $GITHUB_WORKSPACE/release.jks
+          ls -l $GITHUB_WORKSPACE/release.jks
           cd android
           ./gradlew assembleRelease --no-daemon --max-workers=2 \
-            -Pandroid.injected.signing.store.file=release.jks \
+            -Pandroid.injected.signing.store.file=$GITHUB_WORKSPACE/release.jks \
             -Pandroid.injected.signing.store.password=123456 \
             -Pandroid.injected.signing.key.alias=appkey \
             -Pandroid.injected.signing.key.password=123456
