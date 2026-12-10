@@ -9,19 +9,23 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
+
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
-          java-version: '17'
+          java-version: '21'
           distribution: 'temurin'
+
       - name: Build Web Files
         run: |
           npm install --legacy-peer-deps
           npm run build
+
       - name: Wrap into Android APK
         run: |
           npm install @capacitor/core @capacitor/cli @capacitor/android --legacy-peer-deps
@@ -29,6 +33,7 @@ jobs:
           npx cap add android
           npx cap sync
           sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }\n        mavenCentral()|g' android/build.gradle
+
       - name: Sign and Build APK
         run: |
           echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > android/app/release.jks
@@ -38,6 +43,7 @@ jobs:
             -Pandroid.injected.signing.store.password=123456 \
             -Pandroid.injected.signing.key.alias=appkey \
             -Pandroid.injected.signing.key.password=123456
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
