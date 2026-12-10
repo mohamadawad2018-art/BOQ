@@ -44,9 +44,13 @@ jobs:
             -Pandroid.injected.signing.store.password=123456 \
             -Pandroid.injected.signing.key.alias=appkey \
             -Pandroid.injected.signing.key.password=123456
+          BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
+          APK_FILE=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          cp "$APK_FILE" app/build/outputs/apk/release/app-release-final.apk
+          $BUILD_TOOLS/apksigner verify app/build/outputs/apk/release/app-release-final.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: BOQ-Offline-APK
-          path: android/app/build/outputs/apk/release/app-release.apk
+          path: android/app/build/outputs/apk/release/app-release-final.apk
