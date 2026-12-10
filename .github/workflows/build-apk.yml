@@ -20,11 +20,11 @@ jobs:
           distribution: 'temurin'
       - name: Build Web Files
         run: |
-          npm install
+          npm install --legacy-peer-deps
           npm run build
       - name: Wrap into Android APK
         run: |
-          npm install @capacitor/core @capacitor/cli @capacitor/android
+          npm install @capacitor/core @capacitor/cli @capacitor/android --legacy-peer-deps
           npx cap init "BOQ" "com.mohamadawad.boq" --web-dir=dist
           npx cap add android
           npx cap sync
@@ -41,4 +41,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: BOQ-Offline-APK
-          path: android/app/build/outputs/apk/release/app-release.apk
+          path: android/app/build/outputs/apk/release/app-release.apk 
