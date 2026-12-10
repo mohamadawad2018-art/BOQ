@@ -79,6 +79,11 @@ import {
   peekNextStandaloneFilename,
   readEmbeddedReleaseMeta,
 } from './utils/standaloneExport';
+import {
+  type MobileDownloadFallbackPayload,
+  subscribeMobileDownloadFallback,
+} from './utils/mobileDownload';
+import { MobileDownloadModal } from './components/MobileDownloadModal';
 import { UpdateGuideModal } from './components/UpdateGuideModal';
 import {
   type AppThemeConfig,
@@ -146,6 +151,8 @@ export default function App() {
   const [deviceUserName, setDeviceUserName] = useState<string>(() => getStoredDeviceUserName());
   const [themeConfig, setThemeConfig] = useState<AppThemeConfig>(() => loadThemeConfig());
   const [themeModalOpen, setThemeModalOpen] = useState(false);
+  const [mobileDownloadPayload, setMobileDownloadPayload] =
+    useState<MobileDownloadFallbackPayload | null>(null);
   // Persisted locally so refresh/crash/offline reopen resumes seamlessly
   const [unlockedSession, setUnlockedSession] = useState<{
     mode: 'owner' | 'global' | 'personal' | 'invite';
@@ -294,6 +301,12 @@ export default function App() {
     return () => {
       unsubAccess();
     };
+  }, []);
+
+  useEffect(() => {
+    return subscribeMobileDownloadFallback((payload) => {
+      setMobileDownloadPayload(payload);
+    });
   }, []);
 
   // Lock non-owner sessions locally if passcode version is bumped
@@ -941,21 +954,45 @@ export default function App() {
     e.target.value = '';
   };
 
-  const handleExportProjectExcel = (projectToExport: Project) => {
-    const resolvedPrices = getEffectiveUnitPrices(projectToExport, priceRegistry);
-    exportProjectToExcel(projectToExport, accessState.ownerSignature, resolvedPrices);
-    showToast(`تم تصدير ملف Excel المنسّق للمشروع "${projectToExport.name || 'BOQ'}"`);
+  const handleExportProjectExcel = async (projectToExport: Project) => {
+    try {
+      const resolvedPrices = getEffectiveUnitPrices(projectToExport, priceRegistry);
+      const res = await exportProjectToExcel(
+        projectToExport,
+        accessState.ownerSignature,
+        resolvedPrices
+      );
+      showToast(
+        res.needsManualSheet
+          ? `ملف Excel جاهز للحفظ أو المشاركة: "${projectToExport.name || 'BOQ'}"`
+          : `تم تصدير ملف Excel المنسّق للمشروع "${projectToExport.name || 'BOQ'}"`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'تعذر تصدير ملف Excel على هذا الجهاز'
+      );
+    }
   };
 
-  const handleExportBlockExcel = (blockToExport: Block) => {
-    const resolvedPrices = getEffectiveUnitPrices(activeProject, priceRegistry);
-    exportBlockToExcel(
-      activeProject,
-      blockToExport,
-      resolvedPrices,
-      accessState.ownerSignature
-    );
-    showToast(`تم تصدير ملف Excel للكتلة "${blockToExport.name || 'البناء'}"`);
+  const handleExportBlockExcel = async (blockToExport: Block) => {
+    try {
+      const resolvedPrices = getEffectiveUnitPrices(activeProject, priceRegistry);
+      const res = await exportBlockToExcel(
+        activeProject,
+        blockToExport,
+        resolvedPrices,
+        accessState.ownerSignature
+      );
+      showToast(
+        res.needsManualSheet
+          ? `ملف Excel جاهز للحفظ أو المشاركة للكتلة "${blockToExport.name || 'البناء'}"`
+          : `تم تصدير ملف Excel للكتلة "${blockToExport.name || 'البناء'}"`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'تعذر تصدير ملف Excel للكتلة'
+      );
+    }
   };
 
   // =========================================================================
@@ -2063,6 +2100,13 @@ export default function App() {
         onClose={acknowledgeUpdateGuide}
         onExportJSON={() => void handleExportJSON()}
         onImportJSON={() => importInputRef.current?.click()}
+      />
+
+      {/* Mobile / WebView Offline Save & Share Sheet */}
+      <MobileDownloadModal
+        payload={mobileDownloadPayload}
+        onClose={() => setMobileDownloadPayload(null)}
+        onNotify={showToast}
       />
 
       {/* Non-intrusive Offline Indicator */}

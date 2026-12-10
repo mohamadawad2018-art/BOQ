@@ -168,6 +168,10 @@ export const DEFAULT_MASTER_UNIT_PRICES: Record<string, number> = {
   skirting: 4,
   stairSkirting: 15,
   marbleThresholds: 15,
+  roofWpGravelRolls: 8,
+  roofWpBitumen4mm: 6,
+  roofWpAcrylicFiber: 6.5,
+  roofWpThermalWater: 7,
 };
 
 function mergeDefaultMasterPrices(existing?: MasterPriceRegistry): MasterPriceRegistry {
@@ -281,6 +285,7 @@ function createStarterWorkspace(): AppWorkspaceState {
     },
   ];
   block1.generalWorks.roofWaterproofingMode = 'auto';
+  block1.generalWorks.roofWaterproofingType = 'gravel_rolls';
   block1.generalWorks.facades = [
     { id: createId('fac'), label: 'الواجهة الأمامية', length: 18, height: 3.6 },
     { id: createId('fac'), label: 'الواجهة الجانبية', length: 12, height: 3.6 },
@@ -412,13 +417,15 @@ class StorageService {
       null,
       2
     );
-    const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });
+    const bytes = new TextEncoder().encode(payload);
+    const blob = new Blob([bytes], { type: 'application/json;charset=utf-8' });
     const dateStamp = new Date().toISOString().slice(0, 10);
     const verSuffix = extraMeta?.appVersion ? `_v${extraMeta.appVersion}` : '';
     await downloadBlobOffline(
       blob,
       `BOQ_Backup${verSuffix}_${dateStamp}.json`,
-      'application/json;charset=utf-8'
+      'application/json;charset=utf-8',
+      bytes
     );
   }
 

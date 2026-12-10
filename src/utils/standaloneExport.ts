@@ -129,8 +129,9 @@ export async function downloadStandaloneOfflineTool(): Promise<{
     }
 
     const finalHtml = injectReleaseMetaIntoHtml(html, meta);
-    const blob = new Blob([finalHtml], { type: 'text/html;charset=utf-8' });
-    await downloadBlobOffline(blob, filename, 'text/html;charset=utf-8');
+    const bytes = new TextEncoder().encode(finalHtml);
+    const blob = new Blob([bytes], { type: 'text/html;charset=utf-8' });
+    await downloadBlobOffline(blob, filename, 'text/html;charset=utf-8', bytes);
     saveReleaseSeq(sequence);
     return { source: 'server', filename, sequence, isUpdate };
   }
@@ -144,8 +145,9 @@ export async function downloadStandaloneOfflineTool(): Promise<{
   clone.removeAttribute('data-theme-mode');
   clone.removeAttribute('data-surface-light');
   const fullHtml = injectReleaseMetaIntoHtml(`<!doctype html>\n${clone.outerHTML}`, meta);
-  const blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
-  await downloadBlobOffline(blob, filename, 'text/html;charset=utf-8');
+  const bytes = new TextEncoder().encode(fullHtml);
+  const blob = new Blob([bytes], { type: 'text/html;charset=utf-8' });
+  await downloadBlobOffline(blob, filename, 'text/html;charset=utf-8', bytes);
   saveReleaseSeq(sequence);
   return { source: 'self', filename, sequence, isUpdate };
 }

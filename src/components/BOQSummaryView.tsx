@@ -20,6 +20,7 @@ import {
   customItemKey,
   formatNum,
   isBathroomSpaceType,
+  ROOF_WATERPROOFING_OPTIONS,
   safeNum,
   SPACE_TYPE_META,
   STANDARD_BOQ_COLUMNS,
@@ -89,6 +90,17 @@ function extractBlockGeneralWorks(
       unit: 'م²',
       category: 'أعمال الكتلة العامة',
     });
+  }
+  for (const opt of ROOF_WATERPROOFING_OPTIONS) {
+    if (summaryBoq[opt.boqKey] > 0) {
+      items.push({
+        key: opt.boqKey,
+        label: opt.label,
+        value: summaryBoq[opt.boqKey],
+        unit: opt.unit,
+        category: 'أعمال الكتلة العامة',
+      });
+    }
   }
   if (summaryBoq.roofTiles > 0) {
     items.push({

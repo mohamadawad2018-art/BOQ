@@ -6,13 +6,18 @@ import {
   calculateBlockSummary,
   calculateSpace,
   collectProjectCustomColumns,
+  getTotalRoofWaterproofingArea,
   isBathroomSpaceType,
   resolveEffectiveSubRooms,
   round2,
   safeNum,
   STANDARD_BOQ_COLUMNS,
 } from '../utils/calculations';
-import { downloadXlsxBufferOffline } from '../utils/mobileDownload';
+import {
+  type DownloadOfflineResult,
+  downloadXlsxBufferOffline,
+  sanitizeDownloadFilename,
+} from '../utils/mobileDownload';
 
 type CellStyle = Record<string, unknown>;
 
@@ -205,11 +210,11 @@ function estimateRowHeight(texts: string[], colChars: number, minHeight = 26): n
   return Math.max(minHeight, Math.min(120, maxLines * 17 + 10));
 }
 
-export function exportProjectToExcel(
+export async function exportProjectToExcel(
   project: Project,
   ownerSignature = '© م. محمد عواد — جميع الحقوق محفوظة',
   effectiveUnitPrices?: Record<string, number>
-): void {
+): Promise<DownloadOfflineResult> {
   const resolvedUnitPrices = effectiveUnitPrices || project.unitPrices;
   const wb = XLSX.utils.book_new();
   const cleanSignature = ownerSignature.trim() || '© م. محمد عواد — جميع الحقوق محفوظة';
@@ -387,7 +392,7 @@ export function exportProjectToExcel(
     // Block General Works Row
     const gw = calculateBlockGeneralWorks(block);
     const hasGw =
-      gw.boq.roofWaterproofing > 0 ||
+      getTotalRoofWaterproofingArea(gw.boq) > 0 ||
       gw.boq.roofTiles > 0 ||
       gw.boq.tyrolean > 0 ||
       Object.keys(gw.boq.custom).length > 0;
@@ -847,18 +852,21 @@ export function exportProjectToExcel(
 
   XLSX.utils.book_append_sheet(wb, ws3, 'ملخص المباني والكتل');
 
-  const safeProjectName = (project.name || 'BOQ_Report').replace(/[\\/:*?"<>|]/g, '_');
-  const datePart = project.date || new Date().toISOString().slice(0, 10);
+  const safeProjectName = sanitizeDownloadFilename(project.name || 'BOQ_Report', 'BOQ_Report');
+  const datePart = sanitizeDownloadFilename(
+    project.date || new Date().toISOString().slice(0, 10),
+    new Date().toISOString().slice(0, 10)
+  );
   const xlsxOut = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer | Uint8Array;
-  void downloadXlsxBufferOffline(xlsxOut, `${safeProjectName}_${datePart}.xlsx`);
+  return downloadXlsxBufferOffline(xlsxOut, `${safeProjectName}_${datePart}.xlsx`);
 }
 
-export function exportBlockToExcel(
+export async function exportBlockToExcel(
   project: Project,
   block: Block,
   effectiveUnitPrices?: Record<string, number>,
   ownerSignature = '© م. محمد عواد — جميع الحقوق محفوظة'
-): void {
+): Promise<DownloadOfflineResult> {
   const wb = XLSX.utils.book_new();
   const cleanSignature = ownerSignature.trim() || '© م. محمد عواد — جميع الحقوق محفوظة';
   const currency = project.currency || 'USD';
@@ -1141,6 +1149,38 @@ export function exportBlockToExcel(
     }
   }
 
+  const blockGw = calculateBlockGeneralWorks(block);
+  const hasBlockGw =
+    getTotalRoofWaterproofingArea(blockGw.boq) > 0 ||
+    blockGw.boq.roofTiles > 0 ||
+    blockGw.boq.tyrolean > 0 ||
+    Object.keys(blockGw.boq.custom).length > 0;
+  if (hasBlockGw) {
+    const zebra = spCounter % 2 === 1;
+    const gwRow: StyledCell[] = [
+      strCell(block.name || 'الكتلة', STYLES.blockNameCell(zebra)),
+      strCell('الأعمال الكلية للكتلة', STYLES.textCell(zebra)),
+      strCell('-', STYLES.dimCell(zebra)),
+      strCell('-', STYLES.dimCell(zebra)),
+      strCell('-', STYLES.dimCell(zebra)),
+    ];
+    for (const col of blockActiveStandardCols) {
+      const val = round2(blockGw.boq[col.key]);
+      gwRow.push(numCell(val > 0 ? val : 0, STYLES.qtyCell(zebra, val > 0)));
+    }
+    for (const c of blockActiveCustomCols) {
+      const val = round2(blockGw.boq.custom[c.key] || 0);
+      gwRow.push(numCell(val > 0 ? val : 0, STYLES.qtyCell(zebra, val > 0)));
+    }
+    const gwNote =
+      block.generalWorks.deductExteriorOpenings && blockGw.boq.tyrolean > 0
+        ? 'الرشة التيرولية محسوبة بعد خصم الفتحات الخارجية'
+        : '';
+    gwRow.push(strCell(gwNote, STYLES.textCell(zebra)));
+    spaceRows.push(gwRow);
+    spaceHeights.push({ hpt: 25 });
+  }
+
   const wsSpaces = XLSX.utils.aoa_to_sheet(spaceRows);
   wsSpaces['!views'] = [{ rightToLeft: false, state: 'frozen', xSplit: 2, ySplit: 1 }];
   wsSpaces['!rows'] = spaceHeights;
@@ -1156,8 +1196,11 @@ export function exportBlockToExcel(
   XLSX.utils.book_append_sheet(wb, wsPricing, 'تفاصيل الأسعار والكميات');
   XLSX.utils.book_append_sheet(wb, wsSpaces, 'تفاصيل الفراغات');
 
-  const safeBlockName = (block.name || 'Block').replace(/[\\/:*?"<>|]/g, '_');
-  const datePart = project.date || new Date().toISOString().slice(0, 10);
+  const safeBlockName = sanitizeDownloadFilename(block.name || 'Block', 'Block');
+  const datePart = sanitizeDownloadFilename(
+    project.date || new Date().toISOString().slice(0, 10),
+    new Date().toISOString().slice(0, 10)
+  );
   const xlsxOut = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer | Uint8Array;
-  void downloadXlsxBufferOffline(xlsxOut, `${safeBlockName}_${datePart}.xlsx`);
+  return downloadXlsxBufferOffline(xlsxOut, `${safeBlockName}_${datePart}.xlsx`);
 }

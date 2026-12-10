@@ -26,6 +26,8 @@ import {
   createId,
   createNewSpace,
   formatNum,
+  getRoofWaterproofingOption,
+  ROOF_WATERPROOFING_OPTIONS,
   SPACE_TYPE_META,
   STANDARD_BOQ_COLUMNS,
 } from '../utils/calculations';
@@ -165,6 +167,7 @@ export const BlockCard: React.FC<BlockCardProps> = ({
   const [showFloorEdit, setShowFloorEdit] = useState(Boolean(initialUi.showFloorEdit));
   const [showAddFloorMenu, setShowAddFloorMenu] = useState(false);
   const [showFloorPhotos, setShowFloorPhotos] = useState(Boolean(initialUi.showFloorPhotos));
+  const [showRoofOptions, setShowRoofOptions] = useState(false);
   const [showNotes, setShowNotes] = useState(() =>
     initialUi.showNotes !== undefined ? initialUi.showNotes : Boolean(block.generalNotes.trim())
   );
@@ -211,15 +214,26 @@ export const BlockCard: React.FC<BlockCardProps> = ({
   const summary = blockCostSummary.summary;
   const gw = block.generalWorks;
   const gwCalc = summary.generalWorks;
+  const selectedRoofOpt = getRoofWaterproofingOption(gw.roofWaterproofingType);
+  const activeRoofUnitPrice = selectedRoofOpt
+    ? typeof unitPrices?.[selectedRoofOpt.boqKey] === 'number'
+      ? unitPrices[selectedRoofOpt.boqKey]
+      : selectedRoofOpt.defaultPrice
+    : typeof unitPrices?.roofWaterproofing === 'number'
+    ? unitPrices.roofWaterproofing
+    : 0;
 
   const generalWorksSummaryText = useMemo(() => {
     const parts: string[] = [];
-    if (gwCalc.roofWaterproofing > 0) parts.push(`عزل: ${formatNum(gwCalc.roofWaterproofing)} م²`);
+    if (gwCalc.roofWaterproofing > 0) {
+      const wpName = selectedRoofOpt ? selectedRoofOpt.label : 'عزل';
+      parts.push(`${wpName}: ${formatNum(gwCalc.roofWaterproofing)} م²`);
+    }
     if (gwCalc.roofTiles > 0) parts.push(`قرميد: ${formatNum(gwCalc.roofTiles)} م²`);
     if (gwCalc.tyroleanNet > 0) parts.push(`رشة: ${formatNum(gwCalc.tyroleanNet)} م²`);
     if (gw.customItems.length > 0) parts.push(`${gw.customItems.length} بنود إضافية`);
     return parts.join(' · ');
-  }, [gwCalc, gw.customItems.length]);
+  }, [gwCalc, gw.customItems.length, selectedRoofOpt]);
 
   const effectiveActiveFloor: Floor | undefined =
     block.floors.find((f) => f.id === activeFloorId) || block.floors[0];
@@ -861,23 +875,24 @@ export const BlockCard: React.FC<BlockCardProps> = ({
           {showGeneralWorks && (
             <div className="border-t border-slate-800/80 p-3.5 sm:p-4 space-y-4">
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {/* Roof Waterproofing (Optional: None / Auto / Manual) */}
+            {/* Roof Waterproofing (Optional: None / Auto / Manual + 4 Types) */}
             <div className="rounded-xl bg-[#0b0f19]/80 border border-slate-800 p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-sm font-semibold text-slate-200">
                   عزل أسطح{' '}
-                  <span className="text-xs font-normal text-slate-500">(اختياري)</span>
+                  <span className="text-xs font-normal text-slate-500">(بالمتر المربع م²)</span>
                 </span>
                 <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#111827] border border-slate-800">
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
                       updateGeneralWorks({
                         roofWaterproofingMode: 'none',
                         roofWaterproofingManual: 0,
-                      })
-                    }
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                      });
+                      setShowRoofOptions(false);
+                    }}
+                    className={`min-h-[34px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
                       gw.roofWaterproofingMode === 'none'
                         ? 'bg-rose-500/20 text-rose-300'
                         : 'text-slate-400 hover:text-slate-200'
@@ -887,8 +902,11 @@ export const BlockCard: React.FC<BlockCardProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => updateGeneralWorks({ roofWaterproofingMode: 'auto' })}
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    onClick={() => {
+                      updateGeneralWorks({ roofWaterproofingMode: 'auto' });
+                      if (!selectedRoofOpt) setShowRoofOptions(true);
+                    }}
+                    className={`min-h-[34px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
                       gw.roofWaterproofingMode === 'auto'
                         ? 'bg-emerald-500/20 text-emerald-300'
                         : 'text-slate-400 hover:text-slate-200'
@@ -898,14 +916,15 @@ export const BlockCard: React.FC<BlockCardProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
                       updateGeneralWorks({
                         roofWaterproofingMode: 'manual',
                         roofWaterproofingManual:
                           gw.roofWaterproofingManual || gwCalc.autoRoofArea,
-                      })
-                    }
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                      });
+                      if (!selectedRoofOpt) setShowRoofOptions(true);
+                    }}
+                    className={`min-h-[34px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
                       gw.roofWaterproofingMode === 'manual'
                         ? 'bg-cyan-500/20 text-cyan-300'
                         : 'text-slate-400 hover:text-slate-200'
@@ -916,6 +935,116 @@ export const BlockCard: React.FC<BlockCardProps> = ({
                 </div>
               </div>
 
+              {/* Roof Waterproofing Options Trigger & Expandable List */}
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setShowRoofOptions((v) => !v)}
+                  className={`w-full flex items-center justify-between gap-2.5 min-h-[46px] rounded-xl border px-3.5 py-2.5 text-right transition-colors ${
+                    showRoofOptions
+                      ? 'bg-emerald-500/10 border-emerald-500/50 text-slate-100'
+                      : selectedRoofOpt && gw.roofWaterproofingMode !== 'none'
+                      ? 'bg-[#111827] border-emerald-500/35 hover:border-emerald-400/60 text-slate-100'
+                      : 'bg-[#111827] border-slate-700/80 hover:border-slate-600 text-slate-200'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-400">
+                      <span>خيارات عزل السطح</span>
+                    </div>
+                    <div className="text-xs sm:text-sm font-medium text-slate-100 leading-snug break-words">
+                      {selectedRoofOpt
+                        ? selectedRoofOpt.label
+                        : 'اضغط لاختيار نوع العزل المطلوب (4 أنواع متوفرة)'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {selectedRoofOpt && (
+                      <span className="font-num rounded-lg bg-emerald-500/15 border border-emerald-500/30 px-2 py-1 text-[11px] font-bold text-emerald-300 whitespace-nowrap">
+                        {formatNum(activeRoofUnitPrice)} {currency}/م²
+                      </span>
+                    )}
+                    <span className="text-slate-400">
+                      {showRoofOptions ? (
+                        <ChevronUp className="h-4 w-4" />
+                      ) : (
+                        <ChevronDown className="h-4 w-4" />
+                      )}
+                    </span>
+                  </div>
+                </button>
+
+                {showRoofOptions && (
+                  <div className="rounded-xl bg-[#111827]/95 border border-emerald-500/30 p-2 space-y-1.5">
+                    <div className="flex items-center justify-between px-1.5 py-1 text-[11px] text-slate-400">
+                      <span>اختر نوع العزل (الحساب بالمتر المربع م²):</span>
+                      <span className="font-num text-emerald-400">
+                        {formatNum(
+                          gw.roofWaterproofingMode === 'manual'
+                            ? gw.roofWaterproofingManual
+                            : gwCalc.autoRoofArea
+                        )}{' '}
+                        م²
+                      </span>
+                    </div>
+                    {ROOF_WATERPROOFING_OPTIONS.map((opt) => {
+                      const isSelected =
+                        gw.roofWaterproofingType === opt.type &&
+                        gw.roofWaterproofingMode !== 'none';
+                      const optPrice =
+                        typeof unitPrices?.[opt.boqKey] === 'number'
+                          ? unitPrices[opt.boqKey]
+                          : opt.defaultPrice;
+                      return (
+                        <button
+                          key={opt.type}
+                          type="button"
+                          onClick={() => {
+                            updateGeneralWorks({
+                              roofWaterproofingType: opt.type,
+                              roofWaterproofingMode:
+                                gw.roofWaterproofingMode === 'none'
+                                  ? 'auto'
+                                  : gw.roofWaterproofingMode,
+                            });
+                            setShowRoofOptions(false);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2.5 min-h-[48px] rounded-xl border px-3 py-2 text-right transition-colors ${
+                            isSelected
+                              ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-100'
+                              : 'bg-[#0b0f19]/90 border-slate-800 hover:border-slate-600 text-slate-200'
+                          }`}
+                        >
+                          <div className="flex items-start gap-2 min-w-0 flex-1">
+                            <span
+                              className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                                isSelected
+                                  ? 'border-emerald-400 bg-emerald-500 text-slate-950'
+                                  : 'border-slate-600 bg-transparent'
+                              }`}
+                            >
+                              {isSelected && <CheckCircle2 className="h-3 w-3" />}
+                            </span>
+                            <span className="text-xs sm:text-sm font-medium leading-snug break-words">
+                              {opt.label}
+                            </span>
+                          </div>
+                          <span
+                            className={`font-num shrink-0 rounded-lg px-2 py-1 text-xs font-bold whitespace-nowrap ${
+                              isSelected
+                                ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40'
+                                : 'bg-slate-800/90 text-cyan-300 border border-slate-700'
+                            }`}
+                          >
+                            {formatNum(optPrice)} {currency} / م²
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               {gw.roofWaterproofingMode === 'none' ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 min-h-[44px] rounded-xl bg-[#111827]/70 border border-dashed border-slate-800 px-3.5 py-2">
                   <span className="text-xs text-slate-500">
@@ -923,20 +1052,34 @@ export const BlockCard: React.FC<BlockCardProps> = ({
                   </span>
                   <button
                     type="button"
-                    onClick={() => updateGeneralWorks({ roofWaterproofingMode: 'auto' })}
-                    className="text-xs font-semibold text-emerald-400 hover:text-emerald-300 transition-colors"
+                    onClick={() => {
+                      updateGeneralWorks({ roofWaterproofingMode: 'auto' });
+                      if (!selectedRoofOpt) setShowRoofOptions(true);
+                    }}
+                    className="min-h-[34px] text-xs font-semibold text-emerald-400 hover:text-emerald-300 transition-colors"
                   >
                     تفعيل تلقائي
                   </button>
                 </div>
               ) : gw.roofWaterproofingMode === 'auto' ? (
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between min-h-[44px] rounded-xl bg-[#111827] border border-slate-800 px-3.5">
+                  <div className="flex items-center justify-between gap-2 min-h-[44px] rounded-xl bg-[#111827] border border-slate-800 px-3.5 py-2">
                     <span className="text-xs text-slate-400">مجموع أرضيات أعلى طابق بالكتلة</span>
-                    <span className="font-num text-base font-bold text-emerald-400">
+                    <span className="font-num text-base font-bold text-emerald-400 shrink-0">
                       {formatNum(gwCalc.autoRoofArea)} م²
                     </span>
                   </div>
+                  {gwCalc.roofWaterproofing > 0 && activeRoofUnitPrice > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-emerald-500/5 border border-emerald-500/20 px-3 py-1.5 text-[11px]">
+                      <span className="text-slate-300">
+                        التكلفة التقديرية ({formatNum(gwCalc.roofWaterproofing)} م² ×{' '}
+                        {formatNum(activeRoofUnitPrice)} {currency})
+                      </span>
+                      <span className="font-num font-bold text-emerald-300">
+                        {formatNum(gwCalc.roofWaterproofing * activeRoofUnitPrice)} {currency}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex items-center justify-end gap-3 text-xs">
                     <button
                       type="button"
@@ -946,19 +1089,20 @@ export const BlockCard: React.FC<BlockCardProps> = ({
                           roofWaterproofingManual: gwCalc.autoRoofArea,
                         })
                       }
-                      className="text-cyan-400 hover:text-cyan-300 font-medium transition-colors"
+                      className="min-h-[32px] text-cyan-400 hover:text-cyan-300 font-medium transition-colors"
                     >
                       تعديل القيمة يدوياً
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
                         updateGeneralWorks({
                           roofWaterproofingMode: 'none',
                           roofWaterproofingManual: 0,
-                        })
-                      }
-                      className="inline-flex items-center gap-1 text-rose-400 hover:text-rose-300 font-medium transition-colors"
+                        });
+                        setShowRoofOptions(false);
+                      }}
+                      className="min-h-[32px] inline-flex items-center gap-1 text-rose-400 hover:text-rose-300 font-medium transition-colors"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                       <span>حذف العزل</span>
@@ -973,16 +1117,28 @@ export const BlockCard: React.FC<BlockCardProps> = ({
                     onChange={(v) => updateGeneralWorks({ roofWaterproofingManual: v })}
                     unit="م²"
                   />
+                  {gwCalc.roofWaterproofing > 0 && activeRoofUnitPrice > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-cyan-500/5 border border-cyan-500/20 px-3 py-1.5 text-[11px]">
+                      <span className="text-slate-300">
+                        التكلفة التقديرية ({formatNum(gwCalc.roofWaterproofing)} م² ×{' '}
+                        {formatNum(activeRoofUnitPrice)} {currency})
+                      </span>
+                      <span className="font-num font-bold text-cyan-300">
+                        {formatNum(gwCalc.roofWaterproofing * activeRoofUnitPrice)} {currency}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex items-center justify-end">
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
                         updateGeneralWorks({
                           roofWaterproofingMode: 'none',
                           roofWaterproofingManual: 0,
-                        })
-                      }
-                      className="inline-flex items-center gap-1 text-xs text-rose-400 hover:text-rose-300 font-medium transition-colors"
+                        });
+                        setShowRoofOptions(false);
+                      }}
+                      className="min-h-[32px] inline-flex items-center gap-1 text-xs text-rose-400 hover:text-rose-300 font-medium transition-colors"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                       <span>حذف عزل الأسطح</span>

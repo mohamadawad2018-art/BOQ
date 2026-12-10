@@ -151,8 +151,16 @@ export interface ExteriorFacade {
   height: number;
 }
 
+export type RoofWaterproofingType =
+  | 'gravel_rolls'
+  | 'bitumen_4mm'
+  | 'acrylic_fiber'
+  | 'thermal_water'
+  | 'general';
+
 export interface BlockGeneralWorks {
   roofWaterproofingMode: 'none' | 'auto' | 'manual';
+  roofWaterproofingType?: RoofWaterproofingType;
   roofWaterproofingManual: number;
   roofTilesArea: number;
   tyroleanMode: 'facades' | 'perimeter';
@@ -270,6 +278,10 @@ export interface BOQQuantities {
   plaster: number;
   demolition: number;
   roofWaterproofing: number;
+  roofWpGravelRolls: number;
+  roofWpBitumen4mm: number;
+  roofWpAcrylicFiber: number;
+  roofWpThermalWater: number;
   roofTiles: number;
   tyrolean: number;
   custom: Record<string, number>;

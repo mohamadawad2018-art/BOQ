@@ -10,11 +10,76 @@ import {
   MasterPriceRegistry,
   MasonryEntry,
   Project,
+  RoofWaterproofingType,
   Space,
   SpaceCalculationResult,
   SpaceType,
   SubRoom,
 } from '../types/boq';
+
+export interface RoofWaterproofingOption {
+  type: Exclude<RoofWaterproofingType, 'general'>;
+  boqKey:
+    | 'roofWpGravelRolls'
+    | 'roofWpBitumen4mm'
+    | 'roofWpAcrylicFiber'
+    | 'roofWpThermalWater';
+  label: string;
+  unit: string;
+  defaultPrice: number;
+}
+
+export const ROOF_WATERPROOFING_OPTIONS: RoofWaterproofingOption[] = [
+  {
+    type: 'gravel_rolls',
+    boqKey: 'roofWpGravelRolls',
+    label: 'رولات زفت مبحص',
+    unit: 'م²',
+    defaultPrice: 8,
+  },
+  {
+    type: 'bitumen_4mm',
+    boqKey: 'roofWpBitumen4mm',
+    label: 'رولات زفت سماكة 4 مم',
+    unit: 'م²',
+    defaultPrice: 6,
+  },
+  {
+    type: 'acrylic_fiber',
+    boqKey: 'roofWpAcrylicFiber',
+    label: 'عزل باستخدام عزل الأسمنتي ( الأكريلكي ) مع حشوة فايبر',
+    unit: 'م²',
+    defaultPrice: 6.5,
+  },
+  {
+    type: 'thermal_water',
+    boqKey: 'roofWpThermalWater',
+    label: 'تنفيذ عزل مائي وحراري متكامل للأسطح الأفقية والمائلة',
+    unit: 'م²',
+    defaultPrice: 7,
+  },
+];
+
+export function getRoofWaterproofingOption(
+  type?: RoofWaterproofingType
+): RoofWaterproofingOption | undefined {
+  if (!type || type === 'general') return undefined;
+  return ROOF_WATERPROOFING_OPTIONS.find((opt) => opt.type === type);
+}
+
+export function getRoofWaterproofingLabel(type?: RoofWaterproofingType): string {
+  return getRoofWaterproofingOption(type)?.label || 'عزل أسطح';
+}
+
+export function getTotalRoofWaterproofingArea(boq: BOQQuantities): number {
+  return (
+    safeNum(boq.roofWaterproofing) +
+    safeNum(boq.roofWpGravelRolls) +
+    safeNum(boq.roofWpBitumen4mm) +
+    safeNum(boq.roofWpAcrylicFiber) +
+    safeNum(boq.roofWpThermalWater)
+  );
+}
 
 export const STANDARD_BOQ_COLUMNS: BOQColumnDef[] = [
   { key: 'floorGrinding', label: 'جلي أرضيات', unit: 'م²', category: 'الأرضيات والدرج' },
@@ -40,6 +105,20 @@ export const STANDARD_BOQ_COLUMNS: BOQColumnDef[] = [
   { key: 'ironGrilles', label: 'حمايات حديد', unit: 'كغ', category: 'الشبابيك والحمايات' },
   { key: 'marbleSills', label: 'ملابن رخام', unit: 'م.ط', category: 'الشبابيك والحمايات' },
   { key: 'roofWaterproofing', label: 'عزل أسطح', unit: 'م²', category: 'أعمال الكتلة العامة' },
+  { key: 'roofWpGravelRolls', label: 'رولات زفت مبحص', unit: 'م²', category: 'أعمال الكتلة العامة' },
+  { key: 'roofWpBitumen4mm', label: 'رولات زفت سماكة 4 مم', unit: 'م²', category: 'أعمال الكتلة العامة' },
+  {
+    key: 'roofWpAcrylicFiber',
+    label: 'عزل باستخدام عزل الأسمنتي ( الأكريلكي ) مع حشوة فايبر',
+    unit: 'م²',
+    category: 'أعمال الكتلة العامة',
+  },
+  {
+    key: 'roofWpThermalWater',
+    label: 'تنفيذ عزل مائي وحراري متكامل للأسطح الأفقية والمائلة',
+    unit: 'م²',
+    category: 'أعمال الكتلة العامة',
+  },
   { key: 'roofTiles', label: 'قرميد', unit: 'م²', category: 'أعمال الكتلة العامة' },
   { key: 'tyrolean', label: 'رشة تيرولية', unit: 'م²', category: 'أعمال الكتلة العامة' },
   { key: 'doorsMaintDouble', label: 'صيانة أبواب درفتين', unit: 'عدد', category: 'الصيانة' },
@@ -167,6 +246,10 @@ export function createEmptyBOQ(): BOQQuantities {
     plaster: 0,
     demolition: 0,
     roofWaterproofing: 0,
+    roofWpGravelRolls: 0,
+    roofWpBitumen4mm: 0,
+    roofWpAcrylicFiber: 0,
+    roofWpThermalWater: 0,
     roofTiles: 0,
     tyrolean: 0,
     custom: {},
@@ -892,7 +975,14 @@ export function calculateBlockGeneralWorks(block: Block): BlockGeneralWorksCalc 
     : tyroleanGross;
 
   const boq = createEmptyBOQ();
-  boq.roofWaterproofing = roofWaterproofing;
+  const selectedRoofOption = getRoofWaterproofingOption(gw.roofWaterproofingType);
+  if (roofWaterproofing > 0) {
+    if (selectedRoofOption) {
+      boq[selectedRoofOption.boqKey] = roofWaterproofing;
+    } else {
+      boq.roofWaterproofing = roofWaterproofing;
+    }
+  }
   boq.roofTiles = roofTiles;
   boq.tyrolean = tyroleanNet;
 
@@ -1071,6 +1161,11 @@ export function buildBlockWorksDescription(
   if (boq.stairSteps > 0 || boq.stairLanding > 0) works.push('تأهيل بيت الدرج');
   if (boq.stairSkirting > 0) works.push('نعلات أدراج');
   if (boq.roofWaterproofing > 0) works.push('عزل أسطح');
+  for (const opt of ROOF_WATERPROOFING_OPTIONS) {
+    if (boq[opt.boqKey] > 0) {
+      works.push(opt.label);
+    }
+  }
   if (boq.roofTiles > 0) works.push('قرميد');
   if (boq.tyrolean > 0) works.push('رشة تيرولية');
 
