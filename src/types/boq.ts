@@ -93,10 +93,19 @@ export interface FieldPhoto {
   sizeKb?: number;
 }
 
+export interface PrefabSupplySelection {
+  optionId: string;
+  count: number;
+  transportCost?: number;
+}
+
 export interface Space {
   id: string;
   name: string;
   spaceType: SpaceType;
+  prefabOptionId?: string;
+  prefabSelections?: PrefabSupplySelection[];
+  prefabTransportCost?: number;
   multiplier: number;
   note: string;
   length: number;
@@ -288,6 +297,31 @@ export interface BOQQuantities {
   roofWpThermalWater: number;
   roofTiles: number;
   tyrolean: number;
+  prefabDorm54x54: number;
+  prefabDorm39x39: number;
+  prefabDorm595x365: number;
+  prefabDormBuffetToilet595x365: number;
+  prefabDormFull53x38: number;
+  prefabDorm44x34: number;
+  prefabDorm25x28: number;
+  prefabRoom23x23: number;
+  prefabRoom3x3: number;
+  prefabSanitaryToiletBath25x25: number;
+  prefabSanitary2t2b35x28: number;
+  prefabSanitary3t1b35x28: number;
+  prefabSanitary4t35x28: number;
+  prefabSanitary2b: number;
+  prefabSanitary4b: number;
+  prefabBuffet25x25: number;
+  prefabWudu33x55: number;
+  prefabSandwichDorm33x55: number;
+  prefabSandwichSanitary36x215: number;
+  prefabZincSanitary5t31x31: number;
+  prefabGuard185x185: number;
+  prefabGuard174x174: number;
+  prefabGuard155x155: number;
+  prefabGuard155x13: number;
+  prefabTransport: number;
   custom: Record<string, number>;
 }
 

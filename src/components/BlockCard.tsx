@@ -821,6 +821,8 @@ export const BlockCard: React.FC<BlockCardProps> = ({
                 <SpaceEditorCard
                   key={sp.id}
                   space={sp}
+                  unitPrices={unitPrices}
+                  currency={currency}
                   defaultExpanded={sp.id === newlyAddedSpaceId}
                   autoScroll={sp.id === newlyAddedSpaceId}
                   expandSignal={expandSignal}

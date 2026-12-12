@@ -1,5 +1,11 @@
 import { AppWorkspaceState, Block, MasterPriceRegistry, Project } from '../types/boq';
-import { createEmptyDemolition, createEmptyMasonry, createId, createNewSpace } from '../utils/calculations';
+import {
+  createEmptyDemolition,
+  createEmptyMasonry,
+  createId,
+  createNewSpace,
+  PREFAB_SUPPLY_OPTIONS,
+} from '../utils/calculations';
 import { createDefaultMechanicsState, normalizeMechanicsState } from '../utils/mechanicsDefaults';
 import { downloadBlobOffline } from '../utils/mobileDownload';
 import { getManyPhotoData, savePhotoData } from './photoStorageService';
@@ -172,6 +178,8 @@ export const DEFAULT_MASTER_UNIT_PRICES: Record<string, number> = {
   roofWpBitumen4mm: 6,
   roofWpAcrylicFiber: 6.5,
   roofWpThermalWater: 7,
+  ...Object.fromEntries(PREFAB_SUPPLY_OPTIONS.map((opt) => [opt.boqKey, opt.defaultPrice])),
+  prefabTransport: 1,
 };
 
 function mergeDefaultMasterPrices(existing?: MasterPriceRegistry): MasterPriceRegistry {

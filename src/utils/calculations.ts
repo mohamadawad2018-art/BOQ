@@ -9,6 +9,7 @@ import {
   DoorEntry,
   MasterPriceRegistry,
   MasonryEntry,
+  PrefabSupplySelection,
   Project,
   RoofWaterproofingType,
   Space,
@@ -81,6 +82,351 @@ export function getTotalRoofWaterproofingArea(boq: BOQQuantities): number {
   );
 }
 
+export type PrefabSupplyCategory =
+  | 'dorms'
+  | 'sanitary'
+  | 'panels_zinc'
+  | 'guardhouses';
+
+export type PrefabSupplyBOQKey =
+  | 'prefabDorm54x54'
+  | 'prefabDorm39x39'
+  | 'prefabDorm595x365'
+  | 'prefabDormBuffetToilet595x365'
+  | 'prefabDormFull53x38'
+  | 'prefabDorm44x34'
+  | 'prefabDorm25x28'
+  | 'prefabRoom23x23'
+  | 'prefabRoom3x3'
+  | 'prefabSanitaryToiletBath25x25'
+  | 'prefabSanitary2t2b35x28'
+  | 'prefabSanitary3t1b35x28'
+  | 'prefabSanitary4t35x28'
+  | 'prefabSanitary2b'
+  | 'prefabSanitary4b'
+  | 'prefabBuffet25x25'
+  | 'prefabWudu33x55'
+  | 'prefabSandwichDorm33x55'
+  | 'prefabSandwichSanitary36x215'
+  | 'prefabZincSanitary5t31x31'
+  | 'prefabGuard185x185'
+  | 'prefabGuard174x174'
+  | 'prefabGuard155x155'
+  | 'prefabGuard155x13';
+
+export interface PrefabSupplyOption {
+  id: PrefabSupplyBOQKey;
+  boqKey: PrefabSupplyBOQKey;
+  label: string;
+  category: PrefabSupplyCategory;
+  spaceType: 'prefab_dorm' | 'prefab_bathrooms';
+  length: number;
+  width: number;
+  unit: 'عدد';
+  defaultPrice: number;
+}
+
+export const PREFAB_SUPPLY_CATEGORY_LABELS: Record<PrefabSupplyCategory, string> = {
+  dorms: 'غرف ومهاجع',
+  sanitary: 'صحية وبوفيه وموضئ',
+  panels_zinc: 'ساندوش بانل وتوتياء',
+  guardhouses: 'محارس',
+};
+
+export const PREFAB_SUPPLY_OPTIONS: PrefabSupplyOption[] = [
+  {
+    id: 'prefabDorm54x54',
+    boqKey: 'prefabDorm54x54',
+    label: 'غرفة مهجع بأبعاد 5.4×5.4',
+    category: 'dorms',
+    spaceType: 'prefab_dorm',
+    length: 5.4,
+    width: 5.4,
+    unit: 'عدد',
+    defaultPrice: 4260,
+  },
+  {
+    id: 'prefabDorm39x39',
+    boqKey: 'prefabDorm39x39',
+    label: 'غرفة مهجع بأبعاد 3.9×3.9',
+    category: 'dorms',
+    spaceType: 'prefab_dorm',
+    length: 3.9,
+    width: 3.9,
+    unit: 'عدد',
+    defaultPrice: 3625,
+  },
+  {
+    id: 'prefabDorm595x365',
+    boqKey: 'prefabDorm595x365',
+    label: 'غرفة مهجع بأبعاد 5.95×3.65',
+    category: 'dorms',
+    spaceType: 'prefab_dorm',
+    length: 5.95,
+    width: 3.65,
+    unit: 'عدد',
+    defaultPrice: 4350,
+  },
+  {
+    id: 'prefabDormBuffetToilet595x365',
+    boqKey: 'prefabDormBuffetToilet595x365',
+    label: 'غرفة مهجع مع بوفيه وخلاء بأبعاد 5.95×3.65',
+    category: 'dorms',
+    spaceType: 'prefab_dorm',
+    length: 5.95,
+    width: 3.65,
+    unit: 'عدد',
+    defaultPrice: 5800,
+  },
+  {
+    id: 'prefabDormFull53x38',
+    boqKey: 'prefabDormFull53x38',
+    label: 'غرفة مهجع مع بوفيه وخلاء وحمام بأبعاد 5.3×3.8',
+    category: 'dorms',
+    spaceType: 'prefab_dorm',
+    length: 5.3,
+    width: 3.8,
+    unit: 'عدد',
+    defaultPrice: 6400,
+  },
+  {
+    id: 'prefabDorm44x34',
+    boqKey: 'prefabDorm44x34',
+    label: 'غرفة مهجع بأبعاد 4.4×3.4',
+    category: 'dorms',
+    spaceType: 'prefab_dorm',
+    length: 4.4,
+    width: 3.4,
+    unit: 'عدد',
+    defaultPrice: 3625,
+  },
+  {
+    id: 'prefabDorm25x28',
+    boqKey: 'prefabDorm25x28',
+    label: 'غرفة مهجع بأبعاد 2.5×2.8',
+    category: 'dorms',
+    spaceType: 'prefab_dorm',
+    length: 2.5,
+    width: 2.8,
+    unit: 'عدد',
+    defaultPrice: 2500,
+  },
+  {
+    id: 'prefabRoom23x23',
+    boqKey: 'prefabRoom23x23',
+    label: 'غرفة بأبعاد 2.3×2.3',
+    category: 'dorms',
+    spaceType: 'prefab_dorm',
+    length: 2.3,
+    width: 2.3,
+    unit: 'عدد',
+    defaultPrice: 1750,
+  },
+  {
+    id: 'prefabRoom3x3',
+    boqKey: 'prefabRoom3x3',
+    label: 'غرفة بأبعاد 3×3',
+    category: 'dorms',
+    spaceType: 'prefab_dorm',
+    length: 3,
+    width: 3,
+    unit: 'عدد',
+    defaultPrice: 2750,
+  },
+  {
+    id: 'prefabSanitaryToiletBath25x25',
+    boqKey: 'prefabSanitaryToiletBath25x25',
+    label: 'صحية خلاء وحمام بأبعاد 2.5×2.5',
+    category: 'sanitary',
+    spaceType: 'prefab_bathrooms',
+    length: 2.5,
+    width: 2.5,
+    unit: 'عدد',
+    defaultPrice: 3250,
+  },
+  {
+    id: 'prefabSanitary2t2b35x28',
+    boqKey: 'prefabSanitary2t2b35x28',
+    label: 'صحية خلاء عدد 2 وحمام عدد 2 بأبعاد 3.5×2.8',
+    category: 'sanitary',
+    spaceType: 'prefab_bathrooms',
+    length: 3.5,
+    width: 2.8,
+    unit: 'عدد',
+    defaultPrice: 4000,
+  },
+  {
+    id: 'prefabSanitary3t1b35x28',
+    boqKey: 'prefabSanitary3t1b35x28',
+    label: 'صحية خلاء عدد 3 وحمام عدد 1 بأبعاد 3.5×2.8',
+    category: 'sanitary',
+    spaceType: 'prefab_bathrooms',
+    length: 3.5,
+    width: 2.8,
+    unit: 'عدد',
+    defaultPrice: 4000,
+  },
+  {
+    id: 'prefabSanitary4t35x28',
+    boqKey: 'prefabSanitary4t35x28',
+    label: 'صحية خلاء عدد 4 بأبعاد 3.5×2.8',
+    category: 'sanitary',
+    spaceType: 'prefab_bathrooms',
+    length: 3.5,
+    width: 2.8,
+    unit: 'عدد',
+    defaultPrice: 4000,
+  },
+  {
+    id: 'prefabSanitary2b',
+    boqKey: 'prefabSanitary2b',
+    label: 'صحية حمام عدد 2',
+    category: 'sanitary',
+    spaceType: 'prefab_bathrooms',
+    length: 0,
+    width: 0,
+    unit: 'عدد',
+    defaultPrice: 3250,
+  },
+  {
+    id: 'prefabSanitary4b',
+    boqKey: 'prefabSanitary4b',
+    label: 'صحية حمام عدد 4',
+    category: 'sanitary',
+    spaceType: 'prefab_bathrooms',
+    length: 0,
+    width: 0,
+    unit: 'عدد',
+    defaultPrice: 4000,
+  },
+  {
+    id: 'prefabBuffet25x25',
+    boqKey: 'prefabBuffet25x25',
+    label: 'بوفيه بأبعاد 2.5×2.5',
+    category: 'sanitary',
+    spaceType: 'prefab_dorm',
+    length: 2.5,
+    width: 2.5,
+    unit: 'عدد',
+    defaultPrice: 1750,
+  },
+  {
+    id: 'prefabWudu33x55',
+    boqKey: 'prefabWudu33x55',
+    label: 'موضئ بأبعاد 3.3×5.5',
+    category: 'sanitary',
+    spaceType: 'prefab_bathrooms',
+    length: 3.3,
+    width: 5.5,
+    unit: 'عدد',
+    defaultPrice: 3900,
+  },
+  {
+    id: 'prefabSandwichDorm33x55',
+    boqKey: 'prefabSandwichDorm33x55',
+    label: 'ساندوش بانل غرفة مهجع بأبعاد 3.3×5.5',
+    category: 'panels_zinc',
+    spaceType: 'prefab_dorm',
+    length: 3.3,
+    width: 5.5,
+    unit: 'عدد',
+    defaultPrice: 3835,
+  },
+  {
+    id: 'prefabSandwichSanitary36x215',
+    boqKey: 'prefabSandwichSanitary36x215',
+    label: 'ساندوش بانل صحية بأبعاد 3.6×2.15',
+    category: 'panels_zinc',
+    spaceType: 'prefab_bathrooms',
+    length: 3.6,
+    width: 2.15,
+    unit: 'عدد',
+    defaultPrice: 3520,
+  },
+  {
+    id: 'prefabZincSanitary5t31x31',
+    boqKey: 'prefabZincSanitary5t31x31',
+    label: 'توتياء صحية خلاء عدد 5 بأبعاد 3.1×3.1',
+    category: 'panels_zinc',
+    spaceType: 'prefab_bathrooms',
+    length: 3.1,
+    width: 3.1,
+    unit: 'عدد',
+    defaultPrice: 2000,
+  },
+  {
+    id: 'prefabGuard185x185',
+    boqKey: 'prefabGuard185x185',
+    label: 'محرس بأبعاد 1.85×1.85',
+    category: 'guardhouses',
+    spaceType: 'prefab_dorm',
+    length: 1.85,
+    width: 1.85,
+    unit: 'عدد',
+    defaultPrice: 825,
+  },
+  {
+    id: 'prefabGuard174x174',
+    boqKey: 'prefabGuard174x174',
+    label: 'محرس بأبعاد 1.74×1.74',
+    category: 'guardhouses',
+    spaceType: 'prefab_dorm',
+    length: 1.74,
+    width: 1.74,
+    unit: 'عدد',
+    defaultPrice: 650,
+  },
+  {
+    id: 'prefabGuard155x155',
+    boqKey: 'prefabGuard155x155',
+    label: 'محرس بأبعاد 1.55×1.55',
+    category: 'guardhouses',
+    spaceType: 'prefab_dorm',
+    length: 1.55,
+    width: 1.55,
+    unit: 'عدد',
+    defaultPrice: 615,
+  },
+  {
+    id: 'prefabGuard155x13',
+    boqKey: 'prefabGuard155x13',
+    label: 'محرس بأبعاد 1.55×1.3',
+    category: 'guardhouses',
+    spaceType: 'prefab_dorm',
+    length: 1.55,
+    width: 1.3,
+    unit: 'عدد',
+    defaultPrice: 615,
+  },
+];
+
+export function getPrefabSupplyOption(id?: string): PrefabSupplyOption | undefined {
+  if (!id) return undefined;
+  return PREFAB_SUPPLY_OPTIONS.find((opt) => opt.id === id);
+}
+
+export function getSpacePrefabSelections(space: Space): PrefabSupplySelection[] {
+  if (Array.isArray(space.prefabSelections) && space.prefabSelections.length > 0) {
+    return space.prefabSelections
+      .filter((sel) => Boolean(getPrefabSupplyOption(sel.optionId)) && safeNum(sel.count) > 0)
+      .map((sel) => ({
+        optionId: sel.optionId,
+        count: Math.max(0, Math.floor(safeNum(sel.count))),
+        transportCost: safeNum(sel.transportCost),
+      }));
+  }
+  if (space.prefabOptionId && getPrefabSupplyOption(space.prefabOptionId)) {
+    return [
+      {
+        optionId: space.prefabOptionId,
+        count: 1,
+        transportCost: safeNum(space.prefabTransportCost),
+      },
+    ];
+  }
+  return [];
+}
+
 export const STANDARD_BOQ_COLUMNS: BOQColumnDef[] = [
   { key: 'floorGrinding', label: 'جلي أرضيات', unit: 'م²', category: 'الأرضيات والدرج' },
   { key: 'floorCeramic', label: 'سيراميك أرضيات', unit: 'م²', category: 'الأرضيات والدرج' },
@@ -133,6 +479,13 @@ export const STANDARD_BOQ_COLUMNS: BOQColumnDef[] = [
   { key: 'plaster', label: 'طينة', unit: 'م²', category: 'البلوك والطينة والهدم' },
   { key: 'stairSteps', label: 'قائمة + نائمة', unit: 'م²', category: 'الأرضيات والدرج' },
   { key: 'stairLanding', label: 'استراحة درج', unit: 'م²', category: 'الأرضيات والدرج' },
+  ...PREFAB_SUPPLY_OPTIONS.map((opt) => ({
+    key: opt.boqKey,
+    label: opt.label,
+    unit: opt.unit,
+    category: 'توريد مسبق الصنع',
+  })),
+  { key: 'prefabTransport', label: 'أجور نقل مسبق الصنع', unit: 'دولار', category: 'توريد مسبق الصنع' },
 ];
 
 export function isBathroomSpaceType(type: SpaceType): boolean {
@@ -156,8 +509,8 @@ export const SPACE_TYPE_META: Record<
     shortDesc: 'أبعاد الفراغ الكامل + فراغات فرعية + سيراميك أرضيات وجدران',
   },
   prefab_dorm: {
-    label: 'مسبق صنع مهجع',
-    shortDesc: 'مسبق صنع — دهان جدران + دهان أسقف + جلي أرضيات (قابل للتعديل)',
+    label: 'مسبق صنع',
+    shortDesc: 'اختيار وحدة أو عدة وحدات مسبق صنع مع العدد وأجور النقل، أو التأهيل اليدوي',
   },
   prefab_bathrooms: {
     label: 'مسبق صنع خلاءات',
@@ -252,6 +605,31 @@ export function createEmptyBOQ(): BOQQuantities {
     roofWpThermalWater: 0,
     roofTiles: 0,
     tyrolean: 0,
+    prefabDorm54x54: 0,
+    prefabDorm39x39: 0,
+    prefabDorm595x365: 0,
+    prefabDormBuffetToilet595x365: 0,
+    prefabDormFull53x38: 0,
+    prefabDorm44x34: 0,
+    prefabDorm25x28: 0,
+    prefabRoom23x23: 0,
+    prefabRoom3x3: 0,
+    prefabSanitaryToiletBath25x25: 0,
+    prefabSanitary2t2b35x28: 0,
+    prefabSanitary3t1b35x28: 0,
+    prefabSanitary4t35x28: 0,
+    prefabSanitary2b: 0,
+    prefabSanitary4b: 0,
+    prefabBuffet25x25: 0,
+    prefabWudu33x55: 0,
+    prefabSandwichDorm33x55: 0,
+    prefabSandwichSanitary36x215: 0,
+    prefabZincSanitary5t31x31: 0,
+    prefabGuard185x185: 0,
+    prefabGuard174x174: 0,
+    prefabGuard155x155: 0,
+    prefabGuard155x13: 0,
+    prefabTransport: 0,
     custom: {},
   };
 }
@@ -491,9 +869,13 @@ export function syncBathroomAluminumDoors(
 }
 
 export function applySpaceTypePreset(space: Space, nextType: SpaceType): Space {
+  const isPrefabType = nextType === 'prefab_dorm' || nextType === 'prefab_bathrooms';
   const base: Space = {
     ...space,
     spaceType: nextType,
+    prefabOptionId: isPrefabType ? space.prefabOptionId : undefined,
+    prefabSelections: isPrefabType ? space.prefabSelections : undefined,
+    prefabTransportCost: isPrefabType ? space.prefabTransportCost : undefined,
     marbleThresholdEnabled: space.marbleThresholdEnabled ?? true,
     marbleThresholdMode: space.marbleThresholdMode || 'auto',
   };
@@ -649,6 +1031,26 @@ export function calculateSpace(space: Space): SpaceCalculationResult {
   const mult = Math.max(1, Math.floor(safeNum(space.multiplier)) || 1);
   const boq = createEmptyBOQ();
 
+  const activePrefabSelections = getSpacePrefabSelections(space);
+  const hasExplicitArraySelections =
+    Array.isArray(space.prefabSelections) && space.prefabSelections.length > 0;
+  let singleTransportTotal = hasExplicitArraySelections ? safeNum(space.prefabTransportCost) : 0;
+  for (const sel of activePrefabSelections) {
+    const opt = getPrefabSupplyOption(sel.optionId);
+    const qty = Math.max(0, Math.floor(safeNum(sel.count)));
+    if (opt && qty > 0) {
+      boq[opt.boqKey] += qty * mult;
+      singleTransportTotal += safeNum(sel.transportCost) * qty;
+    }
+  }
+  if (!hasExplicitArraySelections && activePrefabSelections.length === 0) {
+    singleTransportTotal += safeNum(space.prefabTransportCost);
+  }
+  const isPrefabSupply = activePrefabSelections.length > 0 || singleTransportTotal > 0;
+  if (singleTransportTotal > 0) {
+    boq.prefabTransport += singleTransportTotal * mult;
+  }
+
   // 1. Floor & Gross Wall Area
   const mainL = safeNum(space.length);
   const mainW = safeNum(space.width);
@@ -657,6 +1059,20 @@ export function calculateSpace(space: Space): SpaceCalculationResult {
   let singleFloorArea = mainL * mainW;
   let singleMainWallArea = 2 * (mainL + mainW) * mainH;
   let singleSubRoomsWallArea = 0;
+
+  if (isPrefabSupply && activePrefabSelections.length > 0) {
+    const singleSelCount = safeNum(activePrefabSelections[0].count);
+    if (activePrefabSelections.length === 1 && singleSelCount === 1 && mainL > 0 && mainW > 0) {
+      singleFloorArea = mainL * mainW;
+    } else if (activePrefabSelections.length === 1 && mainL > 0 && mainW > 0) {
+      singleFloorArea = mainL * mainW * singleSelCount;
+    } else {
+      singleFloorArea = activePrefabSelections.reduce((sum, sel) => {
+        const opt = getPrefabSupplyOption(sel.optionId);
+        return sum + (opt ? opt.length * opt.width * safeNum(sel.count) : 0);
+      }, 0);
+    }
+  }
 
   if (isBathroomSpaceType(space.spaceType)) {
     const resolvedSubs = resolveEffectiveSubRooms(space.subRooms);
@@ -748,7 +1164,7 @@ export function calculateSpace(space: Space): SpaceCalculationResult {
   const singleNetWallArea = Math.max(0, singleGrossWallArea - singleOpeningsArea);
 
   // 3. Floor Finishes, Skirting (نعلات), and Marble Thresholds (براطيش رخام)
-  const mandatoryCeramic = isCeramicFloorMandatorySpaceType(space.spaceType);
+  const mandatoryCeramic = !isPrefabSupply && isCeramicFloorMandatorySpaceType(space.spaceType);
   if (space.floorGrinding) {
     boq.floorGrinding += singleFloorArea * mult;
   }
@@ -1188,6 +1604,15 @@ export function buildBlockWorksDescription(
   }
   if (boq.roofTiles > 0) works.push('قرميد');
   if (boq.tyrolean > 0) works.push('رشة تيرولية');
+
+  for (const opt of PREFAB_SUPPLY_OPTIONS) {
+    if (boq[opt.boqKey] > 0) {
+      works.push(`توريد ${opt.label}`);
+    }
+  }
+  if (boq.prefabTransport > 0) {
+    works.push('أجور نقل مسبق الصنع');
+  }
 
   for (const col of customCols) {
     if ((boq.custom[col.key] || 0) > 0) {
