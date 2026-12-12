@@ -115,6 +115,10 @@ export interface Space {
   wallPaint: boolean;
   wallCeramic: boolean;
   wallFullPlaster: boolean;
+  plasterRepairEnabled?: boolean;
+  plasterRepairMode?: 'percent' | 'area' | 'both';
+  plasterRepairPercent?: number;
+  plasterRepairArea?: number;
   skirtingEnabled?: boolean;
   skirtingMode?: 'auto' | 'manual';
   skirtingLength?: number;

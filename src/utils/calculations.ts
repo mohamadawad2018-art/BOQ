@@ -609,6 +609,10 @@ export function createNewSpace(name = 'فراغ جديد', spaceType: SpaceType 
     wallPaint: false,
     wallCeramic: false,
     wallFullPlaster: false,
+    plasterRepairEnabled: false,
+    plasterRepairMode: 'percent',
+    plasterRepairPercent: 20,
+    plasterRepairArea: 0,
     skirtingEnabled: resolveDefaultSkirtingEnabled(spaceType),
     skirtingMode: 'auto',
     skirtingLength: 0,
@@ -865,8 +869,21 @@ export function calculateSpace(space: Space): SpaceCalculationResult {
   boq.wallCeramic += (ceramicFromRoom + blockToCeramic * 2) * mult;
 
   const plasterFromRoom = space.wallFullPlaster ? singleNetWallArea : 0;
+  let plasterRepairSingle = 0;
+  if (space.plasterRepairEnabled) {
+    const mode = space.plasterRepairMode || 'percent';
+    const repairPct = Math.min(100, Math.max(0, safeNum(space.plasterRepairPercent)));
+    const repairManualArea = safeNum(space.plasterRepairArea);
+    if (mode === 'percent' || mode === 'both') {
+      plasterRepairSingle += singleNetWallArea * (repairPct / 100);
+    }
+    if (mode === 'area' || mode === 'both') {
+      plasterRepairSingle += repairManualArea;
+    }
+  }
   const plasterExtra = safeNum(space.extraPlaster);
-  boq.plaster += (blockToPlaster * 2 + plasterFromRoom + plasterExtra) * mult;
+  boq.plaster +=
+    (blockToPlaster * 2 + plasterFromRoom + plasterRepairSingle + plasterExtra) * mult;
 
   // 9. Custom Contingency Items
   for (const item of space.customItems) {

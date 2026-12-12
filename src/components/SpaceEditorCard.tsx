@@ -156,6 +156,20 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
       ? safeNum(space.stairSkirtingLength)
       : autoStairSkirtingVal;
 
+  const isPlasterRepairOn = Boolean(space.plasterRepairEnabled);
+  const plasterRepairMode = space.plasterRepairMode || 'percent';
+  const plasterRepairPct = Math.min(100, Math.max(0, safeNum(space.plasterRepairPercent)));
+  const plasterRepairManualArea = safeNum(space.plasterRepairArea);
+  const plasterRepairPercentTotal =
+    isPlasterRepairOn && (plasterRepairMode === 'percent' || plasterRepairMode === 'both')
+      ? calc.singleNetWallArea * (plasterRepairPct / 100) * mult
+      : 0;
+  const plasterRepairManualTotal =
+    isPlasterRepairOn && (plasterRepairMode === 'area' || plasterRepairMode === 'both')
+      ? plasterRepairManualArea * mult
+      : 0;
+  const plasterRepairGrandTotal = plasterRepairPercentTotal + plasterRepairManualTotal;
+
   const update = (patch: Partial<Space>) => {
     onChange({ ...space, ...patch });
   };
@@ -1079,6 +1093,32 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
 
                     <button
                       type="button"
+                      onClick={() => {
+                        if (isPlasterRepairOn) {
+                          update({ plasterRepairEnabled: false });
+                        } else {
+                          update({
+                            plasterRepairEnabled: true,
+                            plasterRepairMode: space.plasterRepairMode || 'percent',
+                            plasterRepairPercent:
+                              space.plasterRepairPercent === undefined
+                                ? 20
+                                : space.plasterRepairPercent,
+                            plasterRepairArea: space.plasterRepairArea ?? 0,
+                          });
+                        }
+                      }}
+                      className={`min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap ${
+                        isPlasterRepairOn
+                          ? 'bg-amber-500/15 border-amber-400/60 text-amber-300'
+                          : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                      }`}
+                    >
+                      إصلاحات طينة
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() =>
                         update({
                           skirtingEnabled: !isSkirtingOn,
@@ -1196,6 +1236,147 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                       <span className="font-num text-sm font-bold text-emerald-400">
                         {formatNum(calc.boq.floorTiles)} م²
                       </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Plaster Repairs (إصلاحات طينة): % of wall area, manual m², or both */}
+              {isPlasterRepairOn && (
+                <div className="rounded-xl bg-amber-500/5 border border-amber-500/35 p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="min-w-0">
+                      <span className="text-xs font-bold text-amber-300 block">
+                        إصلاحات طينة (تُضاف تلقائياً لبند الطينة)
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        مساحة جدران الفراغ الصافية:{' '}
+                        <strong className="font-num text-slate-200">
+                          {formatNum(calc.singleNetWallArea * mult)} م²
+                        </strong>
+                        {mult > 1 ? ` (${formatNum(calc.singleNetWallArea)} م² × ${mult})` : ''}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#0b0f19] border border-slate-800">
+                      {(
+                        [
+                          { id: 'percent', label: 'نسبة %' },
+                          { id: 'area', label: 'متر مربع م²' },
+                          { id: 'both', label: 'الاثنين معاً' },
+                        ] as const
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => update({ plasterRepairMode: m.id })}
+                          className={`min-h-[34px] px-2.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                            plasterRepairMode === m.id
+                              ? 'bg-amber-500/20 text-amber-300'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {(plasterRepairMode === 'percent' || plasterRepairMode === 'both') && (
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] text-slate-400 ml-1">نسب سريعة:</span>
+                        {[10, 15, 20, 25, 30, 50, 75].map((pct) => {
+                          const isPctActive = Math.abs(plasterRepairPct - pct) < 0.01;
+                          return (
+                            <button
+                              key={pct}
+                              type="button"
+                              onClick={() => update({ plasterRepairPercent: pct })}
+                              className={`font-num min-h-[34px] px-2.5 rounded-lg border text-xs font-bold transition-colors ${
+                                isPctActive
+                                  ? 'bg-amber-500/20 border-amber-400/70 text-amber-200'
+                                  : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              {pct}%
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div
+                    className={`grid grid-cols-1 ${
+                      plasterRepairMode === 'both' ? 'sm:grid-cols-2' : 'sm:grid-cols-2'
+                    } gap-3 items-end`}
+                  >
+                    {(plasterRepairMode === 'percent' || plasterRepairMode === 'both') && (
+                      <NumericInput
+                        label="نسبة إصلاح الطينة (% من مساحة الجدران)"
+                        value={plasterRepairPct}
+                        onChange={(v) =>
+                          update({ plasterRepairPercent: Math.min(100, Math.max(0, v)) })
+                        }
+                        unit="%"
+                        min={0}
+                      />
+                    )}
+
+                    {(plasterRepairMode === 'area' || plasterRepairMode === 'both') && (
+                      <NumericInput
+                        label={
+                          mult > 1
+                            ? `مساحة إصلاحات الطينة للفراغ الواحد (×${mult})`
+                            : 'مساحة إصلاحات الطينة (بالمتر المربع)'
+                        }
+                        value={plasterRepairManualArea}
+                        onChange={(v) => update({ plasterRepairArea: Math.max(0, v) })}
+                        unit="م²"
+                        min={0}
+                        accent="cyan"
+                      />
+                    )}
+
+                    {plasterRepairMode !== 'both' && (
+                      <div className="min-h-[44px] rounded-xl bg-[#0b0f19] border border-slate-800 px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
+                        <span className="text-slate-400">
+                          {plasterRepairMode === 'percent'
+                            ? `كمية الإصلاح (${formatNum(plasterRepairPct)}% من الجدران):`
+                            : 'كمية إصلاحات الطينة المحسوبة:'}
+                        </span>
+                        <span className="font-num text-sm font-bold text-amber-300 shrink-0">
+                          {formatNum(plasterRepairGrandTotal)} م²
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#0b0f19]/90 border border-amber-500/25 px-3.5 py-2 text-xs">
+                    <div className="text-slate-300">
+                      {plasterRepairMode === 'both' ? (
+                        <span>
+                          نسبة ({formatNum(plasterRepairPercentTotal)} م²) + يدوي (
+                          {formatNum(plasterRepairManualTotal)} م²) ={' '}
+                          <strong className="font-num text-amber-300">
+                            {formatNum(plasterRepairGrandTotal)} م²
+                          </strong>
+                        </span>
+                      ) : (
+                        <span>
+                          كمية إصلاحات الطينة المضافة:{' '}
+                          <strong className="font-num text-amber-300">
+                            {formatNum(plasterRepairGrandTotal)} م²
+                          </strong>
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      إجمالي الطينة الكلي للفراغ:{' '}
+                      <strong className="font-num text-emerald-400">
+                        {formatNum(calc.boq.plaster)} م²
+                      </strong>
                     </div>
                   </div>
                 </div>
