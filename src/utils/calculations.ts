@@ -121,8 +121,8 @@ export const STANDARD_BOQ_COLUMNS: BOQColumnDef[] = [
   },
   { key: 'roofTiles', label: 'قرميد', unit: 'م²', category: 'أعمال الكتلة العامة' },
   { key: 'tyrolean', label: 'رشة تيرولية', unit: 'م²', category: 'أعمال الكتلة العامة' },
-  { key: 'doorsMaintDouble', label: 'صيانة أبواب درفتين', unit: 'عدد', category: 'الصيانة' },
-  { key: 'doorsMaintSingle', label: 'صيانة أبواب درفة', unit: 'عدد', category: 'الصيانة' },
+  { key: 'doorsMaintDouble', label: 'صيانة أبواب حديد درفتين', unit: 'عدد', category: 'الصيانة' },
+  { key: 'doorsMaintSingle', label: 'صيانة أبواب حديد درفة', unit: 'عدد', category: 'الصيانة' },
   { key: 'doorsMaintAluminum', label: 'صيانة أبواب ألمنيوم', unit: 'عدد', category: 'الصيانة' },
   { key: 'windowsMaint', label: 'صيانة نوافذ ألمنيوم', unit: 'عدد', category: 'الصيانة' },
   { key: 'windowsMaintIron', label: 'صيانة نوافذ حديد', unit: 'م²', category: 'الصيانة' },
@@ -186,8 +186,8 @@ export const DOOR_TYPE_LABELS: Record<string, { label: string; unit: string }> =
   aluminum: { label: 'أبواب ألمنيوم', unit: 'م²' },
   iron_single: { label: 'أبواب حديد درفة (×40)', unit: 'كغ' },
   iron_double: { label: 'أبواب حديد درفتين (×40)', unit: 'كغ' },
-  maint_single: { label: 'صيانة أبواب درفة', unit: 'عدد' },
-  maint_double: { label: 'صيانة أبواب درفتين', unit: 'عدد' },
+  maint_single: { label: 'صيانة أبواب حديد درفة', unit: 'عدد' },
+  maint_double: { label: 'صيانة أبواب حديد درفتين', unit: 'عدد' },
   maint_aluminum: { label: 'صيانة أبواب ألمنيوم', unit: 'عدد' },
 };
 
@@ -1130,8 +1130,11 @@ export function buildBlockWorksDescription(
     works.push(`توريد أبواب (${doorSupplyTypes.join(' / ')})`);
   }
 
-  if (boq.doorsMaintSingle > 0 || boq.doorsMaintDouble > 0 || boq.doorsMaintAluminum > 0) {
-    works.push('صيانة أبواب');
+  const doorMaintTypes: string[] = [];
+  if (boq.doorsMaintSingle > 0 || boq.doorsMaintDouble > 0) doorMaintTypes.push('حديد');
+  if (boq.doorsMaintAluminum > 0) doorMaintTypes.push('ألمنيوم');
+  if (doorMaintTypes.length > 0) {
+    works.push(`صيانة أبواب (${doorMaintTypes.join(' / ')})`);
   }
 
   const windowSupplyTypes: string[] = [];

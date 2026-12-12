@@ -28,10 +28,11 @@ jobs:
 
       - name: Wrap into Android APK
         run: |
-          npm install @capacitor/core @capacitor/cli @capacitor/android --legacy-peer-deps
+          npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/filesystem @capacitor/share --legacy-peer-deps
           node -e 'require("fs").writeFileSync("capacitor.config.json", JSON.stringify({appId:"com.mohamadawad.boq",appName:"BOQ",webDir:"dist"},null,2))'
           npx cap add android
           npx cap sync
+          node scripts/configure-android-apk.mjs
           sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }\n        mavenCentral()|g' android/build.gradle
 
       - name: Sign and Build APK

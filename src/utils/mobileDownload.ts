@@ -9,6 +9,9 @@ export interface MobileDownloadFallbackPayload {
   blob: Blob;
   blobUrl: string;
   dataUrl?: string;
+  base64?: string;
+  savedToDownloads?: boolean;
+  hasNativeAndroid?: boolean;
   isRestrictedOrigin: boolean;
   isWebView: boolean;
   isIOS: boolean;
@@ -17,8 +20,15 @@ export interface MobileDownloadFallbackPayload {
 export interface DownloadOfflineResult {
   method: 'native_bridge' | 'share' | 'download_data_url' | 'download_blob' | 'fallback_sheet';
   needsManualSheet: boolean;
+  savedToDownloads?: boolean;
   filename: string;
   sizeBytes: number;
+}
+
+interface BoqAndroidNativeBridge {
+  saveBase64File?: (base64: string, filename: string, mimeType: string) => string;
+  openBase64File?: (base64: string, filename: string, mimeType: string) => string;
+  shareBase64File?: (base64: string, filename: string, mimeType: string) => string;
 }
 
 type FallbackListener = (payload: MobileDownloadFallbackPayload) => void;
@@ -66,6 +76,75 @@ function getLocationProtocol(): string {
   }
 }
 
+function getBOQAndroidNative(): BoqAndroidNativeBridge | undefined {
+  if (typeof window === 'undefined') return undefined;
+  const win = window as unknown as { BOQAndroidNative?: BoqAndroidNativeBridge };
+  return win.BOQAndroidNative;
+}
+
+export function hasBOQAndroidNative(): boolean {
+  const bridge = getBOQAndroidNative();
+  return Boolean(bridge && typeof bridge.saveBase64File === 'function');
+}
+
+export function saveFileViaAndroidNative(
+  base64: string,
+  filename: string,
+  mimeType: string
+): { ok: boolean; savedToDownloads?: boolean; pendingPermission?: boolean; error?: string } {
+  const bridge = getBOQAndroidNative();
+  if (!bridge?.saveBase64File) return { ok: false };
+  try {
+    const raw = bridge.saveBase64File(base64, filename, mimeType);
+    const parsed = JSON.parse(raw || '{}') as {
+      ok?: boolean;
+      savedToDownloads?: boolean;
+      pendingPermission?: boolean;
+      error?: string;
+    };
+    return {
+      ok: Boolean(parsed.ok),
+      savedToDownloads: Boolean(parsed.savedToDownloads),
+      pendingPermission: Boolean(parsed.pendingPermission),
+      error: parsed.error,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export function openFileViaAndroidNative(
+  base64: string,
+  filename: string,
+  mimeType: string
+): boolean {
+  const bridge = getBOQAndroidNative();
+  if (!bridge?.openBase64File) return false;
+  try {
+    const raw = bridge.openBase64File(base64, filename, mimeType);
+    const parsed = JSON.parse(raw || '{}') as { ok?: boolean };
+    return Boolean(parsed.ok);
+  } catch {
+    return false;
+  }
+}
+
+export function shareFileViaAndroidNative(
+  base64: string,
+  filename: string,
+  mimeType: string
+): boolean {
+  const bridge = getBOQAndroidNative();
+  if (!bridge?.shareBase64File) return false;
+  try {
+    const raw = bridge.shareBase64File(base64, filename, mimeType);
+    const parsed = JSON.parse(raw || '{}') as { ok?: boolean };
+    return Boolean(parsed.ok);
+  } catch {
+    return false;
+  }
+}
+
 export function isRestrictedMobileOrigin(): boolean {
   const protocol = getLocationProtocol();
   if (protocol === 'file:' || protocol === 'content:') return true;
@@ -94,6 +173,7 @@ export function isMobileDevice(): boolean {
 export function isAndroidWebViewOrCapacitor(): boolean {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
   const win = window as unknown as {
+    BOQAndroidNative?: unknown;
     Capacitor?: { isNativePlatform?: () => boolean };
     cordova?: unknown;
     Android?: unknown;
@@ -103,6 +183,7 @@ export function isAndroidWebViewOrCapacitor(): boolean {
     ReactNativeWebView?: unknown;
     flutter_inappwebview?: unknown;
   };
+  if (win.BOQAndroidNative) return true;
   if (win.Capacitor?.isNativePlatform?.()) return true;
   if (
     win.cordova ||
@@ -155,8 +236,21 @@ async function tryNativeApkBridge(
   mimeType: string,
   base64: string,
   dataUrl: string
-): Promise<boolean> {
-  if (typeof window === 'undefined') return false;
+): Promise<{ handled: boolean; savedToDownloads?: boolean; usedBOQNative?: boolean }> {
+  if (typeof window === 'undefined') return { handled: false };
+
+  // 0) Our built-in native Android Downloads + FileProvider bridge (MainActivity.java)
+  if (hasBOQAndroidNative()) {
+    const res = saveFileViaAndroidNative(base64, safeName, mimeType);
+    if (res.ok) {
+      return {
+        handled: true,
+        savedToDownloads: Boolean(res.savedToDownloads),
+        usedBOQNative: true,
+      };
+    }
+  }
+
   const win = window as unknown as {
     Capacitor?: {
       isNativePlatform?: () => boolean;
@@ -183,7 +277,7 @@ async function tryNativeApkBridge(
     };
   };
 
-  // 1) Capacitor Filesystem + Share plugins (when wrapped in Capacitor Android/iOS APK)
+  // 1) Capacitor Filesystem + Share plugins (fallback if BOQAndroidNative isn't present)
   const capFs = win.Capacitor?.Plugins?.Filesystem;
   if (win.Capacitor?.isNativePlatform?.() && capFs?.writeFile) {
     for (const directory of ['DOCUMENTS', 'CACHE']) {
@@ -201,33 +295,33 @@ async function tryNativeApkBridge(
             dialogTitle: safeName,
           });
         }
-        return true;
+        return { handled: true, savedToDownloads: directory === 'DOCUMENTS' };
       } catch {
         // try next Capacitor directory
       }
     }
   }
 
-  // 2) Custom Android WebView JS Interface bridges
+  // 2) Generic Android WebView JS Interface bridges
   const bridges = [win.Android, win.AndroidInterface, win.AndroidBridge, win.NativeBridge];
   for (const bridge of bridges) {
     if (!bridge || typeof bridge !== 'object') continue;
     try {
       if (typeof bridge.saveBase64File === 'function') {
         const result = bridge.saveBase64File(base64, safeName, mimeType);
-        if (result !== false) return true;
+        if (result !== false) return { handled: true, savedToDownloads: true };
       }
       if (typeof bridge.saveFile === 'function') {
         const result = bridge.saveFile(base64, safeName, mimeType);
-        if (result !== false) return true;
+        if (result !== false) return { handled: true, savedToDownloads: true };
       }
       if (typeof bridge.downloadBase64 === 'function') {
         const result = bridge.downloadBase64(dataUrl, safeName);
-        if (result !== false) return true;
+        if (result !== false) return { handled: true, savedToDownloads: true };
       }
       if (typeof bridge.downloadFile === 'function') {
         const result = bridge.downloadFile(dataUrl, safeName, mimeType);
-        if (result !== false) return true;
+        if (result !== false) return { handled: true, savedToDownloads: true };
       }
     } catch {
       // fall through to standard web/mobile methods
@@ -243,13 +337,13 @@ async function tryNativeApkBridge(
         base64,
         dataUrl,
       });
-      if (result === true) return true;
+      if (result === true) return { handled: true };
     } catch {
       // ignore if handler not registered
     }
   }
 
-  return false;
+  return { handled: false };
 }
 
 export async function tryShareFileOffline(
@@ -290,7 +384,6 @@ export async function tryShareFileOffline(
       if (err instanceof DOMException && err.name === 'AbortError') {
         return 'aborted';
       }
-      // If NotAllowedError or TypeError, try next or fall back
       if (err instanceof DOMException && err.name === 'NotAllowedError') {
         return 'unavailable';
       }
@@ -362,6 +455,7 @@ export async function downloadBlobOffline(
   const isRestrictedOrigin = isRestrictedMobileOrigin();
   const isIOS = isIOSDevice();
   const isMobile = isMobileDevice();
+  const hasNativeAndroid = hasBOQAndroidNative();
 
   // Compute Base64 Data URL synchronously when rawBytes is provided (zero await, keeps user gesture intact!)
   let base64 = '';
@@ -376,7 +470,38 @@ export async function downloadBlobOffline(
     }
   }
 
-  // 1) In WebView / iOS / restricted origin, try Web Share FIRST synchronously before any await
+  // 0) If running inside our Android APK with BOQAndroidNative, save directly to Downloads/BOQ!
+  if (hasNativeAndroid && base64 && dataUrl) {
+    const nativeRes = await tryNativeApkBridge(safeName, effectiveMime, base64, dataUrl);
+    if (nativeRes.handled) {
+      if (fallbackListeners.size > 0) {
+        emitMobileDownloadFallback({
+          id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          filename: safeName,
+          sizeBytes: blob.size,
+          mimeType: effectiveMime,
+          blob,
+          blobUrl: '',
+          dataUrl,
+          base64,
+          savedToDownloads: nativeRes.savedToDownloads,
+          hasNativeAndroid: true,
+          isRestrictedOrigin,
+          isWebView: true,
+          isIOS: false,
+        });
+      }
+      return {
+        method: 'native_bridge',
+        needsManualSheet: fallbackListeners.size > 0,
+        savedToDownloads: nativeRes.savedToDownloads,
+        filename: safeName,
+        sizeBytes: blob.size,
+      };
+    }
+  }
+
+  // 1) In WebView / iOS / restricted origin (without BOQAndroidNative), try Web Share FIRST synchronously
   if (isWebView || isIOS || isRestrictedOrigin) {
     const shareOutcome = await tryShareFileOffline(blob, safeName, effectiveMime);
     if (shareOutcome === 'shared' || shareOutcome === 'aborted') {
@@ -400,13 +525,31 @@ export async function downloadBlobOffline(
     }
   }
 
-  // 2) Try native Capacitor / Android WebView APK bridges if available
+  // 2) Try Capacitor / other native APK bridges if available
   if (isWebView && base64 && dataUrl) {
-    const handledByNative = await tryNativeApkBridge(safeName, effectiveMime, base64, dataUrl);
-    if (handledByNative) {
+    const nativeRes = await tryNativeApkBridge(safeName, effectiveMime, base64, dataUrl);
+    if (nativeRes.handled) {
+      if (nativeRes.usedBOQNative && fallbackListeners.size > 0) {
+        emitMobileDownloadFallback({
+          id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          filename: safeName,
+          sizeBytes: blob.size,
+          mimeType: effectiveMime,
+          blob,
+          blobUrl: '',
+          dataUrl,
+          base64,
+          savedToDownloads: nativeRes.savedToDownloads,
+          hasNativeAndroid: true,
+          isRestrictedOrigin,
+          isWebView: true,
+          isIOS: false,
+        });
+      }
       return {
         method: 'native_bridge',
-        needsManualSheet: false,
+        needsManualSheet: Boolean(nativeRes.usedBOQNative && fallbackListeners.size > 0),
+        savedToDownloads: nativeRes.savedToDownloads,
         filename: safeName,
         sizeBytes: blob.size,
       };
@@ -433,8 +576,6 @@ export async function downloadBlobOffline(
   }
 
   // 3) Trigger anchor download:
-  // On Android WebView or file:// / content:// opaque origins, blob: URLs often fail silently,
-  // so prefer Data URI first there, and Blob URL on standard http(s) browsers.
   const preferDataUrl = (isWebView || isRestrictedOrigin) && Boolean(dataUrl);
   let anchorTriggered = false;
   let usedMethod: DownloadOfflineResult['method'] = 'download_blob';
@@ -450,8 +591,8 @@ export async function downloadBlobOffline(
     usedMethod = 'download_data_url';
   }
 
-  // 4) On Android WebView, file:// / content:// (standalone HTML opened via Files/WhatsApp/HTML Viewer),
-  // iOS Safari/PWA, or if anchor download failed, open the Mobile Save/Share sheet as a guaranteed rescue!
+  // 4) On Android WebView, file:// / content://, iOS Safari/PWA, or if anchor download failed,
+  // open the Mobile Save/Share sheet as a guaranteed rescue!
   const needsManualSheet =
     !anchorTriggered ||
     isWebView ||
@@ -467,6 +608,9 @@ export async function downloadBlobOffline(
       blob,
       blobUrl,
       dataUrl,
+      base64: base64 || undefined,
+      savedToDownloads: false,
+      hasNativeAndroid,
       isRestrictedOrigin,
       isWebView,
       isIOS,

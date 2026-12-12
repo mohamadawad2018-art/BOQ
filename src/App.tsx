@@ -963,7 +963,9 @@ export default function App() {
         resolvedPrices
       );
       showToast(
-        res.needsManualSheet
+        res.savedToDownloads
+          ? `تم حفظ ملف Excel في التنزيلات (Downloads/BOQ): "${projectToExport.name || 'BOQ'}"`
+          : res.needsManualSheet
           ? `ملف Excel جاهز للحفظ أو المشاركة: "${projectToExport.name || 'BOQ'}"`
           : `تم تصدير ملف Excel المنسّق للمشروع "${projectToExport.name || 'BOQ'}"`
       );
@@ -984,7 +986,9 @@ export default function App() {
         accessState.ownerSignature
       );
       showToast(
-        res.needsManualSheet
+        res.savedToDownloads
+          ? `تم حفظ ملف Excel في التنزيلات (Downloads/BOQ): "${blockToExport.name || 'البناء'}"`
+          : res.needsManualSheet
           ? `ملف Excel جاهز للحفظ أو المشاركة للكتلة "${blockToExport.name || 'البناء'}"`
           : `تم تصدير ملف Excel للكتلة "${blockToExport.name || 'البناء'}"`
       );
