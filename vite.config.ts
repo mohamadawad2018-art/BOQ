@@ -69,7 +69,7 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
-          'icon.svg',
+          'logo.png',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
@@ -166,13 +166,15 @@ export default defineConfig(() => {
 
           let html = fs.readFileSync(indexHtmlPath, 'utf8');
 
-          // Inline SVG favicon as base64 data URI and strip external file/manifest references
-          const svgIconPath = path.join(distDir, 'icon.svg');
-          if (fs.existsSync(svgIconPath)) {
-            const svgB64 = fs.readFileSync(svgIconPath).toString('base64');
+          // Inline PNG logo favicon as base64 data URI and strip external file/manifest references
+          const logoPngPath = path.join(distDir, 'logo.png');
+          const logoDataUri = fs.existsSync(logoPngPath)
+            ? `data:image/png;base64,${fs.readFileSync(logoPngPath).toString('base64')}`
+            : '';
+          if (logoDataUri) {
             html = html.replace(
               /<link[^>]+rel=["']icon["'][^>]*>/gi,
-              `<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,${svgB64}" />`
+              () => `<link rel="icon" type="image/png" href="${logoDataUri}" />`
             );
           } else {
             html = html.replace(/<link[^>]+rel=["']icon["'][^>]*>/gi, '');
@@ -209,6 +211,11 @@ export default defineConfig(() => {
           if (inlinedScripts.length > 0) {
             const scriptBlock = `${inlinedScripts.join('\n')}\n</body>`;
             html = html.replace('</body>', () => scriptBlock);
+          }
+
+          if (logoDataUri) {
+            html = html.replaceAll('"./logo.png"', () => `"${logoDataUri}"`);
+            html = html.replaceAll("'./logo.png'", () => `'${logoDataUri}'`);
           }
 
           fs.writeFileSync(path.join(distDir, 'BOQ-Offline-App.html'), html, 'utf8');

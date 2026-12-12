@@ -484,3 +484,49 @@ public class MainActivity extends BridgeActivity {
 
 fs.writeFileSync(mainActivityJavaPath, mainActivityJava, 'utf8');
 console.log('Patched MainActivity.java with BOQAndroidNative bridge, MediaStore Downloads writer, and FileProvider Excel opener.');
+
+// ---------------------------------------------------------------------------
+// 4. Replace Android launcher icons with the official BOQ logo
+// ---------------------------------------------------------------------------
+const androidIconsSrcDir = path.join(rootDir, 'scripts/android-icons');
+const resDir = path.join(androidDir, 'app/src/main/res');
+
+if (fs.existsSync(androidIconsSrcDir)) {
+  const densities = ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi'];
+  const iconFiles = ['ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png'];
+
+  for (const density of densities) {
+    const srcDensityDir = path.join(androidIconsSrcDir, `mipmap-${density}`);
+    const destDensityDir = path.join(resDir, `mipmap-${density}`);
+    if (!fs.existsSync(srcDensityDir)) continue;
+    fs.mkdirSync(destDensityDir, { recursive: true });
+    for (const fileName of iconFiles) {
+      const srcFile = path.join(srcDensityDir, fileName);
+      if (fs.existsSync(srcFile)) {
+        fs.copyFileSync(srcFile, path.join(destDensityDir, fileName));
+      }
+    }
+  }
+
+  const valuesDir = path.join(resDir, 'values');
+  fs.mkdirSync(valuesDir, { recursive: true });
+  const bgXmlPath = path.join(valuesDir, 'ic_launcher_background.xml');
+  fs.writeFileSync(
+    bgXmlPath,
+    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#0A311E</color>\n</resources>\n`,
+    'utf8'
+  );
+
+  const anydpiDir = path.join(resDir, 'mipmap-anydpi-v26');
+  fs.mkdirSync(anydpiDir, { recursive: true });
+  const adaptiveIconXml = `<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background"/>
+    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+</adaptive-icon>
+`;
+  fs.writeFileSync(path.join(anydpiDir, 'ic_launcher.xml'), adaptiveIconXml, 'utf8');
+  fs.writeFileSync(path.join(anydpiDir, 'ic_launcher_round.xml'), adaptiveIconXml, 'utf8');
+  console.log('Configured Android launcher icons (mipmap-* & adaptive #0A311E background).');
+}
+

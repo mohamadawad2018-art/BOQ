@@ -1341,13 +1341,20 @@ export default function App() {
               setActiveTab('survey');
               handleSecretOwnerTap();
             }}
-            className="text-right select-none min-w-0"
+            className="flex items-center gap-2.5 text-right select-none min-w-0"
           >
-            <div className="text-sm sm:text-base font-bold tracking-tight text-slate-100 leading-tight truncate">
-              حصر الكميات
-            </div>
-            <div className="text-[10px] font-medium text-cyan-400/90 leading-tight truncate max-w-[140px] sm:max-w-[260px]">
-              {accessState.ownerSignature}
+            <img
+              src="./logo.png"
+              alt="شعار BOQ"
+              className="h-9 w-9 sm:h-10 sm:w-10 shrink-0 rounded-xl border border-amber-400/40 bg-[#0a311e] object-cover shadow-sm"
+            />
+            <div className="min-w-0">
+              <div className="text-sm sm:text-base font-bold tracking-tight text-slate-100 leading-tight truncate">
+                حصر الكميات
+              </div>
+              <div className="text-[10px] font-medium text-cyan-400/90 leading-tight truncate max-w-[130px] sm:max-w-[250px]">
+                {accessState.ownerSignature}
+              </div>
             </div>
           </button>
 
