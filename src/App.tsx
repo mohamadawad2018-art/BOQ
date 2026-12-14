@@ -1,20 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Archive,
+  ArrowRight,
   Building2,
-  Calculator,
+  Check,
   ChevronDown,
+  ChevronLeft,
   ChevronUp,
-  ClipboardList,
   Download,
   Edit3,
   FileCode2,
-  FileSpreadsheet,
   HelpCircle,
-  Images,
+  Home,
   KeyRound,
   Lock,
   Moon,
+  MoreVertical,
   Palette,
   Plus,
   RotateCcw,
@@ -22,14 +22,13 @@ import {
   Sparkles,
   Sun,
   Table2,
-  Trash2,
   Upload,
   UserCog,
-  Wrench,
   X,
 } from 'lucide-react';
 import { BlockCard } from './components/BlockCard';
 import { BOQSummaryView } from './components/BOQSummaryView';
+import { HomeLauncherView } from './components/HomeLauncherView';
 import { LiveDateTimeBadge } from './components/LiveDateTimeBadge';
 import { MechanicsSection } from './components/mechanics/MechanicsSection';
 import { ConfirmModal } from './components/NumericInput';
@@ -48,7 +47,9 @@ import {
   OfflineBanner,
   PWAInstallButton,
 } from './components/PWAInstallButton';
+import { QuickMeasureBar } from './components/QuickMeasureBar';
 import { ResetProjectModal } from './components/ResetProjectModal';
+import { ScientificCalculatorModal } from './components/ScientificCalculatorModal';
 import { TrashDrawer } from './components/TrashDrawer';
 import { exportBlockToExcel, exportProjectToExcel } from './services/excelExportService';
 import {
@@ -99,6 +100,7 @@ import {
   Floor,
   PriceChangeLogEntry,
   Project,
+  QuickMeasureItem,
   Space,
   TrashItem,
 } from './types/boq';
@@ -106,7 +108,9 @@ import { createId, getEffectiveUnitPrices } from './utils/calculations';
 import { normalizeMechanicsState } from './utils/mechanicsDefaults';
 
 type ActiveTab =
+  | 'home'
   | 'survey'
+  | 'quick_measure'
   | 'summary'
   | 'pricing'
   | 'mechanics'
@@ -123,7 +127,7 @@ interface ToastMessage {
 export default function App() {
   const [initialUiResume] = useState(() => loadUiResumeState());
   const [workspace, setWorkspace] = useState<AppWorkspaceState>(() => storageService.load());
-  const [activeTab, setActiveTab] = useState<ActiveTab>(() => initialUiResume.activeTab || 'survey');
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => initialUiResume.activeTab || 'home');
   const [trashOpen, setTrashOpen] = useState(false);
   const [resetModalOpen, setResetModalOpen] = useState(false);
   const [projectInfoExpanded, setProjectInfoExpanded] = useState(() => {
@@ -151,6 +155,9 @@ export default function App() {
   const [deviceUserName, setDeviceUserName] = useState<string>(() => getStoredDeviceUserName());
   const [themeConfig, setThemeConfig] = useState<AppThemeConfig>(() => loadThemeConfig());
   const [themeModalOpen, setThemeModalOpen] = useState(false);
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+  const [themesMenuOpen, setThemesMenuOpen] = useState(false);
+  const [calculatorOpen, setCalculatorOpen] = useState(false);
   const [mobileDownloadPayload, setMobileDownloadPayload] =
     useState<MobileDownloadFallbackPayload | null>(null);
   // Persisted locally so refresh/crash/offline reopen resumes seamlessly
@@ -174,6 +181,7 @@ export default function App() {
   const isOwner = unlockedSession?.mode === 'owner';
 
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const headerMenuRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const secretTapCountRef = useRef<number>(0);
   const secretTapTimerRef = useRef<number | null>(null);
@@ -184,12 +192,131 @@ export default function App() {
   workspaceRef.current = workspace;
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
+  const isOwnerRef = useRef(isOwner);
+  isOwnerRef.current = isOwner;
+  const tabHistoryRef = useRef<ActiveTab[]>([]);
+  const historyDepthRef = useRef<number>(0);
   const projectInfoExpandedRef = useRef(projectInfoExpanded);
   projectInfoExpandedRef.current = projectInfoExpanded;
   const toolsExpandedRef = useRef(toolsExpanded);
   toolsExpandedRef.current = toolsExpanded;
   const hasRestoredScrollRef = useRef(false);
   const scrollTrackingArmedRef = useRef(false);
+
+  const navigateToTab = (nextTab: ActiveTab) => {
+    const current = activeTabRef.current;
+    if (nextTab === current) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    if (nextTab === 'home') {
+      tabHistoryRef.current = [];
+    } else {
+      const stack = tabHistoryRef.current;
+      if (stack[stack.length - 1] !== current) {
+        stack.push(current);
+      }
+      try {
+        historyDepthRef.current += 1;
+        window.history.pushState(
+          { boqTab: nextTab, boqDepth: historyDepthRef.current },
+          ''
+        );
+      } catch {
+        // Ignore history API restrictions in embedded/file contexts
+      }
+    }
+    setActiveTab(nextTab);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const performBackStep = () => {
+    const stack = tabHistoryRef.current;
+    let prevTab = stack.pop();
+    while (prevTab && prevTab === 'passwords' && !isOwnerRef.current) {
+      prevTab = stack.pop();
+    }
+    const targetTab: ActiveTab = prevTab || 'home';
+    if (targetTab === 'home') {
+      tabHistoryRef.current = [];
+    }
+    setActiveTab(targetTab);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleGoBack = () => {
+    if (activeTabRef.current === 'home') return;
+    setHeaderMenuOpen(false);
+    setThemesMenuOpen(false);
+    const currentHistoryState = window.history.state as { boqTab?: string } | null;
+    if (historyDepthRef.current > 0 && currentHistoryState?.boqTab) {
+      historyDepthRef.current = Math.max(0, historyDepthRef.current - 1);
+      window.history.back();
+      return;
+    }
+    performBackStep();
+  };
+
+  const handleGoBackRef = useRef(handleGoBack);
+  handleGoBackRef.current = handleGoBack;
+  const performBackStepRef = useRef(performBackStep);
+  performBackStepRef.current = performBackStep;
+
+  // Enable returning from any section via browser/phone Back button or inward swipe from screen edge
+  useEffect(() => {
+    const onPopState = () => {
+      if (activeTabRef.current !== 'home') {
+        historyDepthRef.current = Math.max(0, historyDepthRef.current - 1);
+        performBackStepRef.current();
+      }
+    };
+
+    let swipeStartX = 0;
+    let swipeStartY = 0;
+    let swipeStartTime = 0;
+    let edgeTracking = false;
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (activeTabRef.current === 'home' || e.touches.length !== 1) {
+        edgeTracking = false;
+        return;
+      }
+      const touch = e.touches[0];
+      const vw = window.innerWidth;
+      const fromRightEdge = touch.clientX >= vw - 30;
+      const fromLeftEdge = touch.clientX <= 30;
+      if (fromRightEdge || fromLeftEdge) {
+        edgeTracking = true;
+        swipeStartX = touch.clientX;
+        swipeStartY = touch.clientY;
+        swipeStartTime = Date.now();
+      } else {
+        edgeTracking = false;
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (!edgeTracking || e.changedTouches.length !== 1) return;
+      edgeTracking = false;
+      if (activeTabRef.current === 'home') return;
+      const touch = e.changedTouches[0];
+      const dx = touch.clientX - swipeStartX;
+      const dy = touch.clientY - swipeStartY;
+      const dt = Date.now() - swipeStartTime;
+      if (dt <= 550 && Math.abs(dx) >= 70 && Math.abs(dx) > Math.abs(dy) * 1.7) {
+        handleGoBackRef.current();
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    window.addEventListener('touchstart', onTouchStart, { passive: true });
+    window.addEventListener('touchend', onTouchEnd, { passive: true });
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('touchend', onTouchEnd);
+    };
+  }, []);
 
   useEffect(() => {
     savePersistedUnlockSession(unlockedSession);
@@ -208,6 +335,32 @@ export default function App() {
     applyThemeToDocument(themeConfig);
     saveThemeConfig(themeConfig);
   }, [themeConfig]);
+
+  // Close the left three-dots menu when clicking outside or pressing Escape
+  useEffect(() => {
+    if (!headerMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent | TouchEvent) => {
+      const target = event.target as Node | null;
+      if (headerMenuRef.current && target && !headerMenuRef.current.contains(target)) {
+        setHeaderMenuOpen(false);
+        setThemesMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setHeaderMenuOpen(false);
+        setThemesMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [headerMenuOpen]);
 
   // Crash-recovery: if IndexedDB shadow holds a newer snapshot (e.g. abrupt power loss), restore it
   useEffect(() => {
@@ -393,21 +546,6 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const activeProjectPhotosCount =
-    (activeProject.photos?.length || 0) +
-    activeProject.blocks.reduce(
-      (bSum, b) =>
-        bSum +
-        b.floors.reduce(
-          (fSum, f) =>
-            fSum +
-            (f.photos?.length || 0) +
-            f.spaces.reduce((sSum, sp) => sSum + (sp.photos?.length || 0), 0),
-          0
-        ),
-      0
-    );
-
   // =========================================================================
   // RESET & PROJECTS REGISTRY WORKFLOW
   // =========================================================================
@@ -434,9 +572,12 @@ export default function App() {
     });
 
     setResetModalOpen(false);
-    setActiveTab('survey');
+    setActiveTab((prev) => (prev === 'quick_measure' ? 'quick_measure' : 'survey'));
+    if (!nextProjectName.trim()) {
+      setProjectInfoExpanded(true);
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
-    showToast('تم حفظ المشروع في «سجل المشاريع» وتصفير الملف لمشروع جديد');
+    showToast('تم حفظ المشروع في «سجل المشاريع» وإنشاء مشروع جديد');
   };
 
   const handleResetCurrentOnly = () => {
@@ -448,9 +589,10 @@ export default function App() {
       ),
     }));
     setResetModalOpen(false);
-    setActiveTab('survey');
+    setActiveTab((prev) => (prev === 'quick_measure' ? 'quick_measure' : 'survey'));
+    setProjectInfoExpanded(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
-    showToast('تم تصفير الملف الحالي بالكامل');
+    showToast('تم تصفير الملف الحالي لإنشاء مشروع جديد');
   };
 
   const handleOpenProjectFromRegistry = (projectId: string) => {
@@ -1009,6 +1151,13 @@ export default function App() {
     }));
   };
 
+  const handleUpdateQuickMeasureItems = (nextItems: QuickMeasureItem[]) => {
+    updateActiveProject((p) => ({
+      ...p,
+      quickMeasureItems: nextItems,
+    }));
+  };
+
   const handleSetMasterUnitPriceLive = (key: string, price: number) => {
     setWorkspace((prev) => {
       const reg = prev.priceRegistry || createDefaultPriceRegistry();
@@ -1179,7 +1328,7 @@ export default function App() {
       mode: 'owner',
       version: accessState.passcodeVersion,
     });
-    setActiveTab('passwords');
+    navigateToTab('passwords');
     showToast('تم تفعيل لوحة «كلمات السر» الخاصة بك على هذا الجهاز');
   };
 
@@ -1271,211 +1420,360 @@ export default function App() {
 
   return (
     <div className="app-shell-bg min-h-dvh overflow-x-hidden bg-[#0b0f19] text-slate-100 pb-24 md:pb-12">
-      {/* 3-Zone Top Bar + Live Date/Time & Theme Strip */}
+      {/* Centered Logo + Centered Date/Time & Copyright + Left Three-Dots Menu */}
       <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#0b0f19]/92 backdrop-blur-md">
         <div className="border-b border-slate-800/60 bg-[#111827]/70">
-          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-3 sm:px-6 py-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <LiveDateTimeBadge compact />
-              {deviceUserName && (
-                <button
-                  type="button"
-                  onClick={() => setProfileModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap"
-                  title="اضغط لتعديل الملف الشخصي"
-                >
-                  <span>{formatEngineerGreeting(deviceUserName)}</span>
-                </button>
-              )}
-            </div>
+          <div className="mx-auto max-w-7xl px-3 sm:px-6 py-2">
+            <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
+              {/* Right side (RTL start): Back button when inside any section + optional engineer profile greeting */}
+              <div className="min-w-0 justify-self-start flex items-center gap-1.5">
+                {activeTab !== 'home' && (
+                  <button
+                    type="button"
+                    onClick={handleGoBack}
+                    aria-label="رجوع"
+                    title="رجوع"
+                    className="inline-flex h-11 items-center gap-1.5 rounded-xl border border-emerald-500/45 bg-emerald-500/12 px-3 text-xs sm:text-sm font-bold text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap shrink-0 shadow-[0_0_16px_-6px_rgba(16,185,129,0.45)]"
+                  >
+                    <ArrowRight className="h-4 w-4 shrink-0" />
+                    <span>رجوع</span>
+                  </button>
+                )}
+                {deviceUserName ? (
+                  <button
+                    type="button"
+                    onClick={() => setProfileModalOpen(true)}
+                    className={`${
+                      activeTab !== 'home' ? 'hidden sm:inline-flex' : 'inline-flex'
+                    } max-w-full items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/20 transition-colors`}
+                    title="اضغط لتعديل الملف الشخصي"
+                  >
+                    <span className="truncate">{formatEngineerGreeting(deviceUserName)}</span>
+                  </button>
+                ) : (
+                  activeTab === 'home' && <span aria-hidden="true" />
+                )}
+              </div>
 
-            {/* Quick Theme Mode Switcher: ليلي / نهاري / حسب الطلب */}
-            <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-[#0b0f19]/80 p-0.5">
-              <button
-                type="button"
-                onClick={() => setThemeConfig(DARK_THEME_PRESET)}
-                className={`theme-mode-pill inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition-colors ${
-                  themeConfig.mode === 'dark'
-                    ? 'bg-emerald-600 text-white'
-                    : 'text-slate-300 hover:text-slate-100'
-                }`}
-              >
-                <Moon className="h-3 w-3" />
-                <span>ليلي</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setThemeConfig(LIGHT_THEME_PRESET)}
-                className={`theme-mode-pill inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition-colors ${
-                  themeConfig.mode === 'light'
-                    ? 'bg-amber-500 text-slate-950'
-                    : 'text-slate-300 hover:text-slate-100'
-                }`}
-              >
-                <Sun className="h-3 w-3" />
-                <span>نهاري</span>
-              </button>
+              {/* Center: Brand Logo directly above Date, Time & Copyright (5 rapid taps reveals hidden Owner Gate) */}
               <button
                 type="button"
                 onClick={() => {
-                  setThemeConfig((prev) => ({ ...prev, mode: 'custom' }));
-                  setThemeModalOpen(true);
+                  navigateToTab('home');
+                  handleSecretOwnerTap();
                 }}
-                className={`theme-mode-pill inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition-colors ${
-                  themeConfig.mode === 'custom'
-                    ? 'bg-cyan-600 text-white'
-                    : 'text-slate-300 hover:text-slate-100'
-                }`}
+                aria-label="العودة للرئيسية"
+                className="justify-self-center flex items-center justify-center select-none"
               >
-                <Palette className="h-3 w-3" />
-                <span>حسب الطلب</span>
+                <img
+                  src="./logo.png"
+                  alt="شعار BOQ"
+                  className="h-11 w-11 sm:h-12 sm:w-12 shrink-0 rounded-xl border border-amber-400/40 bg-[#0a311e] object-cover shadow-sm"
+                />
               </button>
+
+              {/* Left side (RTL end): Three-Dots Menu (السيمات + الملف الشخصي + تصدير Excel) */}
+              <div ref={headerMenuRef} className="relative justify-self-end shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHeaderMenuOpen((prev) => {
+                      const next = !prev;
+                      if (!next) {
+                        setThemesMenuOpen(false);
+                      }
+                      return next;
+                    });
+                  }}
+                  aria-expanded={headerMenuOpen}
+                  aria-haspopup="menu"
+                  aria-label="القائمة"
+                  title="القائمة"
+                  className={`inline-flex h-11 w-11 items-center justify-center rounded-xl border transition-colors ${
+                    headerMenuOpen
+                      ? 'border-emerald-400/70 bg-emerald-500/15 text-emerald-300 shadow-[0_0_16px_-4px_rgba(16,185,129,0.5)]'
+                      : 'border-slate-700/80 bg-[#111827] text-slate-200 hover:border-emerald-500/45 hover:text-emerald-300'
+                  }`}
+                >
+                  <MoreVertical className="h-5 w-5" />
+                </button>
+
+                {headerMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute left-0 top-full mt-2 z-50 w-64 rounded-2xl border border-emerald-500/35 bg-[#111827] p-2 shadow-[0_18px_45px_-12px_rgba(0,0,0,0.85)] space-y-1"
+                  >
+                    {/* 1. السيمات (يتفرع إلى: ليلي / نهاري / حسب الطلب) */}
+                    <div>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        aria-expanded={themesMenuOpen}
+                        onClick={() => setThemesMenuOpen((prev) => !prev)}
+                        className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-sm font-bold transition-colors ${
+                          themesMenuOpen
+                            ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                            : 'text-slate-100 hover:bg-slate-800/80 border border-transparent'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Palette className="h-4 w-4 text-cyan-400" />
+                          <span>السيمات</span>
+                        </span>
+                        <span className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400">
+                          <span>
+                            {themeConfig.mode === 'dark'
+                              ? 'ليلي'
+                              : themeConfig.mode === 'light'
+                                ? 'نهاري'
+                                : 'حسب الطلب'}
+                          </span>
+                          {themesMenuOpen ? (
+                            <ChevronDown className="h-4 w-4 text-emerald-300" />
+                          ) : (
+                            <ChevronLeft className="h-4 w-4 text-slate-400" />
+                          )}
+                        </span>
+                      </button>
+
+                      {themesMenuOpen && (
+                        <div className="mt-1.5 mr-3 pr-2.5 border-r border-emerald-500/30 space-y-1">
+                          <button
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={themeConfig.mode === 'dark'}
+                            onClick={() => {
+                              setThemeConfig(DARK_THEME_PRESET);
+                              setThemesMenuOpen(false);
+                              setHeaderMenuOpen(false);
+                            }}
+                            className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-bold transition-colors ${
+                              themeConfig.mode === 'dark'
+                                ? 'bg-emerald-600/20 text-emerald-300 border border-emerald-500/40'
+                                : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2">
+                              <Moon className="h-3.5 w-3.5 text-emerald-400" />
+                              <span>ليلي</span>
+                            </span>
+                            {themeConfig.mode === 'dark' && (
+                              <Check className="h-3.5 w-3.5 text-emerald-400" />
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={themeConfig.mode === 'light'}
+                            onClick={() => {
+                              setThemeConfig(LIGHT_THEME_PRESET);
+                              setThemesMenuOpen(false);
+                              setHeaderMenuOpen(false);
+                            }}
+                            className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-bold transition-colors ${
+                              themeConfig.mode === 'light'
+                                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                                : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2">
+                              <Sun className="h-3.5 w-3.5 text-amber-400" />
+                              <span>نهاري</span>
+                            </span>
+                            {themeConfig.mode === 'light' && (
+                              <Check className="h-3.5 w-3.5 text-amber-400" />
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={themeConfig.mode === 'custom'}
+                            onClick={() => {
+                              setThemeConfig((prev) => ({ ...prev, mode: 'custom' }));
+                              setThemeModalOpen(true);
+                              setThemesMenuOpen(false);
+                              setHeaderMenuOpen(false);
+                            }}
+                            className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-bold transition-colors ${
+                              themeConfig.mode === 'custom'
+                                ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                                : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2">
+                              <Palette className="h-3.5 w-3.5 text-cyan-400" />
+                              <span>حسب الطلب</span>
+                            </span>
+                            {themeConfig.mode === 'custom' && (
+                              <Check className="h-3.5 w-3.5 text-cyan-400" />
+                            )}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="my-1 border-t border-slate-800" />
+
+                    {/* 2. الملف الشخصي */}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setHeaderMenuOpen(false);
+                        setThemesMenuOpen(false);
+                        setProfileModalOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-bold text-cyan-300 hover:bg-cyan-500/15 transition-colors"
+                    >
+                      <UserCog className="h-4 w-4 text-cyan-400" />
+                      <span>تعديل الملف الشخصي</span>
+                    </button>
+
+                    {/* 3. تصدير ملف Excel */}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setHeaderMenuOpen(false);
+                        setThemesMenuOpen(false);
+                        void handleExportProjectExcel(activeProject);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-bold text-emerald-300 hover:bg-emerald-500/15 transition-colors"
+                    >
+                      <img
+                        src="./excel-logo.png"
+                        alt="تصدير ملف Excel"
+                        className="h-4 w-4 object-contain"
+                      />
+                      <span>تصدير ملف Excel</span>
+                    </button>
+
+                    {/* 4. كلمات السر */}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setHeaderMenuOpen(false);
+                        setThemesMenuOpen(false);
+                        if (isOwner) {
+                          navigateToTab('passwords');
+                        } else {
+                          setOwnerLoginOpen(true);
+                        }
+                      }}
+                      className={`flex w-full items-center justify-between gap-2.5 rounded-xl px-3 py-2.5 text-sm font-bold transition-colors ${
+                        activeTab === 'passwords' && isOwner
+                          ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                          : 'text-amber-300 hover:bg-amber-500/15 border border-transparent'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <KeyRound className="h-4 w-4 text-amber-400" />
+                        <span>كلمات السر</span>
+                      </span>
+                      {!isOwner && <Lock className="h-3.5 w-3.5 text-amber-400/75" />}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Centered Date, Time & Copyright notice right below the Logo */}
+            <div className="mt-1.5 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-center">
+              <LiveDateTimeBadge compact />
+              <span className="text-[11px] font-medium text-cyan-400/90 leading-tight">
+                {accessState.ownerSignature}
+              </span>
             </div>
           </div>
         </div>
-        <div className="mx-auto flex min-h-[56px] max-w-7xl items-center justify-between gap-2 sm:gap-6 px-3 sm:px-6 py-1.5">
-          {/* Zone 1: Brand + permanent ownership attribution across all main screens (5 rapid taps reveals hidden Owner Gate) */}
+
+        {/* Desktop Navigation Links (centered cleanly below the header strip) */}
+        <nav className="hidden md:flex mx-auto max-w-7xl items-center justify-center gap-6 px-6 py-2 text-sm font-medium">
           <button
             type="button"
-            onClick={() => {
-              setActiveTab('survey');
-              handleSecretOwnerTap();
-            }}
-            className="flex items-center gap-2.5 text-right select-none min-w-0"
+            onClick={() => navigateToTab('home')}
+            className={`inline-flex items-center gap-1.5 py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+              activeTab === 'home'
+                ? 'border-emerald-400 text-emerald-300 font-bold'
+                : 'border-transparent text-slate-300 hover:text-slate-100'
+            }`}
+          >
+            <Home className="h-4 w-4" />
+            <span>الرئيسية</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => navigateToTab('survey')}
+            className={`inline-flex items-center gap-1.5 py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+              activeTab === 'survey'
+                ? 'border-emerald-400 text-emerald-300 font-bold'
+                : 'border-transparent text-slate-400 hover:text-slate-100'
+            }`}
           >
             <img
-              src="./logo.png"
-              alt="شعار BOQ"
-              className="h-9 w-9 sm:h-10 sm:w-10 shrink-0 rounded-xl border border-amber-400/40 bg-[#0a311e] object-cover shadow-sm"
+              src="./survey-logo.png"
+              alt="المسح الميداني"
+              className="h-4 w-4 object-contain"
             />
-            <div className="min-w-0">
-              <div className="text-sm sm:text-base font-bold tracking-tight text-slate-100 leading-tight truncate">
-                حصر الكميات
-              </div>
-              <div className="text-[10px] font-medium text-cyan-400/90 leading-tight truncate max-w-[130px] sm:max-w-[250px]">
-                {accessState.ownerSignature}
-              </div>
-            </div>
+            <span>المسح الميداني</span>
           </button>
-
-          {/* Zone 2: Main navigation links */}
-          <nav className="hidden md:flex items-center gap-5 text-sm font-medium">
-            <button
-              type="button"
-              onClick={() => setActiveTab('survey')}
-              className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                activeTab === 'survey'
-                  ? 'border-emerald-400 text-emerald-300'
-                  : 'border-transparent text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              المسح الميداني
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('summary')}
-              className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                activeTab === 'summary'
-                  ? 'border-emerald-400 text-emerald-300'
-                  : 'border-transparent text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              ملخص الكميات
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('pricing')}
-              className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                activeTab === 'pricing'
-                  ? 'border-emerald-400 text-emerald-300'
-                  : 'border-transparent text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              الأسعار الإفرادية
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('mechanics')}
-              className={`inline-flex items-center gap-1.5 py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                activeTab === 'mechanics'
-                  ? 'border-cyan-400 text-cyan-300 font-bold'
-                  : 'border-transparent text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              <Wrench className="h-3.5 w-3.5" />
-              <span>قسم الميكانيك</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('photos')}
-              className={`inline-flex items-center gap-1.5 py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                activeTab === 'photos'
-                  ? 'border-cyan-400 text-cyan-300 font-bold'
-                  : 'border-transparent text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              <Images className="h-3.5 w-3.5" />
-              <span>
-                سجل الصور{activeProjectPhotosCount > 0 ? ` (${activeProjectPhotosCount})` : ''}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('registry')}
-              className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                activeTab === 'registry'
-                  ? 'border-cyan-400 text-cyan-300'
-                  : 'border-transparent text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              سجل المشاريع ({workspace.projects.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setTrashOpen(true)}
-              className="py-1 text-slate-400 hover:text-slate-100 transition-colors whitespace-nowrap shrink-0 border-b-2 border-transparent"
-            >
-              المحذوفات{workspace.trash.length > 0 ? ` (${workspace.trash.length})` : ''}
-            </button>
-            {isOwner && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('passwords')}
-                className={`inline-flex items-center gap-1.5 py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                  activeTab === 'passwords'
-                    ? 'border-amber-400 text-amber-300 font-bold'
-                    : 'border-transparent text-amber-400/85 hover:text-amber-300'
-                }`}
-              >
-                <KeyRound className="h-3.5 w-3.5" />
-                <span>كلمات السر</span>
-              </button>
-            )}
-          </nav>
-
-          {/* Zone 3: Primary action + Profile Edit button in header */}
-          <div className="shrink-0 flex items-center gap-1.5 sm:gap-2">
-            <button
-              type="button"
-              onClick={() => setProfileModalOpen(true)}
-              className="inline-flex items-center gap-1.5 min-h-[44px] rounded-xl border border-cyan-500/40 bg-cyan-500/12 px-2.5 sm:px-3 py-2 text-xs font-bold text-cyan-300 hover:bg-cyan-500/20 transition-colors whitespace-nowrap shrink-0"
-              title="تعديل الملف الشخصي"
-            >
-              <UserCog className="h-4 w-4" />
-              <span className="hidden sm:inline">تعديل الملف الشخصي</span>
-              <span className="sm:hidden">الملف</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleExportProjectExcel(activeProject)}
-              className="inline-flex items-center gap-1.5 sm:gap-2 min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 px-3 sm:px-4 py-2 text-xs sm:text-sm font-bold text-white shadow-[0_0_20px_-6px_rgba(16,185,129,0.7)] transition-colors whitespace-nowrap shrink-0"
-            >
-              <FileSpreadsheet className="h-4 w-4" />
-              <span className="hidden sm:inline">تصدير ملف Excel</span>
-              <span className="sm:hidden">Excel</span>
-            </button>
-          </div>
-        </div>
+          <button
+            type="button"
+            onClick={() => navigateToTab('quick_measure')}
+            className={`inline-flex items-center gap-1.5 py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+              activeTab === 'quick_measure'
+                ? 'border-emerald-400 text-emerald-300 font-bold'
+                : 'border-transparent text-slate-400 hover:text-slate-100'
+            }`}
+          >
+            <img
+              src="./quick-measure-logo.png"
+              alt="القياس الحر"
+              className="h-4 w-4 object-contain"
+            />
+            <span>
+              القياس الحر
+              {(activeProject.quickMeasureItems?.length || 0) > 0
+                ? ` (${activeProject.quickMeasureItems?.length})`
+                : ''}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => navigateToTab('summary')}
+            className={`inline-flex items-center gap-1.5 py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+              activeTab === 'summary'
+                ? 'border-emerald-400 text-emerald-300 font-bold'
+                : 'border-transparent text-slate-400 hover:text-slate-100'
+            }`}
+          >
+            <img
+              src="./summary-logo.png"
+              alt="ملخص الكميات"
+              className="h-4 w-4 object-contain"
+            />
+            <span>ملخص الكميات</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCalculatorOpen((v) => !v)}
+            className={`inline-flex items-center gap-1.5 py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+              calculatorOpen
+                ? 'border-emerald-400 text-emerald-300 font-bold'
+                : 'border-transparent text-slate-400 hover:text-slate-100'
+            }`}
+          >
+            <img
+              src="./calculator-logo.png"
+              alt="الحاسبة"
+              className="h-4 w-4 object-contain"
+            />
+            <span>الحاسبة</span>
+          </button>
+        </nav>
       </header>
 
       {/* Main Content Container */}
@@ -1523,11 +1821,8 @@ export default function App() {
         {/* Mobile Offline-First PWA Install Prompt Banner (hidden automatically when installed) */}
         <MobileOfflineInstallBanner />
 
-        {/* Compact Mobile-First Project & Quick Actions Bar */}
-        {activeTab !== 'registry' &&
-          activeTab !== 'passwords' &&
-          activeTab !== 'mechanics' &&
-          activeTab !== 'photos' && (
+        {/* Compact Mobile-First Project & Create New Project Bar (shown right after entering Field Survey or Quick Measure) */}
+        {(activeTab === 'survey' || activeTab === 'quick_measure') && (
           <section className="rounded-2xl bg-[#111827] border border-slate-800/90 overflow-hidden">
             {/* Always-visible 1-row summary bar */}
             <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 sm:px-5 py-3">
@@ -1542,7 +1837,7 @@ export default function App() {
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
                     <span className="text-sm sm:text-base font-bold text-slate-100 truncate group-hover:text-emerald-300 transition-colors">
-                      {activeProject.name.trim() || 'مشروع جديد (اضغط لإدخال الاسم)'}
+                      {activeProject.name.trim() || 'إنشاء مشروع جديد (اضغط لإدخال الاسم)'}
                     </span>
                     {projectInfoExpanded ? (
                       <ChevronUp className="h-4 w-4 shrink-0 text-slate-400" />
@@ -1571,7 +1866,7 @@ export default function App() {
                   className="inline-flex items-center gap-1.5 min-h-[44px] rounded-xl border border-emerald-500/40 bg-emerald-500/12 px-3 text-xs font-bold text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  <span>مشروع جديد</span>
+                  <span>إنشاء مشروع جديد</span>
                 </button>
 
                 <button
@@ -1735,6 +2030,15 @@ export default function App() {
         )}
 
         {/* Active View */}
+        {activeTab === 'home' && (
+          <HomeLauncherView
+            onSelectTab={(tab) => navigateToTab(tab)}
+            onOpenCalculator={() => setCalculatorOpen(true)}
+            onOpenTrash={() => setTrashOpen(true)}
+            onExportExcel={() => void handleExportProjectExcel(activeProject)}
+          />
+        )}
+
         {activeTab === 'survey' && (
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2">
@@ -1820,6 +2124,19 @@ export default function App() {
               </div>
             )}
           </div>
+        )}
+
+        {activeTab === 'quick_measure' && (
+          <QuickMeasureBar
+            open
+            project={activeProject}
+            effectiveUnitPrices={effectiveUnitPrices}
+            onUpdateQuickMeasureItems={handleUpdateQuickMeasureItems}
+            onSetUnitPrice={handleSetProjectUnitPriceLive}
+            onExportExcel={() => void handleExportProjectExcel(activeProject)}
+            onNavigateToSummary={() => navigateToTab('summary')}
+            onNotify={showToast}
+          />
         )}
 
         {activeTab === 'summary' && (
@@ -1911,116 +2228,94 @@ export default function App() {
         </footer>
       </main>
 
-      {/* Mobile Bottom Navigation Bar */}
+      {/* Mobile Bottom Navigation Bar (5 clean spacious items) */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-slate-800/90 bg-[#0b0f19]/95 backdrop-blur-md pb-safe">
-        <div className="flex items-center overflow-x-auto h-16 px-1 gap-0.5">
+        <div className="grid grid-cols-5 h-16 px-1.5 gap-1 items-center">
           <button
             type="button"
-            onClick={() => setActiveTab('survey')}
-            className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl flex-1 min-w-[58px] px-1 transition-colors ${
+            onClick={() => navigateToTab('home')}
+            className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-1 transition-colors ${
+              activeTab === 'home'
+                ? 'bg-emerald-500/15 text-emerald-300'
+                : 'text-slate-300'
+            }`}
+          >
+            <Home className="h-5 w-5" />
+            <span className="text-[10px] font-bold">الرئيسية</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateToTab('survey')}
+            className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-1 transition-colors ${
               activeTab === 'survey'
                 ? 'bg-emerald-500/12 text-emerald-400'
                 : 'text-slate-400'
             }`}
           >
-            <ClipboardList className="h-5 w-5" />
+            <img
+              src="./survey-logo.png"
+              alt="المسح الميداني"
+              className="h-5 w-5 object-contain"
+            />
             <span className="text-[10px] font-semibold">المسح</span>
           </button>
 
           <button
             type="button"
-            onClick={() => setActiveTab('summary')}
-            className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl flex-1 min-w-[58px] px-1 transition-colors ${
+            onClick={() => navigateToTab('quick_measure')}
+            className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-1 transition-colors ${
+              activeTab === 'quick_measure'
+                ? 'bg-emerald-500/12 text-emerald-400'
+                : 'text-slate-400'
+            }`}
+          >
+            <img
+              src="./quick-measure-logo.png"
+              alt="القياس الحر"
+              className="h-5 w-5 object-contain"
+            />
+            <span className="text-[10px] font-semibold truncate max-w-full">
+              القياس الحر
+              {(activeProject.quickMeasureItems?.length || 0) > 0
+                ? ` (${activeProject.quickMeasureItems?.length})`
+                : ''}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateToTab('summary')}
+            className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-1 transition-colors ${
               activeTab === 'summary'
                 ? 'bg-emerald-500/12 text-emerald-400'
                 : 'text-slate-400'
             }`}
           >
-            <Table2 className="h-5 w-5" />
+            <img
+              src="./summary-logo.png"
+              alt="ملخص الكميات"
+              className="h-5 w-5 object-contain"
+            />
             <span className="text-[10px] font-semibold">الكميات</span>
           </button>
 
           <button
             type="button"
-            onClick={() => setActiveTab('pricing')}
-            className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl flex-1 min-w-[58px] px-1 transition-colors ${
-              activeTab === 'pricing'
-                ? 'bg-emerald-500/12 text-emerald-400'
-                : 'text-slate-400'
+            onClick={() => setCalculatorOpen((v) => !v)}
+            className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-1 transition-colors ${
+              calculatorOpen
+                ? 'bg-emerald-500/15 text-emerald-400'
+                : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Calculator className="h-5 w-5" />
-            <span className="text-[10px] font-semibold">الأسعار</span>
+            <img
+              src="./calculator-logo.png"
+              alt="الحاسبة"
+              className="h-5 w-5 object-contain"
+            />
+            <span className="text-[10px] font-semibold">الحاسبة</span>
           </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('mechanics')}
-            className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl flex-1 min-w-[58px] px-1 transition-colors ${
-              activeTab === 'mechanics'
-                ? 'bg-cyan-500/12 text-cyan-400'
-                : 'text-slate-400'
-            }`}
-          >
-            <Wrench className="h-5 w-5" />
-            <span className="text-[10px] font-semibold">الميكانيك</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('photos')}
-            className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl flex-1 min-w-[58px] px-1 transition-colors ${
-              activeTab === 'photos'
-                ? 'bg-cyan-500/12 text-cyan-400'
-                : 'text-slate-400'
-            }`}
-          >
-            <Images className="h-5 w-5" />
-            <span className="text-[10px] font-semibold">
-              الصور{activeProjectPhotosCount > 0 ? ` (${activeProjectPhotosCount})` : ''}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('registry')}
-            className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl flex-1 min-w-[58px] px-1 transition-colors ${
-              activeTab === 'registry'
-                ? 'bg-cyan-500/12 text-cyan-400'
-                : 'text-slate-400'
-            }`}
-          >
-            <Archive className="h-5 w-5" />
-            <span className="text-[10px] font-semibold">
-              المشاريع ({workspace.projects.length})
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTrashOpen(true)}
-            className="flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl flex-1 min-w-[54px] px-1 text-slate-400 hover:text-slate-200 transition-colors"
-          >
-            <Trash2 className="h-5 w-5" />
-            <span className="text-[10px] font-semibold">
-              السلة{workspace.trash.length > 0 ? ` (${workspace.trash.length})` : ''}
-            </span>
-          </button>
-
-          {isOwner && (
-            <button
-              type="button"
-              onClick={() => setActiveTab('passwords')}
-              className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl flex-1 min-w-[60px] px-1 transition-colors ${
-                activeTab === 'passwords'
-                  ? 'bg-amber-500/12 text-amber-400'
-                  : 'text-amber-400/75'
-              }`}
-            >
-              <KeyRound className="h-5 w-5" />
-              <span className="text-[10px] font-semibold">كلمات السر</span>
-            </button>
-          )}
         </div>
       </nav>
 
@@ -2117,6 +2412,13 @@ export default function App() {
       <MobileDownloadModal
         payload={mobileDownloadPayload}
         onClose={() => setMobileDownloadPayload(null)}
+        onNotify={showToast}
+      />
+
+      {/* Mobile-First Scientific Calculator Overlay */}
+      <ScientificCalculatorModal
+        open={calculatorOpen}
+        onClose={() => setCalculatorOpen(false)}
         onNotify={showToast}
       />
 

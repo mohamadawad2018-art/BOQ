@@ -134,10 +134,10 @@ export const ResetProjectModal: React.FC<ResetProjectModalProps> = ({
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-slate-100">
-                    إغلاق وتصفير الملف لبدء مشروع جديد
+                    إنشاء مشروع جديد
                   </h3>
                   <p className="text-xs text-slate-400">
-                    اختر حفظ المشروع الحالي في السجل أو التصفير المباشر
+                    اختر حفظ المشروع الحالي في السجل أو التصفير المباشر لبدء مشروع جديد
                   </p>
                 </div>
               </div>

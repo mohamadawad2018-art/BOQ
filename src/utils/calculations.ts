@@ -560,7 +560,7 @@ export const CEILING_TYPE_LABELS: Record<string, string> = {
   gypsum_and_paint: 'جبسن بورد ودهان',
 };
 
-export const CUSTOM_UNITS: CustomItemUnit[] = ['م²', 'م.ط', 'كغ', 'عدد', 'مقطوعية'];
+export const CUSTOM_UNITS: CustomItemUnit[] = ['م²', 'م.ط', 'كغ', 'عدد', 'م³', 'مقطوعية'];
 
 export function createEmptyBOQ(): BOQQuantities {
   return {
@@ -1476,8 +1476,98 @@ export function calculateBlockSummary(block: Block): BlockSummary {
   };
 }
 
+export function calcQuickMeasureElementQty(
+  calcMethod: import('../types/boq').QuickMeasureCalcMethod,
+  el: import('../types/boq').QuickMeasureElement
+): number {
+  const factor = safeNum(el.conversionFactor) > 0 ? safeNum(el.conversionFactor) : 1;
+  const ded = safeNum(el.deductionArea);
+  const waste = Math.max(0, safeNum(el.wastePercent));
+
+  if (el.calcMode === 'direct') {
+    const base = safeNum(el.directQty) * factor;
+    const afterDed = Math.max(0, base - ded);
+    return afterDed * (1 + waste / 100);
+  }
+
+  const l = safeNum(el.length);
+  const w = safeNum(el.width);
+  const h = safeNum(el.height);
+  const c = safeNum(el.count);
+
+  let raw = 0;
+  switch (calcMethod) {
+    case 'area_wh':
+      raw = l * w * c * factor;
+      break;
+    case 'area_lw':
+      raw = l * w * c * factor;
+      break;
+    case 'perimeter_wall':
+      if (el.wallSubMode === 'single_wall') {
+        raw = l * h * c * factor;
+      } else {
+        raw = 2 * (l + w) * h * c * factor;
+      }
+      break;
+    case 'iron_weight':
+      raw = l * w * c * factor;
+      break;
+    case 'linear':
+      raw = l * c * factor;
+      break;
+    case 'perimeter_linear':
+      raw = 2 * (l + w) * c * factor;
+      break;
+    case 'stair_steps':
+      raw = c * (l * 0.3 + l * 0.15) * factor;
+      break;
+    case 'stair_skirting':
+      raw = c * 2 * 0.3 * factor;
+      break;
+    case 'count':
+      raw = c * factor;
+      break;
+    case 'volume':
+      raw = l * w * h * c * factor;
+      break;
+    case 'direct':
+    default:
+      raw = safeNum(el.directQty) * factor;
+      break;
+  }
+
+  const afterDed = Math.max(0, raw - ded);
+  return afterDed * (1 + waste / 100);
+}
+
+export function calculateQuickMeasureBOQ(project: Project): BOQQuantities {
+  const boq = createEmptyBOQ();
+  const items = project.quickMeasureItems || [];
+  const standardKeys = new Set<string>(STANDARD_BOQ_COLUMNS.map((c) => c.key as string));
+
+  for (const item of items) {
+    let total = 0;
+    for (const el of item.elements) {
+      total += calcQuickMeasureElementQty(item.calcMethod, el);
+    }
+    if (total <= 0) continue;
+    if (standardKeys.has(item.boqKey)) {
+      const k = item.boqKey as keyof Omit<BOQQuantities, 'custom'>;
+      boq[k] += total;
+    } else {
+      const k = customItemKey(item.name, (item.unit as CustomItemUnit) || 'م²');
+      boq.custom[k] = (boq.custom[k] || 0) + total;
+    }
+  }
+  return boq;
+}
+
 export function calculateProjectBOQ(project: Project): BOQQuantities {
-  return sumBOQs(project.blocks.map((b) => calculateBlockSummary(b).boq));
+  return sumBOQs([
+    ...project.blocks.map((b) => calculateBlockSummary(b).boq),
+    calculateQuickMeasureBOQ(project),
+  ]);
 }
 
 export function collectProjectCustomColumns(project: Project): CustomColumnMeta[] {
@@ -1499,6 +1589,18 @@ export function collectProjectCustomColumns(project: Project): CustomColumnMeta[
       for (const sp of floor.spaces) {
         register(sp.customItems);
       }
+    }
+  }
+
+  const standardKeys = new Set<string>(STANDARD_BOQ_COLUMNS.map((c) => c.key as string));
+  for (const qm of project.quickMeasureItems || []) {
+    if (standardKeys.has(qm.boqKey)) continue;
+    const trimmed = qm.name.trim();
+    if (!trimmed) continue;
+    const unit = (qm.unit as CustomItemUnit) || 'م²';
+    const key = customItemKey(trimmed, unit);
+    if (!map.has(key)) {
+      map.set(key, { key, name: trimmed, unit });
     }
   }
 

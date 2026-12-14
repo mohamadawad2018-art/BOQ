@@ -29,7 +29,7 @@ export type DoorType =
 
 export type WindowType = 'aluminum' | 'iron' | 'maint' | 'maint_iron';
 
-export type CustomItemUnit = 'م²' | 'م.ط' | 'كغ' | 'عدد' | 'مقطوعية';
+export type CustomItemUnit = 'م²' | 'م.ط' | 'كغ' | 'عدد' | 'م³' | 'مقطوعية';
 
 export interface SubRoom {
   id: string;
@@ -195,6 +195,51 @@ export interface Block {
   updatedAt: string;
 }
 
+export type QuickMeasureItemKind = 'basic' | 'added' | 'modified_spec';
+
+export type QuickMeasureCalcMethod =
+  | 'area_wh'
+  | 'area_lw'
+  | 'perimeter_wall'
+  | 'iron_weight'
+  | 'linear'
+  | 'perimeter_linear'
+  | 'stair_steps'
+  | 'stair_skirting'
+  | 'count'
+  | 'volume'
+  | 'direct';
+
+export interface QuickMeasureElement {
+  id: string;
+  label: string;
+  calcMode: 'dims' | 'direct';
+  wallSubMode?: 'single_wall' | 'room_perimeter';
+  length: number;
+  width: number;
+  height: number;
+  count: number;
+  directQty: number;
+  conversionFactor: number;
+  deductionArea: number;
+  wastePercent: number;
+  autoNote: string;
+  siteNotes: string;
+}
+
+export interface QuickMeasureItem {
+  id: string;
+  boqKey: string;
+  name: string;
+  unit: string;
+  category: string;
+  itemKind: QuickMeasureItemKind;
+  calcMethod: QuickMeasureCalcMethod;
+  defaultFactor: number;
+  elements: QuickMeasureElement[];
+  updatedAt: string;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -207,6 +252,7 @@ export interface Project {
   status?: 'active' | 'archived';
   archivedAt?: string;
   photos?: FieldPhoto[];
+  quickMeasureItems?: QuickMeasureItem[];
   updatedAt: string;
 }
 

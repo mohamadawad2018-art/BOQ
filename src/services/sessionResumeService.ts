@@ -1,7 +1,9 @@
 import type { AppAccessState } from './firebaseService';
 
 export type ResumableMainTab =
+  | 'home'
   | 'survey'
+  | 'quick_measure'
   | 'summary'
   | 'pricing'
   | 'mechanics'
@@ -61,6 +63,7 @@ export interface PricingUiResumeState {
 
 export interface AppUiResumeState {
   activeTab?: ResumableMainTab;
+  homeHubDefaulted?: boolean;
   projectInfoExpanded?: boolean;
   toolsExpanded?: boolean;
   mechanicsSubTab?: ResumableMechanicsSubTab;
@@ -86,7 +89,9 @@ const UI_RESUME_KEY = 'boq_ui_resume_state_v1';
 const UNLOCK_SESSION_KEY = 'boq_unlocked_session_v1';
 
 const VALID_MAIN_TABS = new Set<ResumableMainTab>([
+  'home',
   'survey',
+  'quick_measure',
   'summary',
   'pricing',
   'mechanics',
@@ -115,9 +120,14 @@ function writeJson(key: string, value: unknown): void {
 
 export function loadUiResumeState(): AppUiResumeState {
   const parsed = readJson<AppUiResumeState>(UI_RESUME_KEY);
-  if (!parsed || typeof parsed !== 'object') return {};
+  if (!parsed || typeof parsed !== 'object') return { activeTab: 'home', homeHubDefaulted: true };
+  if (!parsed.homeHubDefaulted) {
+    parsed.activeTab = 'home';
+    parsed.homeHubDefaulted = true;
+    writeJson(UI_RESUME_KEY, parsed);
+  }
   if (parsed.activeTab && !VALID_MAIN_TABS.has(parsed.activeTab)) {
-    parsed.activeTab = 'survey';
+    parsed.activeTab = 'home';
   }
   return parsed;
 }

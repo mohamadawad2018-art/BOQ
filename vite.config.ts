@@ -70,6 +70,16 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: [
           'logo.png',
+          'survey-logo.png',
+          'quick-measure-logo.png',
+          'summary-logo.png',
+          'pricing-logo.png',
+          'mechanics-logo.png',
+          'photos-logo.png',
+          'registry-logo.png',
+          'calculator-logo.png',
+          'excel-logo.png',
+          'trash-logo.png',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
@@ -216,6 +226,102 @@ export default defineConfig(() => {
           if (logoDataUri) {
             html = html.replaceAll('"./logo.png"', () => `"${logoDataUri}"`);
             html = html.replaceAll("'./logo.png'", () => `'${logoDataUri}'`);
+          }
+
+          const surveyLogoPath = path.join(distDir, 'survey-logo.png');
+          if (fs.existsSync(surveyLogoPath)) {
+            const surveyLogoDataUri = `data:image/png;base64,${fs
+              .readFileSync(surveyLogoPath)
+              .toString('base64')}`;
+            html = html.replaceAll('"./survey-logo.png"', () => `"${surveyLogoDataUri}"`);
+            html = html.replaceAll("'./survey-logo.png'", () => `'${surveyLogoDataUri}'`);
+          }
+
+          const quickMeasureLogoPath = path.join(distDir, 'quick-measure-logo.png');
+          if (fs.existsSync(quickMeasureLogoPath)) {
+            const quickMeasureLogoDataUri = `data:image/png;base64,${fs
+              .readFileSync(quickMeasureLogoPath)
+              .toString('base64')}`;
+            html = html.replaceAll(
+              '"./quick-measure-logo.png"',
+              () => `"${quickMeasureLogoDataUri}"`
+            );
+            html = html.replaceAll(
+              "'./quick-measure-logo.png'",
+              () => `'${quickMeasureLogoDataUri}'`
+            );
+          }
+
+          const summaryLogoPath = path.join(distDir, 'summary-logo.png');
+          if (fs.existsSync(summaryLogoPath)) {
+            const summaryLogoDataUri = `data:image/png;base64,${fs
+              .readFileSync(summaryLogoPath)
+              .toString('base64')}`;
+            html = html.replaceAll('"./summary-logo.png"', () => `"${summaryLogoDataUri}"`);
+            html = html.replaceAll("'./summary-logo.png'", () => `'${summaryLogoDataUri}'`);
+          }
+
+          const pricingLogoPath = path.join(distDir, 'pricing-logo.png');
+          if (fs.existsSync(pricingLogoPath)) {
+            const pricingLogoDataUri = `data:image/png;base64,${fs
+              .readFileSync(pricingLogoPath)
+              .toString('base64')}`;
+            html = html.replaceAll('"./pricing-logo.png"', () => `"${pricingLogoDataUri}"`);
+            html = html.replaceAll("'./pricing-logo.png'", () => `'${pricingLogoDataUri}'`);
+          }
+
+          const mechanicsLogoPath = path.join(distDir, 'mechanics-logo.png');
+          if (fs.existsSync(mechanicsLogoPath)) {
+            const mechanicsLogoDataUri = `data:image/png;base64,${fs
+              .readFileSync(mechanicsLogoPath)
+              .toString('base64')}`;
+            html = html.replaceAll('"./mechanics-logo.png"', () => `"${mechanicsLogoDataUri}"`);
+            html = html.replaceAll("'./mechanics-logo.png'", () => `'${mechanicsLogoDataUri}'`);
+          }
+
+          const photosLogoPath = path.join(distDir, 'photos-logo.png');
+          if (fs.existsSync(photosLogoPath)) {
+            const photosLogoDataUri = `data:image/png;base64,${fs
+              .readFileSync(photosLogoPath)
+              .toString('base64')}`;
+            html = html.replaceAll('"./photos-logo.png"', () => `"${photosLogoDataUri}"`);
+            html = html.replaceAll("'./photos-logo.png'", () => `'${photosLogoDataUri}'`);
+          }
+
+          const registryLogoPath = path.join(distDir, 'registry-logo.png');
+          if (fs.existsSync(registryLogoPath)) {
+            const registryLogoDataUri = `data:image/png;base64,${fs
+              .readFileSync(registryLogoPath)
+              .toString('base64')}`;
+            html = html.replaceAll('"./registry-logo.png"', () => `"${registryLogoDataUri}"`);
+            html = html.replaceAll("'./registry-logo.png'", () => `'${registryLogoDataUri}'`);
+          }
+
+          const calculatorLogoPath = path.join(distDir, 'calculator-logo.png');
+          if (fs.existsSync(calculatorLogoPath)) {
+            const calculatorLogoDataUri = `data:image/png;base64,${fs
+              .readFileSync(calculatorLogoPath)
+              .toString('base64')}`;
+            html = html.replaceAll('"./calculator-logo.png"', () => `"${calculatorLogoDataUri}"`);
+            html = html.replaceAll("'./calculator-logo.png'", () => `'${calculatorLogoDataUri}'`);
+          }
+
+          const excelLogoPath = path.join(distDir, 'excel-logo.png');
+          if (fs.existsSync(excelLogoPath)) {
+            const excelLogoDataUri = `data:image/png;base64,${fs
+              .readFileSync(excelLogoPath)
+              .toString('base64')}`;
+            html = html.replaceAll('"./excel-logo.png"', () => `"${excelLogoDataUri}"`);
+            html = html.replaceAll("'./excel-logo.png'", () => `'${excelLogoDataUri}'`);
+          }
+
+          const trashLogoPath = path.join(distDir, 'trash-logo.png');
+          if (fs.existsSync(trashLogoPath)) {
+            const trashLogoDataUri = `data:image/png;base64,${fs
+              .readFileSync(trashLogoPath)
+              .toString('base64')}`;
+            html = html.replaceAll('"./trash-logo.png"', () => `"${trashLogoDataUri}"`);
+            html = html.replaceAll("'./trash-logo.png'", () => `'${trashLogoDataUri}'`);
           }
 
           fs.writeFileSync(path.join(distDir, 'BOQ-Offline-App.html'), html, 'utf8');

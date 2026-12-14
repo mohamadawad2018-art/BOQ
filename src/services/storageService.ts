@@ -219,6 +219,7 @@ export function createBlankProject(name = '', priceRegistry?: MasterPriceRegistr
     unitPrices: priceRegistry?.pinnedForAllProjects ? { ...priceRegistry.unitPrices } : {},
     currency: priceRegistry?.currency || 'USD',
     status: 'active',
+    quickMeasureItems: [],
     updatedAt: new Date().toISOString(),
   };
 }
@@ -347,6 +348,7 @@ class StorageService {
         ...p,
         blocks: Array.isArray(p.blocks) ? p.blocks : [],
         unitPrices: p.unitPrices && typeof p.unitPrices === 'object' ? p.unitPrices : {},
+        quickMeasureItems: Array.isArray(p.quickMeasureItems) ? p.quickMeasureItems : [],
       })),
       activeProjectId: validActiveId,
       trash: Array.isArray(raw.trash) ? raw.trash : [],
