@@ -65,7 +65,9 @@ interface SpaceEditorCardProps {
   currency?: string;
   defaultExpanded?: boolean;
   expandSignal?: { value: boolean; seq: number } | null;
+  activeSpaceSignal?: { targetId: string | null; seq: number } | null;
   autoScroll?: boolean;
+  onExpandSelf?: () => void;
   onChange: (updated: Space) => void;
   onDuplicate: () => void;
   onDelete: () => void;
@@ -97,7 +99,9 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
   currency = 'USD',
   defaultExpanded = false,
   expandSignal = null,
+  activeSpaceSignal = null,
   autoScroll = false,
+  onExpandSelf,
   onChange,
   onDuplicate,
   onDelete,
@@ -124,6 +128,9 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
     'all' | PrefabSupplyCategory
   >('all');
   const [prefabSearch, setPrefabSearch] = useState('');
+  const [openSubRoomId, setOpenSubRoomId] = useState<string | null>(null);
+  const [openDoorId, setOpenDoorId] = useState<string | null>(null);
+  const [openWindowId, setOpenWindowId] = useState<string | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -149,6 +156,12 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
       setExpanded(expandSignal.value);
     }
   }, [expandSignal]);
+
+  useEffect(() => {
+    if (activeSpaceSignal) {
+      setExpanded(space.id === activeSpaceSignal.targetId);
+    }
+  }, [activeSpaceSignal, space.id]);
 
   useEffect(() => {
     if (autoScroll && cardRef.current) {
@@ -404,19 +417,28 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
     if (safeCount === oldCount) return;
 
     let nextSubRooms = space.subRooms;
+    let newlyCreatedSubId: string | null = null;
     if (safeCount < oldCount) {
       nextSubRooms = space.subRooms.slice(0, safeCount);
     } else {
       nextSubRooms = [...space.subRooms];
       for (let i = oldCount + 1; i <= safeCount; i++) {
+        const subId = createId('sub');
+        newlyCreatedSubId = subId;
         nextSubRooms.push({
-          id: createId('sub'),
+          id: subId,
           label: `فراغ فرعي ${i}`,
           length: 0,
           width: 0,
           height: 2,
         });
       }
+    }
+
+    if (newlyCreatedSubId) {
+      setOpenSubRoomId(newlyCreatedSubId);
+    } else if (openSubRoomId && !nextSubRooms.some((sr) => sr.id === openSubRoomId)) {
+      setOpenSubRoomId(null);
     }
 
     update({
@@ -441,6 +463,9 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
   const removeSubRoom = (id: string) => {
     const oldCount = space.subRooms.length;
     const nextSubRooms = space.subRooms.filter((sr) => sr.id !== id);
+    if (openSubRoomId === id) {
+      setOpenSubRoomId(null);
+    }
     update({
       subRooms: nextSubRooms,
       doors: syncBathroomAluminumDoors(space.doors, oldCount, nextSubRooms.length),
@@ -489,6 +514,7 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
     } else {
       update({
         doors: [
+          ...synced,
           {
             id: createId('dr'),
             type: 'aluminum',
@@ -497,13 +523,12 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
             count: space.subRooms.length,
             hasIronGrille: false,
           },
-          ...synced,
         ],
       });
     }
   };
 
-  // Doors (newly added appears at the TOP; older doors shift down)
+  // Doors (ordered sequentially from top to bottom: #1, #2, #3...)
   const addDoor = () => {
     const entry: DoorEntry = {
       id: createId('dr'),
@@ -513,7 +538,8 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
       count: isBath ? Math.max(1, space.subRooms.length) : 1,
       hasIronGrille: false,
     };
-    update({ doors: [entry, ...space.doors] });
+    update({ doors: [...space.doors, entry] });
+    setOpenDoorId(entry.id);
   };
 
   const updateDoor = (id: string, patch: Partial<DoorEntry>) => {
@@ -546,9 +572,12 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
 
   const removeDoor = (id: string) => {
     update({ doors: space.doors.filter((d) => d.id !== id) });
+    if (openDoorId === id) {
+      setOpenDoorId(null);
+    }
   };
 
-  // Windows (newly added appears at the TOP; older windows shift down)
+  // Windows (ordered sequentially from top to bottom: #1, #2, #3...)
   const addWindow = () => {
     const entry: WindowEntry = {
       id: createId('wn'),
@@ -559,7 +588,8 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
       hasIronGrille: false,
       hasMarbleSill: false,
     };
-    update({ windows: [entry, ...space.windows] });
+    update({ windows: [...space.windows, entry] });
+    setOpenWindowId(entry.id);
   };
 
   const updateWindow = (id: string, patch: Partial<WindowEntry>) => {
@@ -568,6 +598,9 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
 
   const removeWindow = (id: string) => {
     update({ windows: space.windows.filter((w) => w.id !== id) });
+    if (openWindowId === id) {
+      setOpenWindowId(null);
+    }
   };
 
   // Masonry updater
@@ -601,7 +634,13 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
         <button
           type="button"
-          onClick={() => setExpanded((prev) => !prev)}
+          onClick={() =>
+            setExpanded((prev) => {
+              const next = !prev;
+              if (next) onExpandSelf?.();
+              return next;
+            })
+          }
           className="flex flex-1 min-w-[200px] items-center gap-3 text-right focus-visible:outline-none"
         >
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-800/90 text-emerald-400">
@@ -1408,7 +1447,7 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                     </button>
                   </div>
                 ) : (
-                  <div className="space-y-3">
+                  <div className="space-y-2.5">
                     {space.subRooms.map((sr, idx) => {
                       const resolved = resolvedSubRooms[idx];
                       const isInherited =
@@ -1420,90 +1459,142 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                         !isInherited &&
                         (resolved.lengthSource === 'default' ||
                           resolved.widthSource === 'default');
+                      const isSubOpen = openSubRoomId === sr.id;
 
                       return (
                         <div
                           key={sr.id}
-                          className="rounded-xl bg-[#111827]/70 border border-slate-800/80 p-3 space-y-2"
+                          className={`rounded-xl bg-[#111827]/70 border transition-colors ${
+                            isSubOpen ? 'border-cyan-500/45' : 'border-slate-800/80'
+                          }`}
                         >
-                          <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5 items-end">
-                            <div className="col-span-2 sm:col-span-3 flex flex-col gap-1">
-                              <label className="text-[11px] text-slate-400">
-                                تسمية الفراغ الفرعي {idx + 1}
-                              </label>
-                              <input
-                                type="text"
-                                value={sr.label}
-                                onChange={(e) => updateSubRoom(sr.id, { label: e.target.value })}
-                                placeholder={`فراغ فرعي ${idx + 1}`}
-                                className="w-full min-h-[44px] rounded-xl bg-[#0b0f19] border border-slate-700/80 px-3 text-sm text-slate-100 outline-none focus:border-cyan-400/70"
-                              />
-                            </div>
-                            <NumericInput
-                              label="الطول (L)"
-                              value={sr.length}
-                              placeholder={resolved ? String(resolved.length) : '1'}
-                              onChange={(v) => updateSubRoom(sr.id, { length: v })}
-                              unit="م"
-                              accent="cyan"
-                              className="sm:col-span-2"
-                            />
-                            <NumericInput
-                              label="العرض (W)"
-                              value={sr.width}
-                              placeholder={resolved ? String(resolved.width) : '1'}
-                              onChange={(v) => updateSubRoom(sr.id, { width: v })}
-                              unit="م"
-                              accent="cyan"
-                              className="sm:col-span-2"
-                            />
-                            <NumericInput
-                              label="الارتفاع (H)"
-                              value={sr.height}
-                              placeholder={resolved ? String(resolved.height) : '2'}
-                              onChange={(v) => updateSubRoom(sr.id, { height: v })}
-                              unit="م"
-                              accent="cyan"
-                              className="sm:col-span-2"
-                            />
-                            <div className="col-span-1 sm:col-span-2 flex flex-col justify-center min-h-[44px] px-1.5 text-xs text-slate-400">
-                              <span>
-                                جدران:{' '}
-                                <strong className="font-num text-cyan-300">
-                                  {formatNum(resolved?.wallArea || 0)}
-                                </strong>{' '}
-                                م²
-                              </span>
-                              <span className="font-num text-[11px] text-slate-500">
-                                {resolved
-                                  ? `${formatNum(resolved.length)}×${formatNum(resolved.width)}×${formatNum(resolved.height)}م`
-                                  : ''}
-                              </span>
-                            </div>
-                            <div className="col-span-1 sm:col-span-1 flex justify-end">
-                              <button
-                                type="button"
-                                onClick={() => removeSubRoom(sr.id)}
-                                className="flex h-[44px] w-[44px] items-center justify-center rounded-xl border border-slate-800 bg-[#0b0f19] text-slate-400 hover:text-rose-400 hover:border-rose-500/40 transition-colors"
-                                aria-label="حذف الفراغ الفرعي"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            </div>
+                          <div className="flex items-center justify-between gap-2 px-3 py-2.5">
+                            <button
+                              type="button"
+                              onClick={() => setOpenSubRoomId(isSubOpen ? null : sr.id)}
+                              className="flex flex-1 min-w-0 items-center justify-between gap-2 text-right"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#0b0f19] border border-slate-800 text-cyan-300">
+                                  {isSubOpen ? (
+                                    <ChevronUp className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <ChevronDown className="h-3.5 w-3.5" />
+                                  )}
+                                </span>
+                                <span className="font-num text-xs font-bold text-slate-400 shrink-0">
+                                  #{idx + 1}
+                                </span>
+                                <span className="text-xs sm:text-sm font-bold text-slate-100 truncate">
+                                  {sr.label.trim() || `فراغ فرعي ${idx + 1}`}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0 text-xs">
+                                {resolved && (
+                                  <span className="hidden sm:inline font-num text-slate-400">
+                                    {formatNum(resolved.length)}×{formatNum(resolved.width)}×
+                                    {formatNum(resolved.height)}م
+                                  </span>
+                                )}
+                                <span className="font-num font-semibold text-cyan-300">
+                                  {formatNum(resolved?.wallArea || 0)} م²
+                                </span>
+                              </div>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => removeSubRoom(sr.id)}
+                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-800 bg-[#0b0f19] text-slate-400 hover:text-rose-400 hover:border-rose-500/40 transition-colors"
+                              aria-label="حذف الفراغ الفرعي"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
                           </div>
 
-                          {(isInherited || isDefault) && resolved && (
-                            <div className="text-[11px] text-slate-400 flex items-center gap-1.5 pt-0.5">
-                              <span className={isInherited ? 'text-cyan-400' : 'text-amber-400'}>
-                                {isInherited
-                                  ? `مطابق تلقائياً لأبعاد الفراغ الفرعي 1 (${formatNum(resolved.length)}×${formatNum(resolved.width)}×${formatNum(resolved.height)} م)`
-                                  : `تم اعتماد الأبعاد الافتراضية تلقائياً (${formatNum(resolved.length)}×${formatNum(resolved.width)}×${formatNum(resolved.height)} م)`}
-                              </span>
+                          {isSubOpen && (
+                            <div className="border-t border-slate-800/80 p-3 space-y-2">
+                              <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5 items-end">
+                                <div className="col-span-2 sm:col-span-4 flex flex-col gap-1">
+                                  <label className="text-[11px] text-slate-400">
+                                    تسمية الفراغ الفرعي {idx + 1}
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={sr.label}
+                                    onChange={(e) => updateSubRoom(sr.id, { label: e.target.value })}
+                                    placeholder={`فراغ فرعي ${idx + 1}`}
+                                    className="w-full min-h-[44px] rounded-xl bg-[#0b0f19] border border-slate-700/80 px-3 text-sm text-slate-100 outline-none focus:border-cyan-400/70"
+                                  />
+                                </div>
+                                <NumericInput
+                                  label="الطول (L)"
+                                  value={sr.length}
+                                  placeholder={resolved ? String(resolved.length) : '1'}
+                                  onChange={(v) => updateSubRoom(sr.id, { length: v })}
+                                  unit="م"
+                                  accent="cyan"
+                                  className="sm:col-span-2"
+                                />
+                                <NumericInput
+                                  label="العرض (W)"
+                                  value={sr.width}
+                                  placeholder={resolved ? String(resolved.width) : '1'}
+                                  onChange={(v) => updateSubRoom(sr.id, { width: v })}
+                                  unit="م"
+                                  accent="cyan"
+                                  className="sm:col-span-2"
+                                />
+                                <NumericInput
+                                  label="الارتفاع (H)"
+                                  value={sr.height}
+                                  placeholder={resolved ? String(resolved.height) : '2'}
+                                  onChange={(v) => updateSubRoom(sr.id, { height: v })}
+                                  unit="م"
+                                  accent="cyan"
+                                  className="sm:col-span-2"
+                                />
+                                <div className="col-span-2 sm:col-span-2 flex flex-col justify-center min-h-[44px] px-1.5 text-xs text-slate-400">
+                                  <span>
+                                    جدران:{' '}
+                                    <strong className="font-num text-cyan-300">
+                                      {formatNum(resolved?.wallArea || 0)}
+                                    </strong>{' '}
+                                    م²
+                                  </span>
+                                  <span className="font-num text-[11px] text-slate-500">
+                                    {resolved
+                                      ? `${formatNum(resolved.length)}×${formatNum(resolved.width)}×${formatNum(resolved.height)}م`
+                                      : ''}
+                                  </span>
+                                </div>
+                              </div>
+
+                              {(isInherited || isDefault) && resolved && (
+                                <div className="text-[11px] text-slate-400 flex items-center gap-1.5 pt-0.5">
+                                  <span className={isInherited ? 'text-cyan-400' : 'text-amber-400'}>
+                                    {isInherited
+                                      ? `مطابق تلقائياً لأبعاد الفراغ الفرعي 1 (${formatNum(resolved.length)}×${formatNum(resolved.width)}×${formatNum(resolved.height)} م)`
+                                      : `تم اعتماد الأبعاد الافتراضية تلقائياً (${formatNum(resolved.length)}×${formatNum(resolved.width)}×${formatNum(resolved.height)} م)`}
+                                  </span>
+                                </div>
+                              )}
                             </div>
                           )}
                         </div>
                       );
                     })}
+
+                    {space.subRooms.length < 6 && (
+                      <button
+                        type="button"
+                        onClick={addSubRoom}
+                        className="w-full inline-flex items-center justify-center gap-1.5 min-h-[38px] rounded-xl border border-dashed border-cyan-500/40 bg-cyan-500/[0.04] hover:bg-cyan-500/12 text-xs font-semibold text-cyan-300 transition-colors"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>إضافة فراغ فرعي آخر</span>
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -2202,7 +2293,7 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                 </p>
               ) : (
                 <div className="space-y-2.5">
-                  {space.doors.map((d) => {
+                  {space.doors.map((d, dIdx) => {
                     const area = safeNum(d.width) * safeNum(d.height) * safeNum(d.count);
                     const grilleKg = area * 16 * mult;
                     const isAlumDoor = d.type === 'aluminum' || d.type === 'maint_aluminum';
@@ -2214,103 +2305,149 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                           d.type === 'maint_aluminum'
                         ? `${formatNum(safeNum(d.count) * mult)} عدد`
                         : `${formatNum(area * mult)} م²`;
+                    const isDoorOpen = openDoorId === d.id;
 
                     return (
                       <div
                         key={d.id}
-                        className="rounded-xl bg-[#0b0f19]/80 border border-slate-800 p-3 space-y-2.5"
+                        className={`rounded-xl bg-[#0b0f19]/80 border transition-colors ${
+                          isDoorOpen ? 'border-emerald-500/45' : 'border-slate-800'
+                        }`}
                       >
-                        <div className="flex items-center gap-2">
-                          <select
-                            value={d.type}
-                            onChange={(e) =>
-                              updateDoor(d.id, { type: e.target.value as DoorType })
-                            }
-                            className="flex-1 min-h-[42px] rounded-xl bg-[#111827] border border-slate-700/80 px-3 text-xs font-medium text-slate-100 outline-none focus:border-emerald-400/70"
+                        <div className="flex items-center justify-between gap-2 px-3 py-2.5">
+                          <button
+                            type="button"
+                            onClick={() => setOpenDoorId(isDoorOpen ? null : d.id)}
+                            className="flex flex-1 min-w-0 items-center justify-between gap-2 text-right"
                           >
-                            {Object.entries(DOOR_TYPE_LABELS).map(([k, meta]) => (
-                              <option key={k} value={k}>
-                                {meta.label} ({meta.unit})
-                              </option>
-                            ))}
-                          </select>
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#111827] border border-slate-800 text-emerald-400">
+                                {isDoorOpen ? (
+                                  <ChevronUp className="h-3.5 w-3.5" />
+                                ) : (
+                                  <ChevronDown className="h-3.5 w-3.5" />
+                                )}
+                              </span>
+                              <span className="font-num text-xs font-bold text-emerald-300 shrink-0">
+                                باب {dIdx + 1}
+                              </span>
+                              <span className="text-xs text-slate-300 truncate">
+                                {DOOR_TYPE_LABELS[d.type].label}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0 text-xs">
+                              <span className="hidden sm:inline font-num text-slate-400">
+                                {formatNum(d.width)}×{formatNum(d.height)}م ×{formatNum(d.count)}
+                              </span>
+                              <span className="font-num font-bold text-emerald-400">{resultVal}</span>
+                            </div>
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => removeDoor(d.id)}
-                            className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl border border-slate-800 text-slate-400 hover:border-rose-500/40 hover:text-rose-400 transition-colors"
+                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-800 text-slate-400 hover:border-rose-500/40 hover:text-rose-400 transition-colors"
                             aria-label="حذف الباب"
                           >
-                            <Trash2 className="h-4 w-4" />
+                            <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         </div>
-                        <div className="grid grid-cols-3 gap-2">
-                          <NumericInput
-                            label="العرض (W)"
-                            value={d.width}
-                            onChange={(v) => updateDoor(d.id, { width: v })}
-                            unit="م"
-                          />
-                          <NumericInput
-                            label="الارتفاع (H)"
-                            value={d.height}
-                            onChange={(v) => updateDoor(d.id, { height: v })}
-                            unit="م"
-                          />
-                          <NumericInput
-                            label="العدد (N)"
-                            value={d.count}
-                            onChange={(v) => updateDoor(d.id, { count: v })}
-                          />
-                        </div>
 
-                        {isBath &&
-                          isAlumDoor &&
-                          space.subRooms.length > 0 &&
-                          d.count !== space.subRooms.length && (
-                            <button
-                              type="button"
-                              onClick={() => updateDoor(d.id, { count: space.subRooms.length })}
-                              className="text-[11px] font-medium text-cyan-400 hover:text-cyan-300 transition-colors"
+                        {isDoorOpen && (
+                          <div className="border-t border-slate-800/80 p-3 space-y-2.5">
+                            <select
+                              value={d.type}
+                              onChange={(e) =>
+                                updateDoor(d.id, { type: e.target.value as DoorType })
+                              }
+                              className="w-full min-h-[42px] rounded-xl bg-[#111827] border border-slate-700/80 px-3 text-xs font-medium text-slate-100 outline-none focus:border-emerald-400/70"
                             >
-                              تعيين العدد تلقائياً حسب الفراغات الفرعية ({space.subRooms.length})
-                            </button>
-                          )}
+                              {Object.entries(DOOR_TYPE_LABELS).map(([k, meta]) => (
+                                <option key={k} value={k}>
+                                  {meta.label} ({meta.unit})
+                                </option>
+                              ))}
+                            </select>
 
-                        {/* Door Iron Security Grille Toggle */}
-                        <div className="pt-0.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              updateDoor(d.id, { hasIronGrille: !d.hasIronGrille })
-                            }
-                            className={`flex w-full items-center justify-between min-h-[40px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
-                              d.hasIronGrille
-                                ? 'bg-cyan-500/15 border-cyan-400/60 text-cyan-300'
-                                : 'bg-[#111827] border-slate-800 text-slate-400 hover:text-slate-200'
-                            }`}
-                          >
-                            <span>حماية حديد للباب</span>
-                            <span className="font-num text-[11px]">
-                              {d.hasIronGrille ? `+${formatNum(grilleKg)} كغ` : '×16 كغ'}
-                            </span>
-                          </button>
-                        </div>
+                            <div className="grid grid-cols-3 gap-2">
+                              <NumericInput
+                                label="العرض (W)"
+                                value={d.width}
+                                onChange={(v) => updateDoor(d.id, { width: v })}
+                                unit="م"
+                              />
+                              <NumericInput
+                                label="الارتفاع (H)"
+                                value={d.height}
+                                onChange={(v) => updateDoor(d.id, { height: v })}
+                                unit="م"
+                              />
+                              <NumericInput
+                                label="العدد (N)"
+                                value={d.count}
+                                onChange={(v) => updateDoor(d.id, { count: v })}
+                              />
+                            </div>
 
-                        <div className="flex items-center justify-between text-xs text-slate-400 pt-1">
-                          <span>
-                            خصم جدران:{' '}
-                            <strong className="font-num text-amber-400">
-                              -{formatNum(area)} م²
-                            </strong>
-                          </span>
-                          <span>
-                            الباب:{' '}
-                            <strong className="font-num text-emerald-400">{resultVal}</strong>
-                          </span>
-                        </div>
+                            {isBath &&
+                              isAlumDoor &&
+                              space.subRooms.length > 0 &&
+                              d.count !== space.subRooms.length && (
+                                <button
+                                  type="button"
+                                  onClick={() => updateDoor(d.id, { count: space.subRooms.length })}
+                                  className="text-[11px] font-medium text-cyan-400 hover:text-cyan-300 transition-colors"
+                                >
+                                  تعيين العدد تلقائياً حسب الفراغات الفرعية ({space.subRooms.length})
+                                </button>
+                              )}
+
+                            {/* Door Iron Security Grille Toggle */}
+                            <div className="pt-0.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateDoor(d.id, { hasIronGrille: !d.hasIronGrille })
+                                }
+                                className={`flex w-full items-center justify-between min-h-[40px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
+                                  d.hasIronGrille
+                                    ? 'bg-cyan-500/15 border-cyan-400/60 text-cyan-300'
+                                    : 'bg-[#111827] border-slate-800 text-slate-400 hover:text-slate-200'
+                                }`}
+                              >
+                                <span>حماية حديد للباب</span>
+                                <span className="font-num text-[11px]">
+                                  {d.hasIronGrille ? `+${formatNum(grilleKg)} كغ` : '×16 كغ'}
+                                </span>
+                              </button>
+                            </div>
+
+                            <div className="flex items-center justify-between text-xs text-slate-400 pt-1">
+                              <span>
+                                خصم جدران:{' '}
+                                <strong className="font-num text-amber-400">
+                                  -{formatNum(area)} م²
+                                </strong>
+                              </span>
+                              <span>
+                                الباب:{' '}
+                                <strong className="font-num text-emerald-400">{resultVal}</strong>
+                              </span>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
+
+                  <button
+                    type="button"
+                    onClick={addDoor}
+                    className="w-full inline-flex items-center justify-center gap-1.5 min-h-[38px] rounded-xl border border-dashed border-emerald-500/40 bg-emerald-500/[0.04] hover:bg-emerald-500/12 text-xs font-semibold text-emerald-300 transition-colors"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>إضافة باب آخر</span>
+                  </button>
                 </div>
               )}
             </div>
@@ -2340,7 +2477,7 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                 </p>
               ) : (
                 <div className="space-y-2.5">
-                  {space.windows.map((w) => {
+                  {space.windows.map((w, wIdx) => {
                     const area = safeNum(w.width) * safeNum(w.height) * safeNum(w.count);
                     const grilleKg = area * 16 * mult;
                     const marbleMl = 2 * (safeNum(w.width) + safeNum(w.height)) * safeNum(w.count) * mult;
@@ -2352,111 +2489,156 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                         : w.type === 'maint_iron'
                         ? `${formatNum(area * mult)} م²`
                         : `${formatNum(safeNum(w.count) * mult)} عدد`;
+                    const isWindowOpen = openWindowId === w.id;
 
                     return (
                       <div
                         key={w.id}
-                        className="rounded-xl bg-[#0b0f19]/80 border border-slate-800 p-3 space-y-2.5"
+                        className={`rounded-xl bg-[#0b0f19]/80 border transition-colors ${
+                          isWindowOpen ? 'border-cyan-500/45' : 'border-slate-800'
+                        }`}
                       >
-                        <div className="flex items-center gap-2">
-                          <select
-                            value={w.type}
-                            onChange={(e) =>
-                              updateWindow(w.id, { type: e.target.value as WindowType })
-                            }
-                            className="flex-1 min-h-[42px] rounded-xl bg-[#111827] border border-slate-700/80 px-3 text-xs font-medium text-slate-100 outline-none focus:border-cyan-400/70"
+                        <div className="flex items-center justify-between gap-2 px-3 py-2.5">
+                          <button
+                            type="button"
+                            onClick={() => setOpenWindowId(isWindowOpen ? null : w.id)}
+                            className="flex flex-1 min-w-0 items-center justify-between gap-2 text-right"
                           >
-                            {Object.entries(WINDOW_TYPE_LABELS).map(([k, meta]) => (
-                              <option key={k} value={k}>
-                                {meta.label} ({meta.unit})
-                              </option>
-                            ))}
-                          </select>
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#111827] border border-slate-800 text-cyan-400">
+                                {isWindowOpen ? (
+                                  <ChevronUp className="h-3.5 w-3.5" />
+                                ) : (
+                                  <ChevronDown className="h-3.5 w-3.5" />
+                                )}
+                              </span>
+                              <span className="font-num text-xs font-bold text-cyan-300 shrink-0">
+                                شباك {wIdx + 1}
+                              </span>
+                              <span className="text-xs text-slate-300 truncate">
+                                {WINDOW_TYPE_LABELS[w.type].label}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0 text-xs">
+                              <span className="hidden sm:inline font-num text-slate-400">
+                                {formatNum(w.width)}×{formatNum(w.height)}م ×{formatNum(w.count)}
+                              </span>
+                              <span className="font-num font-bold text-cyan-300">{winOut}</span>
+                            </div>
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => removeWindow(w.id)}
-                            className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl border border-slate-800 text-slate-400 hover:border-rose-500/40 hover:text-rose-400 transition-colors"
+                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-800 text-slate-400 hover:border-rose-500/40 hover:text-rose-400 transition-colors"
                             aria-label="حذف الشباك"
                           >
-                            <Trash2 className="h-4 w-4" />
+                            <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         </div>
 
-                        <div className="grid grid-cols-3 gap-2">
-                          <NumericInput
-                            label="العرض (W)"
-                            value={w.width}
-                            onChange={(v) => updateWindow(w.id, { width: v })}
-                            unit="م"
-                            accent="cyan"
-                          />
-                          <NumericInput
-                            label="الارتفاع (H)"
-                            value={w.height}
-                            onChange={(v) => updateWindow(w.id, { height: v })}
-                            unit="م"
-                            accent="cyan"
-                          />
-                          <NumericInput
-                            label="العدد (N)"
-                            value={w.count}
-                            onChange={(v) => updateWindow(w.id, { count: v })}
-                            accent="cyan"
-                          />
-                        </div>
+                        {isWindowOpen && (
+                          <div className="border-t border-slate-800/80 p-3 space-y-2.5">
+                            <select
+                              value={w.type}
+                              onChange={(e) =>
+                                updateWindow(w.id, { type: e.target.value as WindowType })
+                              }
+                              className="w-full min-h-[42px] rounded-xl bg-[#111827] border border-slate-700/80 px-3 text-xs font-medium text-slate-100 outline-none focus:border-cyan-400/70"
+                            >
+                              {Object.entries(WINDOW_TYPE_LABELS).map(([k, meta]) => (
+                                <option key={k} value={k}>
+                                  {meta.label} ({meta.unit})
+                                </option>
+                              ))}
+                            </select>
 
-                        {/* Attached Quick Toggles on the SAME window card */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              updateWindow(w.id, { hasIronGrille: !w.hasIronGrille })
-                            }
-                            className={`flex items-center justify-between min-h-[40px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
-                              w.hasIronGrille
-                                ? 'bg-cyan-500/15 border-cyan-400/60 text-cyan-300'
-                                : 'bg-[#111827] border-slate-800 text-slate-400 hover:text-slate-200'
-                            }`}
-                          >
-                            <span>حماية حديد</span>
-                            <span className="font-num text-[11px]">
-                              {w.hasIronGrille ? `+${formatNum(grilleKg)} كغ` : '×16 كغ'}
-                            </span>
-                          </button>
+                            <div className="grid grid-cols-3 gap-2">
+                              <NumericInput
+                                label="العرض (W)"
+                                value={w.width}
+                                onChange={(v) => updateWindow(w.id, { width: v })}
+                                unit="م"
+                                accent="cyan"
+                              />
+                              <NumericInput
+                                label="الارتفاع (H)"
+                                value={w.height}
+                                onChange={(v) => updateWindow(w.id, { height: v })}
+                                unit="م"
+                                accent="cyan"
+                              />
+                              <NumericInput
+                                label="العدد (N)"
+                                value={w.count}
+                                onChange={(v) => updateWindow(w.id, { count: v })}
+                                accent="cyan"
+                              />
+                            </div>
 
-                          <button
-                            type="button"
-                            onClick={() =>
-                              updateWindow(w.id, { hasMarbleSill: !w.hasMarbleSill })
-                            }
-                            className={`flex items-center justify-between min-h-[40px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
-                              w.hasMarbleSill
-                                ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-300'
-                                : 'bg-[#111827] border-slate-800 text-slate-400 hover:text-slate-200'
-                            }`}
-                          >
-                            <span>ملبن رخام</span>
-                            <span className="font-num text-[11px]">
-                              {w.hasMarbleSill ? `+${formatNum(marbleMl)} م.ط` : 'محيط م.ط'}
-                            </span>
-                          </button>
-                        </div>
+                            {/* Attached Quick Toggles on the SAME window card */}
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateWindow(w.id, { hasIronGrille: !w.hasIronGrille })
+                                }
+                                className={`flex items-center justify-between min-h-[40px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
+                                  w.hasIronGrille
+                                    ? 'bg-cyan-500/15 border-cyan-400/60 text-cyan-300'
+                                    : 'bg-[#111827] border-slate-800 text-slate-400 hover:text-slate-200'
+                                }`}
+                              >
+                                <span>حماية حديد</span>
+                                <span className="font-num text-[11px]">
+                                  {w.hasIronGrille ? `+${formatNum(grilleKg)} كغ` : '×16 كغ'}
+                                </span>
+                              </button>
 
-                        <div className="flex items-center justify-between text-xs text-slate-400">
-                          <span>
-                            خصم جدران:{' '}
-                            <strong className="font-num text-amber-400">
-                              -{formatNum(area)} م²
-                            </strong>
-                          </span>
-                          <span>
-                            الشباك:{' '}
-                            <strong className="font-num text-cyan-300">{winOut}</strong>
-                          </span>
-                        </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateWindow(w.id, { hasMarbleSill: !w.hasMarbleSill })
+                                }
+                                className={`flex items-center justify-between min-h-[40px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
+                                  w.hasMarbleSill
+                                    ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-300'
+                                    : 'bg-[#111827] border-slate-800 text-slate-400 hover:text-slate-200'
+                                }`}
+                              >
+                                <span>ملبن رخام</span>
+                                <span className="font-num text-[11px]">
+                                  {w.hasMarbleSill ? `+${formatNum(marbleMl)} م.ط` : 'محيط م.ط'}
+                                </span>
+                              </button>
+                            </div>
+
+                            <div className="flex items-center justify-between text-xs text-slate-400">
+                              <span>
+                                خصم جدران:{' '}
+                                <strong className="font-num text-amber-400">
+                                  -{formatNum(area)} م²
+                                </strong>
+                              </span>
+                              <span>
+                                الشباك:{' '}
+                                <strong className="font-num text-cyan-300">{winOut}</strong>
+                              </span>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
+
+                  <button
+                    type="button"
+                    onClick={addWindow}
+                    className="w-full inline-flex items-center justify-center gap-1.5 min-h-[38px] rounded-xl border border-dashed border-cyan-500/40 bg-cyan-500/[0.04] hover:bg-cyan-500/12 text-xs font-semibold text-cyan-300 transition-colors"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>إضافة شباك آخر</span>
+                  </button>
                 </div>
               )}
             </div>

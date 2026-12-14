@@ -162,6 +162,11 @@ export const BlockCard: React.FC<BlockCardProps> = ({
   });
   const [newlyAddedSpaceId, setNewlyAddedSpaceId] = useState<string | null>(null);
   const [expandSignal, setExpandSignal] = useState<{ value: boolean; seq: number } | null>(null);
+  const [activeSpaceSignal, setActiveSpaceSignal] = useState<{
+    targetId: string | null;
+    seq: number;
+  } | null>(null);
+  const [openFacadeId, setOpenFacadeId] = useState<string | null>(null);
   const [showBlockSummary, setShowBlockSummary] = useState(Boolean(initialUi.showBlockSummary));
   const [showGeneralWorks, setShowGeneralWorks] = useState(Boolean(initialUi.showGeneralWorks));
   const [showFloorEdit, setShowFloorEdit] = useState(Boolean(initialUi.showFloorEdit));
@@ -324,6 +329,7 @@ export const BlockCard: React.FC<BlockCardProps> = ({
 
     setActiveFloorId(floorToUse.id);
     setNewlyAddedSpaceId(newSpace.id);
+    setActiveSpaceSignal((prev) => ({ targetId: newSpace.id, seq: (prev?.seq || 0) + 1 }));
 
     updateBlock({
       isClosed: false,
@@ -353,6 +359,7 @@ export const BlockCard: React.FC<BlockCardProps> = ({
       name: `${source.name} (نسخة)`,
     };
     setNewlyAddedSpaceId(cloned.id);
+    setActiveSpaceSignal((prev) => ({ targetId: cloned.id, seq: (prev?.seq || 0) + 1 }));
     updateBlock({
       floors: block.floors.map((f) => {
         if (f.id !== floorId) return f;
@@ -366,12 +373,14 @@ export const BlockCard: React.FC<BlockCardProps> = ({
 
   const addFacade = () => {
     const idx = gw.facades.length + 1;
+    const newId = createId('fac');
     updateGeneralWorks({
       facades: [
         ...gw.facades,
-        { id: createId('fac'), label: `واجهة ${idx}`, length: 0, height: 0 },
+        { id: newId, label: `واجهة ${idx}`, length: 0, height: 0 },
       ],
     });
+    setOpenFacadeId(newId);
   };
 
   const updateFacade = (
@@ -387,6 +396,9 @@ export const BlockCard: React.FC<BlockCardProps> = ({
     updateGeneralWorks({
       facades: gw.facades.filter((f) => f.id !== id),
     });
+    if (openFacadeId === id) {
+      setOpenFacadeId(null);
+    }
   };
 
   // =========================================================================
@@ -557,6 +569,16 @@ export const BlockCard: React.FC<BlockCardProps> = ({
             >
               <Copy className="h-4 w-4" />
               <span className="hidden sm:inline">تكرار البناء</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onCloseOnly}
+              title="طي وإغلاق البناء مؤقتاً"
+              className="inline-flex items-center gap-1.5 min-h-[42px] px-3 rounded-xl border border-slate-800 bg-[#0b0f19] text-xs font-medium text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300 transition-colors whitespace-nowrap"
+            >
+              <ChevronUp className="h-4 w-4" />
+              <span className="hidden sm:inline">طي البناء</span>
             </button>
 
             <button
@@ -826,6 +848,10 @@ export const BlockCard: React.FC<BlockCardProps> = ({
                   defaultExpanded={sp.id === newlyAddedSpaceId}
                   autoScroll={sp.id === newlyAddedSpaceId}
                   expandSignal={expandSignal}
+                  activeSpaceSignal={activeSpaceSignal}
+                  onExpandSelf={() =>
+                    setActiveSpaceSignal((prev) => ({ targetId: sp.id, seq: (prev?.seq || 0) + 1 }))
+                  }
                   onChange={(next) => updateSpace(effectiveActiveFloor.id, next)}
                   onDuplicate={() => duplicateSpace(effectiveActiveFloor.id, sp)}
                   onDelete={() =>
@@ -1247,51 +1273,88 @@ export const BlockCard: React.FC<BlockCardProps> = ({
 
             {gw.tyroleanMode === 'facades' ? (
               <div className="space-y-2.5">
-                {gw.facades.map((f) => (
-                  <div
-                    key={f.id}
-                    className="grid grid-cols-2 sm:grid-cols-12 gap-2.5 items-end"
-                  >
-                    <div className="col-span-2 sm:col-span-4 flex flex-col gap-1">
-                      <label className="text-[11px] text-slate-400">اسم الواجهة</label>
-                      <input
-                        type="text"
-                        value={f.label}
-                        onChange={(e) => updateFacade(f.id, { label: e.target.value })}
-                        className="w-full min-h-[44px] rounded-xl bg-[#111827] border border-slate-700/80 px-3 text-sm text-slate-100 outline-none focus:border-cyan-400/70"
-                      />
+                {gw.facades.map((f, fIdx) => {
+                  const isFacadeOpen = openFacadeId === f.id;
+                  return (
+                    <div
+                      key={f.id}
+                      className={`rounded-xl bg-[#0b0f19]/75 border transition-colors ${
+                        isFacadeOpen ? 'border-cyan-500/45' : 'border-slate-800'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 px-3 py-2">
+                        <button
+                          type="button"
+                          onClick={() => setOpenFacadeId(isFacadeOpen ? null : f.id)}
+                          className="flex flex-1 min-w-0 items-center justify-between gap-2 text-right"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#111827] border border-slate-800 text-cyan-300">
+                              {isFacadeOpen ? (
+                                <ChevronUp className="h-3.5 w-3.5" />
+                              ) : (
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              )}
+                            </span>
+                            <span className="font-num text-xs font-bold text-slate-400 shrink-0">
+                              #{fIdx + 1}
+                            </span>
+                            <span className="text-xs sm:text-sm font-bold text-slate-100 truncate">
+                              {f.label.trim() || `واجهة ${fIdx + 1}`}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0 text-xs">
+                            <span className="hidden sm:inline font-num text-slate-400">
+                              {formatNum(f.length)}×{formatNum(f.height)}م
+                            </span>
+                            <span className="font-num font-semibold text-cyan-300">
+                              {formatNum(f.length * f.height)} م²
+                            </span>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => removeFacade(f.id)}
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-800 text-slate-400 hover:border-rose-500/40 hover:text-rose-400 transition-colors"
+                          aria-label="حذف الواجهة"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+
+                      {isFacadeOpen && (
+                        <div className="border-t border-slate-800/80 p-3 grid grid-cols-2 sm:grid-cols-12 gap-2.5 items-end">
+                          <div className="col-span-2 sm:col-span-6 flex flex-col gap-1">
+                            <label className="text-[11px] text-slate-400">اسم الواجهة</label>
+                            <input
+                              type="text"
+                              value={f.label}
+                              onChange={(e) => updateFacade(f.id, { label: e.target.value })}
+                              className="w-full min-h-[44px] rounded-xl bg-[#111827] border border-slate-700/80 px-3 text-sm text-slate-100 outline-none focus:border-cyan-400/70"
+                            />
+                          </div>
+                          <NumericInput
+                            label="طول الواجهة"
+                            value={f.length}
+                            onChange={(v) => updateFacade(f.id, { length: v })}
+                            unit="م"
+                            accent="cyan"
+                            className="sm:col-span-3"
+                          />
+                          <NumericInput
+                            label="الارتفاع"
+                            value={f.height}
+                            onChange={(v) => updateFacade(f.id, { height: v })}
+                            unit="م"
+                            accent="cyan"
+                            className="sm:col-span-3"
+                          />
+                        </div>
+                      )}
                     </div>
-                    <NumericInput
-                      label="طول الواجهة"
-                      value={f.length}
-                      onChange={(v) => updateFacade(f.id, { length: v })}
-                      unit="م"
-                      accent="cyan"
-                      className="sm:col-span-3"
-                    />
-                    <NumericInput
-                      label="الارتفاع"
-                      value={f.height}
-                      onChange={(v) => updateFacade(f.id, { height: v })}
-                      unit="م"
-                      accent="cyan"
-                      className="sm:col-span-3"
-                    />
-                    <div className="col-span-2 sm:col-span-2 flex items-center justify-between gap-2">
-                      <span className="font-num text-xs font-semibold text-slate-300">
-                        {formatNum(f.length * f.height)} م²
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => removeFacade(f.id)}
-                        className="flex h-[44px] w-[44px] items-center justify-center rounded-xl border border-slate-800 text-slate-400 hover:border-rose-500/40 hover:text-rose-400 transition-colors"
-                        aria-label="حذف الواجهة"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
 
                 <button
                   type="button"

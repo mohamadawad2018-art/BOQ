@@ -708,7 +708,10 @@ export default function App() {
     const fresh = createNewBlock(`البناء ${nextNum}`);
     updateActiveProject((proj) => ({
       ...proj,
-      blocks: [...proj.blocks, fresh],
+      blocks: [
+        ...proj.blocks.map((b) => (b.isClosed ? b : { ...b, isClosed: true })),
+        fresh,
+      ],
     }));
     showToast(`تم فتح ${fresh.name}`);
   };
@@ -719,7 +722,7 @@ export default function App() {
     updateActiveProject((proj) => ({
       ...proj,
       blocks: [
-        ...proj.blocks.map((b) => (b.id === blockId ? { ...b, isClosed: true } : b)),
+        ...proj.blocks.map((b) => (b.id === blockId || !b.isClosed ? { ...b, isClosed: true } : b)),
         fresh,
       ],
     }));
@@ -749,7 +752,7 @@ export default function App() {
   const handleReopenBlock = (blockId: string) => {
     updateActiveProject((proj) => ({
       ...proj,
-      blocks: proj.blocks.map((b) => (b.id === blockId ? { ...b, isClosed: false } : b)),
+      blocks: proj.blocks.map((b) => ({ ...b, isClosed: b.id !== blockId })),
     }));
   };
 
@@ -773,7 +776,7 @@ export default function App() {
     };
     updateActiveProject((proj) => {
       const idx = proj.blocks.findIndex((b) => b.id === source.id);
-      const next = [...proj.blocks];
+      const next = proj.blocks.map((b) => (b.isClosed ? b : { ...b, isClosed: true }));
       next.splice(idx + 1, 0, cloned);
       return { ...proj, blocks: next };
     });

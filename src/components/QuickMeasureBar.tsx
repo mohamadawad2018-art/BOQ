@@ -97,7 +97,8 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeItemId, setActiveItemId] = useState<string | null>(null);
-  const [expandedSavedIds, setExpandedSavedIds] = useState<Record<string, boolean>>({});
+  const [expandedSavedId, setExpandedSavedId] = useState<string | null>(null);
+  const [openElementId, setOpenElementId] = useState<string | null>(null);
   const [showAddNewForm, setShowAddNewForm] = useState(false);
 
   // Add New Custom Item Form State
@@ -179,7 +180,8 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
     if (existing) {
       // If it is already in the numbered list below, open it inline & scroll cleanly to it
       if (activeItemId && activeItemId !== existing.id) {
-        setExpandedSavedIds((prev) => ({ ...prev, [existing.id]: true }));
+        setExpandedSavedId(existing.id);
+        setOpenElementId(existing.elements.length === 1 ? existing.elements[0].id : null);
         setSearchQuery('');
         window.requestAnimationFrame(() => {
           document
@@ -188,6 +190,7 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
         });
       } else {
         setActiveItemId(existing.id);
+        setOpenElementId(existing.elements.length === 1 ? existing.elements[0].id : null);
         setSearchQuery('');
       }
       return;
@@ -197,6 +200,7 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
     const created = createQuickMeasureItemFromPreset(preset, 'basic');
     onUpdateQuickMeasureItems([...items, created]);
     setActiveItemId(created.id);
+    setOpenElementId(created.elements[0]?.id || null);
     setSearchQuery('');
   };
 
@@ -244,6 +248,7 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
       ...prev,
       elements: [...prev.elements, newEl],
     }));
+    setOpenElementId(newEl.id);
   };
 
   const copyPreviousDimsIntoElement = (item: QuickMeasureItem, elIndex: number) => {
@@ -266,6 +271,9 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
   };
 
   const removeElement = (item: QuickMeasureItem, elId: string) => {
+    if (openElementId === elId) {
+      setOpenElementId(null);
+    }
     if (item.elements.length <= 1) {
       const next = items.filter((it) => it.id !== item.id);
       onUpdateQuickMeasureItems(next);
@@ -286,12 +294,9 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
     if (activeItemId === itemId) {
       setActiveItemId(null);
     }
-    setExpandedSavedIds((prev) => {
-      if (!prev[itemId]) return prev;
-      const copy = { ...prev };
-      delete copy[itemId];
-      return copy;
-    });
+    if (expandedSavedId === itemId) {
+      setExpandedSavedId(null);
+    }
   };
 
   const handleCreateNewCustomItem = (e: React.FormEvent) => {
@@ -324,6 +329,7 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
     }
     // Previous active item drops down into the numbered list (#1, #2...), new item opens as active
     setActiveItemId(created.id);
+    setOpenElementId(created.elements[0]?.id || null);
     setShowAddNewForm(false);
     setNewName('');
     setNewLength(0);
@@ -400,7 +406,7 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
           </div>
         </div>
 
-        {/* Elements */}
+        {/* Elements (top-to-bottom #1, #2, #3... single-open collapsible cards) */}
         <div className="space-y-2.5">
           {item.elements.map((el, elIdx) => {
             const elQty = round2(calcQuickMeasureElementQty(item.calcMethod, el));
@@ -420,12 +426,60 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
               item.boqKey.includes('Tiles') ||
               item.boqKey.includes('Granite') ||
               safeNum(el.wastePercent) > 0;
+            const isElOpen = openElementId === el.id;
 
             return (
               <div
                 key={el.id}
-                className="rounded-xl border border-slate-800 bg-[#111827] p-3 space-y-2.5"
+                className={`rounded-xl border bg-[#111827] transition-colors ${
+                  isElOpen ? 'border-emerald-500/45' : 'border-slate-800'
+                }`}
               >
+                <div className="flex items-center justify-between gap-2 px-3 py-2.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setOpenElementId((prev) => (prev === el.id ? null : el.id))
+                    }
+                    className="flex flex-1 min-w-0 items-center justify-between gap-2 text-right"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#0b0f19] border border-slate-800 text-emerald-400">
+                        {isElOpen ? (
+                          <ChevronUp className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        )}
+                      </span>
+                      <span className="font-num text-xs font-bold text-slate-400 shrink-0">
+                        #{elIdx + 1}
+                      </span>
+                      <span className="text-xs sm:text-sm font-bold text-slate-100 truncate">
+                        {el.label.trim() || `عنصر ${elIdx + 1}`}
+                      </span>
+                      <span className="hidden sm:inline font-num text-[11px] text-slate-400 truncate">
+                        {formatElementDimensionSummary(item.calcMethod, el)}
+                      </span>
+                    </div>
+
+                    <div className="font-num text-xs font-bold text-emerald-300 px-2 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 shrink-0">
+                      {formatNum(elQty)} {item.unit}
+                      {elCost > 0 ? ` · ${formatNum(elCost)} ${currency}` : ''}
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => removeElement(item, el.id)}
+                    className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-1.5 text-rose-300 hover:bg-rose-500/20 shrink-0"
+                    title="حذف العنصر"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                {isElOpen && (
+                  <div className="border-t border-slate-800/80 p-3 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 flex-1 min-w-[160px]">
                     <span className="font-num text-xs font-bold text-slate-400">
@@ -719,9 +773,20 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
                     className="w-full rounded-xl border border-slate-700/80 bg-[#0b0f19] px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-emerald-400 outline-none resize-y"
                   />
                 </div>
+                  </div>
+                )}
               </div>
             );
           })}
+
+          <button
+            type="button"
+            onClick={() => addElementToItem(item, false)}
+            className="w-full inline-flex items-center justify-center gap-1.5 min-h-[38px] rounded-xl border border-dashed border-emerald-500/40 bg-emerald-500/[0.04] hover:bg-emerald-500/12 text-xs font-semibold text-emerald-300 transition-colors"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>إضافة عنصر آخر</span>
+          </button>
         </div>
       </div>
     );
@@ -1187,7 +1252,7 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
               const totalQty = getQuickMeasureItemTotalQty(item);
               const unitPrice = safeNum(effectiveUnitPrices[item.boqKey]);
               const totalCost = round2(totalQty * unitPrice);
-              const isExpanded = Boolean(expandedSavedIds[item.id]);
+              const isExpanded = expandedSavedId === item.id;
 
               return (
                 <article
@@ -1261,12 +1326,15 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
 
                       <button
                         type="button"
-                        onClick={() =>
-                          setExpandedSavedIds((prev) => ({
-                            ...prev,
-                            [item.id]: !prev[item.id],
-                          }))
-                        }
+                        onClick={() => {
+                          const nextOpen = isExpanded ? null : item.id;
+                          setExpandedSavedId(nextOpen);
+                          if (nextOpen) {
+                            setOpenElementId(
+                              item.elements.length === 1 ? item.elements[0].id : null
+                            );
+                          }
+                        }}
                         className={`inline-flex items-center gap-1.5 min-h-[38px] rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors ${
                           isExpanded
                             ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
@@ -1304,9 +1372,7 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
                       <div className="mt-3 flex justify-end">
                         <button
                           type="button"
-                          onClick={() =>
-                            setExpandedSavedIds((prev) => ({ ...prev, [item.id]: false }))
-                          }
+                          onClick={() => setExpandedSavedId(null)}
                           className="inline-flex items-center gap-1.5 min-h-[38px] rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-1.5 text-xs font-bold text-emerald-200 hover:bg-emerald-500/25"
                         >
                           <Check className="h-3.5 w-3.5" />
@@ -1426,7 +1492,10 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
                           type="button"
                           onClick={() => {
                             if (activeItem?.id === item.id) return;
-                            setExpandedSavedIds((prev) => ({ ...prev, [item.id]: true }));
+                            setExpandedSavedId(item.id);
+                            setOpenElementId(
+                              item.elements.length === 1 ? item.elements[0].id : null
+                            );
                             window.requestAnimationFrame(() => {
                               document
                                 .getElementById(`qm-saved-${item.id}`)
