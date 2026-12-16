@@ -384,6 +384,19 @@ export const QUICK_MEASURE_CATALOG: QuickMeasureCatalogPreset[] = [
     sortOrder: 158,
     keywords: ['هدم', 'تكسير', 'ازالة بلوك'],
   },
+  {
+    boqKey: 'custom::أعمدة وبيتون::م³',
+    name: 'أعمدة وبيتون',
+    chipLabel: 'أعمدة وبيتون',
+    unit: 'م³',
+    category: 'الأعمال الإنشائية',
+    calcMethod: 'volume',
+    defaultFactor: 1,
+    elementPrefix: 'عمود',
+    isPrimaryChip: true,
+    sortOrder: 159,
+    keywords: ['اعمدة', 'أعمدة', 'بيتون', 'خرسانة', 'عمود', 'باطون', 'صب'],
+  },
 
   // 28-29: الدرج
   {

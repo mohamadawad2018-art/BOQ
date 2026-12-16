@@ -21,8 +21,11 @@ import {
   formatElementDimensionSummary,
   generateQuickMeasureAutoNote,
 } from './quickMeasure';
+import { computeCadFloorQuantities, isCadPlanActiveInBoq } from './cadBoq';
+import { formatFloorMatchLabel } from './cadGeometry';
 
 export interface DetailedSubRow {
+  floorLabel: string;
   itemAndDims: string;
   count: number;
   qty: number;
@@ -151,6 +154,7 @@ export function buildDetailedBOQGroups(project: Project): DetailedItemGroup[] {
   };
 
   // 1. Add all Quick Measure items first (preserving user's measurement details & classification)
+  const qmBuilding = (project.quickMeasureBuildingName || '').trim();
   for (const qm of project.quickMeasureItems || []) {
     const group = ensureGroup(qm.boqKey, qm.name, qm.unit, qm.itemKind);
     for (const el of qm.elements) {
@@ -166,8 +170,15 @@ export function buildDetailedBOQGroups(project: Project): DetailedItemGroup[] {
         el.autoNote ||
         generateQuickMeasureAutoNote(qm, el);
 
+      const buildingPart = qmBuilding ? ` — ${qmBuilding}` : '';
+      const qmFloorLabel = el.floorName?.trim()
+        ? el.spaceName?.trim()
+          ? `${el.floorName.trim()} / ${el.spaceName.trim()}`
+          : el.floorName.trim()
+        : 'عام';
       group.subRows.push({
-        itemAndDims: `${qm.name} — ${el.label} (${dimSummary})`,
+        floorLabel: qmFloorLabel,
+        itemAndDims: `${qm.name}${buildingPart} — ${el.label} (${dimSummary})`,
         count,
         qty,
         notes,
@@ -180,6 +191,8 @@ export function buildDetailedBOQGroups(project: Project): DetailedItemGroup[] {
   // 2. Add detailed sub-rows from Survey Blocks (المسح الميداني)
   for (const block of project.blocks) {
     for (const floor of block.floors) {
+      const matchTxt = formatFloorMatchLabel(floor);
+      const surveyFloorLabel = matchTxt ? `${floor.name} (${matchTxt})` : floor.name;
       for (const sp of floor.spaces) {
         const calc = calculateSpace(sp);
         const mult = calc.multiplier;
@@ -239,6 +252,7 @@ export function buildDetailedBOQGroups(project: Project): DetailedItemGroup[] {
             const meta = colMetaMap.get(key)!;
             const grp = ensureGroup(key, meta.label, meta.unit, 'basic');
             grp.subRows.push({
+              floorLabel: surveyFloorLabel,
               itemAndDims: `${meta.label} — ${spaceLoc} (${formatNum(w)}×${formatNum(h)}م)`,
               count: totalCount,
               qty,
@@ -251,6 +265,7 @@ export function buildDetailedBOQGroups(project: Project): DetailedItemGroup[] {
             const meta = colMetaMap.get('ironGrilles')!;
             const grp = ensureGroup('ironGrilles', meta.label, meta.unit, 'basic');
             grp.subRows.push({
+              floorLabel: surveyFloorLabel,
               itemAndDims: `حماية باب — ${spaceLoc} (${formatNum(w)}×${formatNum(h)}م)`,
               count: totalCount,
               qty: grilleQty,
@@ -298,6 +313,7 @@ export function buildDetailedBOQGroups(project: Project): DetailedItemGroup[] {
             const meta = colMetaMap.get(key)!;
             const grp = ensureGroup(key, meta.label, meta.unit, 'basic');
             grp.subRows.push({
+              floorLabel: surveyFloorLabel,
               itemAndDims: `${meta.label} — ${spaceLoc} (${formatNum(w)}×${formatNum(h)}م)`,
               count: totalCount,
               qty,
@@ -310,6 +326,7 @@ export function buildDetailedBOQGroups(project: Project): DetailedItemGroup[] {
             const meta = colMetaMap.get('ironGrilles')!;
             const grp = ensureGroup('ironGrilles', meta.label, meta.unit, 'basic');
             grp.subRows.push({
+              floorLabel: surveyFloorLabel,
               itemAndDims: `حماية شباك — ${spaceLoc} (${formatNum(w)}×${formatNum(h)}م)`,
               count: totalCount,
               qty: grilleQty,
@@ -322,6 +339,7 @@ export function buildDetailedBOQGroups(project: Project): DetailedItemGroup[] {
             const meta = colMetaMap.get('marbleSills')!;
             const grp = ensureGroup('marbleSills', meta.label, meta.unit, 'basic');
             grp.subRows.push({
+              floorLabel: surveyFloorLabel,
               itemAndDims: `ملبن رخام — ${spaceLoc} (${formatNum(w)}×${formatNum(h)}م)`,
               count: totalCount,
               qty: sillQty,
@@ -348,6 +366,7 @@ export function buildDetailedBOQGroups(project: Project): DetailedItemGroup[] {
               ? ` (${formatNum(sp.length)}×${formatNum(sp.width)}×${formatNum(sp.height)}م)`
               : '';
           grp.subRows.push({
+            floorLabel: surveyFloorLabel,
             itemAndDims: `${col.label} — ${spaceLoc}${dimsHint}`,
             count: countVal,
             qty: val,
@@ -364,10 +383,32 @@ export function buildDetailedBOQGroups(project: Project): DetailedItemGroup[] {
           const k = customItemKey(trimmed, ci.unit);
           const grp = ensureGroup(k, trimmed, ci.unit, 'added');
           grp.subRows.push({
+            floorLabel: surveyFloorLabel,
             itemAndDims: `${trimmed} — ${spaceLoc}`,
             count: (safeNum(ci.count) || 1) * mult,
             qty,
             notes: buildCustomItemNote(ci, mult),
+          });
+        }
+      }
+
+      // 2d-bis. Mini-CAD Floor Plan rows (walls, columns, openings)
+      if (isCadPlanActiveInBoq(floor)) {
+        const cad = computeCadFloorQuantities(block.name, floor);
+        for (const row of cad.subRows) {
+          const stdMeta = colMetaMap.get(row.boqKey);
+          const grp = ensureGroup(
+            row.boqKey,
+            stdMeta ? stdMeta.label : row.name,
+            stdMeta ? stdMeta.unit : row.unit,
+            row.itemKind
+          );
+          grp.subRows.push({
+            floorLabel: row.floorLabel,
+            itemAndDims: row.itemAndDims,
+            count: row.count,
+            qty: row.qty,
+            notes: row.notes,
           });
         }
       }
@@ -384,6 +425,7 @@ export function buildDetailedBOQGroups(project: Project): DetailedItemGroup[] {
         if (val <= 0) continue;
         const grp = ensureGroup(k, col.label, col.unit, 'basic');
         grp.subRows.push({
+          floorLabel: 'الأعمال العامة',
           itemAndDims: `${col.label} — ${block.name}`,
           count: 1,
           qty: val,
@@ -398,6 +440,7 @@ export function buildDetailedBOQGroups(project: Project): DetailedItemGroup[] {
     if (gw.boq.roofTiles > 0) {
       const grp = ensureGroup('roofTiles', 'قرميد', 'م²', 'basic');
       grp.subRows.push({
+        floorLabel: 'الأعمال العامة',
         itemAndDims: `قرميد — ${block.name}`,
         count: 1,
         qty: round2(gw.boq.roofTiles),
@@ -412,6 +455,7 @@ export function buildDetailedBOQGroups(project: Project): DetailedItemGroup[] {
           ? ` مع خصم تنزيلات الفتحات الخارجية ${formatNum(gw.exteriorOpeningsArea)} م²`
           : '';
       grp.subRows.push({
+        floorLabel: 'الأعمال العامة',
         itemAndDims: `رشة تيرولية — ${block.name}`,
         count: 1,
         qty: round2(gw.boq.tyrolean),
@@ -427,6 +471,7 @@ export function buildDetailedBOQGroups(project: Project): DetailedItemGroup[] {
       const k = customItemKey(trimmed, ci.unit);
       const grp = ensureGroup(k, trimmed, ci.unit, 'added');
       grp.subRows.push({
+        floorLabel: 'الأعمال العامة',
         itemAndDims: `${trimmed} — ${block.name} (الأعمال العامة)`,
         count: safeNum(ci.count) || 1,
         qty,

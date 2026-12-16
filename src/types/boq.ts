@@ -1,4 +1,6 @@
 import type { MechanicsState } from './mechanics';
+import type { CadFloorPlan, FloorMatchInfo } from './cad';
+export type { CadFloorPlan, FloorMatchInfo } from './cad';
 
 export type SpaceType =
   | 'office_dorm'
@@ -153,6 +155,9 @@ export interface Space {
 export interface Floor {
   id: string;
   name: string;
+  height?: number;
+  matchInfo?: FloorMatchInfo;
+  cadPlan?: CadFloorPlan;
   spaces: Space[];
   photos?: FieldPhoto[];
 }
@@ -225,6 +230,10 @@ export interface QuickMeasureElement {
   wastePercent: number;
   autoNote: string;
   siteNotes: string;
+  floorId?: string;
+  floorName?: string;
+  spaceId?: string;
+  spaceName?: string;
 }
 
 export interface QuickMeasureItem {
@@ -253,6 +262,7 @@ export interface Project {
   archivedAt?: string;
   photos?: FieldPhoto[];
   quickMeasureItems?: QuickMeasureItem[];
+  quickMeasureBuildingName?: string;
   updatedAt: string;
 }
 

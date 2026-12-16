@@ -17,6 +17,13 @@ import {
   SpaceType,
   SubRoom,
 } from '../types/boq';
+import {
+  CAD_CONCRETE_COLUMNS_KEY,
+  CAD_CONCRETE_COLUMNS_NAME,
+  CAD_CONCRETE_COLUMNS_UNIT,
+  computeCadFloorQuantities,
+  isCadPlanActiveInBoq,
+} from './cadBoq';
 
 export interface RoofWaterproofingOption {
   type: Exclude<RoofWaterproofingType, 'general'>;
@@ -1462,6 +1469,32 @@ export function calculateBlockSummary(block: Block): BlockSummary {
       totalFloorArea += calc.singleFloorArea * calc.multiplier;
       spaceBOQs.push(calc.boq);
     }
+
+    if (isCadPlanActiveInBoq(floor)) {
+      const cad = computeCadFloorQuantities(block.name, floor);
+      const cadBoq = createEmptyBOQ();
+      cadBoq.block10 = cad.block10;
+      cadBoq.block15 = cad.block15;
+      cadBoq.block20 = cad.block20;
+      cadBoq.plaster = cad.plaster;
+      cadBoq.wallPaint = cad.wallPaint;
+      cadBoq.windowsAluminum = cad.windowsAluminum;
+      cadBoq.windowsIron = cad.windowsIron;
+      cadBoq.doorsWood = cad.doorsWood;
+      cadBoq.doorsAluminum = cad.doorsAluminum;
+      cadBoq.doorsIronSingle = cad.doorsIronSingle;
+      cadBoq.doorsIronDouble = cad.doorsIronDouble;
+      if (cad.concreteColumnsM3 > 0) {
+        cadBoq.custom[CAD_CONCRETE_COLUMNS_KEY] = cad.concreteColumnsM3;
+      }
+      spaceBOQs.push(cadBoq);
+      // Avoid double-counting floor area when the floor also has manual survey spaces
+      if (floor.spaces.length === 0 && cad.totalRoomArea > 0) {
+        totalFloorArea += cad.totalRoomArea;
+        totalSpacesCount += cad.roomCount;
+        totalEffectiveRooms += cad.roomCount;
+      }
+    }
   }
 
   const generalWorks = calculateBlockGeneralWorks(block);
@@ -1588,6 +1621,15 @@ export function collectProjectCustomColumns(project: Project): CustomColumnMeta[
     for (const floor of block.floors) {
       for (const sp of floor.spaces) {
         register(sp.customItems);
+      }
+      if (isCadPlanActiveInBoq(floor) && (floor.cadPlan?.columns.length || 0) > 0) {
+        if (!map.has(CAD_CONCRETE_COLUMNS_KEY)) {
+          map.set(CAD_CONCRETE_COLUMNS_KEY, {
+            key: CAD_CONCRETE_COLUMNS_KEY,
+            name: CAD_CONCRETE_COLUMNS_NAME,
+            unit: CAD_CONCRETE_COLUMNS_UNIT,
+          });
+        }
       }
     }
   }

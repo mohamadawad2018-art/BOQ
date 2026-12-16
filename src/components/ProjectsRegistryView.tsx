@@ -79,6 +79,7 @@ export const ProjectsRegistryView: React.FC<ProjectsRegistryViewProps> = ({
         const q = search.trim().toLowerCase();
         return (
           (entry.project.name || '').toLowerCase().includes(q) ||
+          (entry.project.quickMeasureBuildingName || '').toLowerCase().includes(q) ||
           (entry.project.location || '').toLowerCase().includes(q) ||
           (entry.project.date || '').toLowerCase().includes(q)
         );
@@ -228,6 +229,14 @@ export const ProjectsRegistryView: React.FC<ProjectsRegistryViewProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-400">
+                      {project.quickMeasureBuildingName?.trim() && (
+                        <>
+                          <span className="font-semibold text-cyan-300">
+                            البناء: {project.quickMeasureBuildingName.trim()}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                        </>
+                      )}
                       <span>{project.location || 'بدون موقع محدد'}</span>
                       <span aria-hidden="true">·</span>
                       <span className="font-num">{project.date || updatedText}</span>

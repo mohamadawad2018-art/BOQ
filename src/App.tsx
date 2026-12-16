@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronUp,
   Download,
+  DraftingCompass,
   Edit3,
   FileCode2,
   HelpCircle,
@@ -28,6 +29,7 @@ import {
 } from 'lucide-react';
 import { BlockCard } from './components/BlockCard';
 import { BOQSummaryView } from './components/BOQSummaryView';
+import { MiniCadView } from './components/cad/MiniCadView';
 import { HomeLauncherView } from './components/HomeLauncherView';
 import { LiveDateTimeBadge } from './components/LiveDateTimeBadge';
 import { MechanicsSection } from './components/mechanics/MechanicsSection';
@@ -110,6 +112,7 @@ import { normalizeMechanicsState } from './utils/mechanicsDefaults';
 type ActiveTab =
   | 'home'
   | 'survey'
+  | 'cad'
   | 'quick_measure'
   | 'summary'
   | 'pricing'
@@ -549,9 +552,9 @@ export default function App() {
   // =========================================================================
   // RESET & PROJECTS REGISTRY WORKFLOW
   // =========================================================================
-  const handleArchiveAndStartNew = (nextProjectName: string) => {
+  const handleArchiveAndStartNew = (nextProjectName: string, nextBuildingName = '') => {
     const now = new Date().toISOString();
-    const freshProject = createBlankProject(nextProjectName, priceRegistry);
+    const freshProject = createBlankProject(nextProjectName, priceRegistry, nextBuildingName);
 
     setWorkspace((prev) => {
       const updatedProjects = prev.projects.map((p) => {
@@ -573,15 +576,15 @@ export default function App() {
 
     setResetModalOpen(false);
     setActiveTab((prev) => (prev === 'quick_measure' ? 'quick_measure' : 'survey'));
-    if (!nextProjectName.trim()) {
+    if (!nextProjectName.trim() && !nextBuildingName.trim()) {
       setProjectInfoExpanded(true);
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
     showToast('تم حفظ المشروع في «سجل المشاريع» وإنشاء مشروع جديد');
   };
 
-  const handleResetCurrentOnly = () => {
-    const blank = createBlankProject('', priceRegistry);
+  const handleResetCurrentOnly = (nextProjectName = '', nextBuildingName = '') => {
+    const blank = createBlankProject(nextProjectName, priceRegistry, nextBuildingName);
     setWorkspace((prev) => ({
       ...prev,
       projects: prev.projects.map((p) =>
@@ -590,7 +593,9 @@ export default function App() {
     }));
     setResetModalOpen(false);
     setActiveTab((prev) => (prev === 'quick_measure' ? 'quick_measure' : 'survey'));
-    setProjectInfoExpanded(true);
+    if (!nextProjectName.trim() && !nextBuildingName.trim()) {
+      setProjectInfoExpanded(true);
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
     showToast('تم تصفير الملف الحالي لإنشاء مشروع جديد');
   };
@@ -703,9 +708,13 @@ export default function App() {
     }));
   };
 
-  const handleAddBlock = () => {
+  const handleAddBlock = (customName?: string | React.MouseEvent): string => {
     const nextNum = activeProject.blocks.length + 1;
-    const fresh = createNewBlock(`البناء ${nextNum}`);
+    const resolvedName =
+      typeof customName === 'string' && customName.trim()
+        ? customName.trim()
+        : `البناء ${nextNum}`;
+    const fresh = createNewBlock(resolvedName);
     updateActiveProject((proj) => ({
       ...proj,
       blocks: [
@@ -714,6 +723,7 @@ export default function App() {
       ],
     }));
     showToast(`تم فتح ${fresh.name}`);
+    return fresh.id;
   };
 
   const handleFinishAndAddNewBlock = (blockId: string) => {
@@ -1161,6 +1171,13 @@ export default function App() {
     }));
   };
 
+  const handleUpdateQuickMeasureBuildingName = (buildingName: string) => {
+    updateActiveProject((p) => ({
+      ...p,
+      quickMeasureBuildingName: buildingName,
+    }));
+  };
+
   const handleSetMasterUnitPriceLive = (key: string, price: number) => {
     setWorkspace((prev) => {
       const reg = prev.priceRegistry || createDefaultPriceRegistry();
@@ -1422,7 +1439,13 @@ export default function App() {
   }
 
   return (
-    <div className="app-shell-bg min-h-dvh overflow-x-hidden bg-[#0b0f19] text-slate-100 pb-24 md:pb-12">
+    <div
+      className={`app-shell-bg overflow-x-hidden bg-[#0b0f19] text-slate-100 ${
+        activeTab === 'cad'
+          ? 'flex h-dvh flex-col overflow-hidden pb-0'
+          : 'min-h-dvh pb-24 md:pb-12'
+      }`}
+    >
       {/* Centered Logo + Centered Date/Time & Copyright + Left Three-Dots Menu */}
       <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#0b0f19]/92 backdrop-blur-md">
         <div className="border-b border-slate-800/60 bg-[#111827]/70">
@@ -1475,8 +1498,24 @@ export default function App() {
                 />
               </button>
 
-              {/* Left side (RTL end): Three-Dots Menu (السيمات + الملف الشخصي + تصدير Excel) */}
-              <div ref={headerMenuRef} className="relative justify-self-end shrink-0">
+              {/* Left side (RTL end): Quick Measure shortcut + Three-Dots Menu */}
+              <div ref={headerMenuRef} className="relative justify-self-end shrink-0 flex items-center gap-1.5">
+                {activeTab !== 'quick_measure' && (
+                  <button
+                    type="button"
+                    onClick={() => navigateToTab('quick_measure')}
+                    aria-label="القياس الحر"
+                    title="القياس الحر"
+                    className="inline-flex h-11 items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/12 px-2.5 text-xs font-bold text-cyan-200 hover:bg-cyan-500/20 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <img
+                      src="./quick-measure-logo.png"
+                      alt="القياس الحر"
+                      className="h-4 w-4 object-contain"
+                    />
+                    <span className="hidden sm:inline">القياس الحر</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -1653,6 +1692,25 @@ export default function App() {
                       <span>تصدير ملف Excel</span>
                     </button>
 
+                    {/* 3b. الحاسبة */}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setHeaderMenuOpen(false);
+                        setThemesMenuOpen(false);
+                        setCalculatorOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-bold text-slate-100 hover:bg-slate-800/80 transition-colors"
+                    >
+                      <img
+                        src="./calculator-logo.png"
+                        alt="الحاسبة"
+                        className="h-4 w-4 object-contain"
+                      />
+                      <span>الحاسبة</span>
+                    </button>
+
                     {/* 4. كلمات السر */}
                     <button
                       type="button"
@@ -1683,12 +1741,24 @@ export default function App() {
               </div>
             </div>
 
-            {/* Centered Date, Time & Copyright notice right below the Logo */}
+            {/* Centered Date, Time, Active Building & Copyright notice right below the Logo */}
             <div className="mt-1.5 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-center">
+              {(activeProject.quickMeasureBuildingName?.trim() ||
+                activeProject.blocks[0]?.name?.trim()) && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300 leading-tight">
+                  <Building2 className="h-3 w-3 shrink-0" />
+                  <span className="truncate max-w-[180px]">
+                    {activeProject.quickMeasureBuildingName?.trim() ||
+                      activeProject.blocks.map((b) => b.name).join('، ')}
+                  </span>
+                </span>
+              )}
               <LiveDateTimeBadge compact />
-              <span className="text-[11px] font-medium text-cyan-400/90 leading-tight">
-                {accessState.ownerSignature}
-              </span>
+              {activeTab !== 'cad' && (
+                <span className="text-[11px] font-medium text-cyan-400/90 leading-tight">
+                  {accessState.ownerSignature}
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -1722,6 +1792,18 @@ export default function App() {
               className="h-4 w-4 object-contain"
             />
             <span>المسح الميداني</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => navigateToTab('cad')}
+            className={`inline-flex items-center gap-1.5 py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+              activeTab === 'cad'
+                ? 'border-cyan-400 text-cyan-300 font-bold'
+                : 'border-transparent text-slate-400 hover:text-slate-100'
+            }`}
+          >
+            <DraftingCompass className="h-4 w-4 text-cyan-400" />
+            <span>دفتر الرسم (CAD)</span>
           </button>
           <button
             type="button"
@@ -1780,7 +1862,13 @@ export default function App() {
       </header>
 
       {/* Main Content Container */}
-      <main className="mx-auto max-w-7xl px-3 sm:px-6 pt-3.5 sm:pt-5 space-y-4 sm:space-y-5">
+      <main
+        className={
+          activeTab === 'cad'
+            ? 'flex-1 min-h-0 w-full overflow-hidden'
+            : 'mx-auto max-w-7xl px-3 sm:px-6 pt-3.5 sm:pt-5 space-y-4 sm:space-y-5'
+        }
+      >
         {/* Startup Greeting Banner: بسم الله الرحمن الرحيم + مرحبا م. فلان الفلاني */}
         {showWelcomeBanner && (
           <section className="rounded-2xl bg-[#111827] border border-emerald-500/35 px-4 py-3 flex items-center justify-between gap-3 shadow-[0_0_24px_-14px_rgba(16,185,129,0.45)]">
@@ -1849,6 +1937,15 @@ export default function App() {
                     )}
                   </div>
                   <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-slate-400">
+                    {activeTab === 'quick_measure' &&
+                      activeProject.quickMeasureBuildingName?.trim() && (
+                        <>
+                          <span className="font-semibold text-cyan-300">
+                            البناء: {activeProject.quickMeasureBuildingName.trim()}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                        </>
+                      )}
                     <span>{activeProject.location.trim() || 'بدون موقع'}</span>
                     <span aria-hidden="true">·</span>
                     <span className="font-num">{activeProject.date}</span>
@@ -2042,6 +2139,18 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'cad' && (
+          <MiniCadView
+            project={activeProject}
+            ownerSignature={accessState.ownerSignature}
+            onUpdateBlock={handleUpdateBlock}
+            onAddBlock={handleAddBlock}
+            onOpenQuickMeasure={() => navigateToTab('quick_measure')}
+            onExportExcel={() => void handleExportProjectExcel(activeProject)}
+            onNotify={showToast}
+          />
+        )}
+
         {activeTab === 'survey' && (
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2">
@@ -2135,6 +2244,7 @@ export default function App() {
             project={activeProject}
             effectiveUnitPrices={effectiveUnitPrices}
             onUpdateQuickMeasureItems={handleUpdateQuickMeasureItems}
+            onUpdateBuildingName={handleUpdateQuickMeasureBuildingName}
             onSetUnitPrice={handleSetProjectUnitPriceLive}
             onExportExcel={() => void handleExportProjectExcel(activeProject)}
             onNavigateToSummary={() => navigateToTab('summary')}
@@ -2174,6 +2284,7 @@ export default function App() {
         {activeTab === 'mechanics' && (
           <MechanicsSection
             state={normalizeMechanicsState(workspace.mechanics)}
+            ownerSignature={accessState.ownerSignature}
             onChangeState={(nextMechanics) =>
               setWorkspace((prev) => ({ ...prev, mechanics: nextMechanics }))
             }
@@ -2221,106 +2332,102 @@ export default function App() {
         )}
 
         {/* Intellectual Property, Version & Offline Attribution Footer */}
-        <footer className="pt-4 pb-2 border-t border-slate-800/70 text-center space-y-1">
-          <p className="text-[11px] font-medium text-slate-500">
-            {accessState.ownerSignature}
-          </p>
-          <p className="font-num text-[11px] font-semibold text-slate-400">
-            الإصدار v{APP_OFFLINE_VERSION} · أوفلاين 100%
-          </p>
-        </footer>
+        {activeTab !== 'cad' && (
+          <footer className="pt-4 pb-2 border-t border-slate-800/70 text-center space-y-1">
+            <p className="text-[11px] font-medium text-slate-500">
+              {accessState.ownerSignature}
+            </p>
+            <p className="font-num text-[11px] font-semibold text-slate-400">
+              الإصدار v{APP_OFFLINE_VERSION} · أوفلاين 100%
+            </p>
+          </footer>
+        )}
       </main>
 
-      {/* Mobile Bottom Navigation Bar (5 clean spacious items) */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-slate-800/90 bg-[#0b0f19]/95 backdrop-blur-md pb-safe">
-        <div className="grid grid-cols-5 h-16 px-1.5 gap-1 items-center">
-          <button
-            type="button"
-            onClick={() => navigateToTab('home')}
-            className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-1 transition-colors ${
-              activeTab === 'home'
-                ? 'bg-emerald-500/15 text-emerald-300'
-                : 'text-slate-300'
-            }`}
-          >
-            <Home className="h-5 w-5" />
-            <span className="text-[10px] font-bold">الرئيسية</span>
-          </button>
+      {/* Mobile Bottom Navigation Bar (hidden in Mini-CAD mode so the drawing toolbar owns the thumb zone) */}
+      {activeTab !== 'cad' && (
+        <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-slate-800/90 bg-[#0b0f19]/95 backdrop-blur-md pb-safe">
+          <div className="grid grid-cols-5 h-16 px-1.5 gap-1 items-center">
+            <button
+              type="button"
+              onClick={() => navigateToTab('home')}
+              className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-1 transition-colors ${
+                activeTab === 'home'
+                  ? 'bg-emerald-500/15 text-emerald-300'
+                  : 'text-slate-300'
+              }`}
+            >
+              <Home className="h-5 w-5" />
+              <span className="text-[10px] font-bold">الرئيسية</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => navigateToTab('survey')}
-            className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-1 transition-colors ${
-              activeTab === 'survey'
-                ? 'bg-emerald-500/12 text-emerald-400'
-                : 'text-slate-400'
-            }`}
-          >
-            <img
-              src="./survey-logo.png"
-              alt="المسح الميداني"
-              className="h-5 w-5 object-contain"
-            />
-            <span className="text-[10px] font-semibold">المسح</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => navigateToTab('survey')}
+              className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-1 transition-colors ${
+                activeTab === 'survey'
+                  ? 'bg-emerald-500/12 text-emerald-400'
+                  : 'text-slate-400'
+              }`}
+            >
+              <img
+                src="./survey-logo.png"
+                alt="المسح الميداني"
+                className="h-5 w-5 object-contain"
+              />
+              <span className="text-[10px] font-semibold">المسح</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => navigateToTab('quick_measure')}
-            className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-1 transition-colors ${
-              activeTab === 'quick_measure'
-                ? 'bg-emerald-500/12 text-emerald-400'
-                : 'text-slate-400'
-            }`}
-          >
-            <img
-              src="./quick-measure-logo.png"
-              alt="القياس الحر"
-              className="h-5 w-5 object-contain"
-            />
-            <span className="text-[10px] font-semibold truncate max-w-full">
-              القياس الحر
-              {(activeProject.quickMeasureItems?.length || 0) > 0
-                ? ` (${activeProject.quickMeasureItems?.length})`
-                : ''}
-            </span>
-          </button>
+            <button
+              type="button"
+              onClick={() => navigateToTab('cad')}
+              className="flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-1 transition-colors text-cyan-300 hover:bg-cyan-500/10"
+            >
+              <DraftingCompass className="h-5 w-5" />
+              <span className="text-[10px] font-bold">الرسم</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => navigateToTab('summary')}
-            className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-1 transition-colors ${
-              activeTab === 'summary'
-                ? 'bg-emerald-500/12 text-emerald-400'
-                : 'text-slate-400'
-            }`}
-          >
-            <img
-              src="./summary-logo.png"
-              alt="ملخص الكميات"
-              className="h-5 w-5 object-contain"
-            />
-            <span className="text-[10px] font-semibold">الكميات</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => navigateToTab('quick_measure')}
+              className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-1 transition-colors ${
+                activeTab === 'quick_measure'
+                  ? 'bg-emerald-500/12 text-emerald-400'
+                  : 'text-slate-400'
+              }`}
+            >
+              <img
+                src="./quick-measure-logo.png"
+                alt="القياس الحر"
+                className="h-5 w-5 object-contain"
+              />
+              <span className="text-[10px] font-semibold truncate max-w-full">
+                القياس الحر
+                {(activeProject.quickMeasureItems?.length || 0) > 0
+                  ? ` (${activeProject.quickMeasureItems?.length})`
+                  : ''}
+              </span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setCalculatorOpen((v) => !v)}
-            className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-1 transition-colors ${
-              calculatorOpen
-                ? 'bg-emerald-500/15 text-emerald-400'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <img
-              src="./calculator-logo.png"
-              alt="الحاسبة"
-              className="h-5 w-5 object-contain"
-            />
-            <span className="text-[10px] font-semibold">الحاسبة</span>
-          </button>
-        </div>
-      </nav>
+            <button
+              type="button"
+              onClick={() => navigateToTab('summary')}
+              className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-1 transition-colors ${
+                activeTab === 'summary'
+                  ? 'bg-emerald-500/12 text-emerald-400'
+                  : 'text-slate-400'
+              }`}
+            >
+              <img
+                src="./summary-logo.png"
+                alt="ملخص الكميات"
+                className="h-5 w-5 object-contain"
+              />
+              <span className="text-[10px] font-semibold">الكميات</span>
+            </button>
+          </div>
+        </nav>
+      )}
 
       {/* Safe Archive & Reset Modal */}
       <ResetProjectModal

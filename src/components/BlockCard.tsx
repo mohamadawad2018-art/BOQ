@@ -8,6 +8,7 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Copy,
+  CopyPlus,
   Edit3,
   FileSpreadsheet,
   Layers,
@@ -36,6 +37,12 @@ import { CustomItemsSection } from './CustomItemsSection';
 import { FieldPhotosSection } from './FieldPhotosSection';
 import { NumericInput } from './NumericInput';
 import { SpaceEditorCard } from './SpaceEditorCard';
+import {
+  cloneFloorToTarget,
+  formatFloorMatchLabel,
+  getFloorHeight,
+  markFloorModified,
+} from '../utils/cadGeometry';
 
 interface BlockCardProps {
   block: Block;
@@ -286,6 +293,7 @@ export const BlockCard: React.FC<BlockCardProps> = ({
     const newFloor: Floor = {
       id: createId('flr'),
       name: finalName,
+      height: 3.0,
       spaces: [],
     };
     const sortedFloors = sortFloorsArchitecturally([...block.floors, newFloor]);
@@ -297,6 +305,26 @@ export const BlockCard: React.FC<BlockCardProps> = ({
   const renameFloor = (floorId: string, name: string) => {
     updateBlock({
       floors: block.floors.map((f) => (f.id === floorId ? { ...f, name } : f)),
+    });
+  };
+
+  const updateFloorHeight = (floorId: string, height: number) => {
+    const safeH = Number.isFinite(height) && height > 0 ? Math.round(height * 100) / 100 : 3.0;
+    updateBlock({
+      floors: block.floors.map((f) =>
+        f.id === floorId ? markFloorModified({ ...f, height: safeH }) : f
+      ),
+    });
+  };
+
+  const matchFloorFromSource = (targetFloorId: string, sourceFloorId: string) => {
+    if (!sourceFloorId || sourceFloorId === targetFloorId) return;
+    const source = block.floors.find((f) => f.id === sourceFloorId);
+    const target = block.floors.find((f) => f.id === targetFloorId);
+    if (!source || !target) return;
+    const matched = cloneFloorToTarget(source, target, { copySpaces: true, copyCad: true });
+    updateBlock({
+      floors: block.floors.map((f) => (f.id === targetFloorId ? matched : f)),
     });
   };
 
@@ -319,6 +347,7 @@ export const BlockCard: React.FC<BlockCardProps> = ({
       floorToUse = {
         id: createId('flr'),
         name: 'طابق أرضي',
+        height: 3.0,
         spaces: [],
       };
       floors = [floorToUse];
@@ -334,7 +363,7 @@ export const BlockCard: React.FC<BlockCardProps> = ({
     updateBlock({
       isClosed: false,
       floors: floors.map((f) =>
-        f.id === floorToUse.id ? { ...f, spaces: [...f.spaces, newSpace] } : f
+        f.id === floorToUse.id ? markFloorModified({ ...f, spaces: [...f.spaces, newSpace] }) : f
       ),
     });
   };
@@ -343,10 +372,10 @@ export const BlockCard: React.FC<BlockCardProps> = ({
     updateBlock({
       floors: block.floors.map((f) =>
         f.id === floorId
-          ? {
+          ? markFloorModified({
               ...f,
               spaces: f.spaces.map((s) => (s.id === updatedSpace.id ? updatedSpace : s)),
-            }
+            })
           : f
       ),
     });
@@ -366,7 +395,7 @@ export const BlockCard: React.FC<BlockCardProps> = ({
         const idx = f.spaces.findIndex((s) => s.id === source.id);
         const nextSpaces = [...f.spaces];
         nextSpaces.splice(idx + 1, 0, cloned);
-        return { ...f, spaces: nextSpaces };
+        return markFloorModified({ ...f, spaces: nextSpaces });
       }),
     });
   };
@@ -621,18 +650,27 @@ export const BlockCard: React.FC<BlockCardProps> = ({
             <Layers className="h-4 w-4 text-cyan-400 shrink-0" />
             {block.floors.map((floor) => {
               const isSelected = effectiveActiveFloor?.id === floor.id;
+              const matchTxt = formatFloorMatchLabel(floor);
               return (
                 <button
                   key={floor.id}
                   type="button"
+                  title={matchTxt || undefined}
                   onClick={() => setActiveFloorId(floor.id)}
-                  className={`min-h-[38px] px-3 py-1 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 ${
+                  className={`inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 ${
                     isSelected
                       ? 'bg-cyan-500/15 border-cyan-400/60 text-cyan-300'
                       : 'bg-[#111827] border-slate-800 text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  {floor.name} ({floor.spaces.length})
+                  <span>{floor.name} ({floor.spaces.length})</span>
+                  {matchTxt && (
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        floor.matchInfo?.isModified ? 'bg-amber-400' : 'bg-emerald-400'
+                      }`}
+                    />
+                  )}
                 </button>
               );
             })}
@@ -735,9 +773,25 @@ export const BlockCard: React.FC<BlockCardProps> = ({
           </div>
         )}
 
+        {effectiveActiveFloor?.matchInfo && (
+          <div className="flex flex-wrap items-center gap-x-2 text-[11px] font-semibold">
+            <span
+              className={
+                effectiveActiveFloor.matchInfo.isModified ? 'text-amber-300' : 'text-emerald-300'
+              }
+            >
+              {formatFloorMatchLabel(effectiveActiveFloor)}
+            </span>
+            <span className="text-slate-600" aria-hidden="true">·</span>
+            <span className="font-num text-slate-400">
+              الارتفاع: {formatNum(getFloorHeight(effectiveActiveFloor))} م
+            </span>
+          </div>
+        )}
+
         {showFloorEdit && effectiveActiveFloor && (
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/70">
-            <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+            <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[200px]">
               <span className="text-[11px] font-semibold text-cyan-300 whitespace-nowrap">
                 اسم الطابق:
               </span>
@@ -747,8 +801,51 @@ export const BlockCard: React.FC<BlockCardProps> = ({
                 onChange={(e) => renameFloor(effectiveActiveFloor.id, e.target.value)}
                 aria-label="تعديل اسم الطابق"
                 placeholder="اكتب اسم الطابق..."
-                className="flex-1 min-h-[38px] rounded-lg bg-[#0b0f19] border border-slate-700 px-3 text-xs font-medium text-slate-200 focus:border-cyan-400/60 outline-none"
+                className="flex-1 min-w-[130px] min-h-[38px] rounded-lg bg-[#0b0f19] border border-slate-700 px-3 text-xs font-medium text-slate-200 focus:border-cyan-400/60 outline-none"
               />
+              <label className="inline-flex items-center gap-1.5 min-h-[38px] rounded-lg bg-[#0b0f19] border border-slate-700 px-2.5 text-[11px] font-semibold text-slate-300">
+                <span>الارتفاع:</span>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="1"
+                  max="20"
+                  aria-label="ارتفاع الطابق بالمتر"
+                  value={getFloorHeight(effectiveActiveFloor)}
+                  onChange={(e) =>
+                    updateFloorHeight(effectiveActiveFloor.id, parseFloat(e.target.value))
+                  }
+                  className="font-num w-14 bg-transparent text-center font-bold text-emerald-300 outline-none"
+                />
+                <span className="text-slate-500">م</span>
+              </label>
+              {block.floors.length > 1 && (
+                <label className="inline-flex items-center gap-1.5 min-h-[38px] rounded-lg bg-cyan-500/10 border border-cyan-500/35 px-2.5 text-[11px] font-bold text-cyan-200">
+                  <CopyPlus className="h-3.5 w-3.5 shrink-0" />
+                  <select
+                    aria-label="مطابقة من طابق آخر"
+                    defaultValue=""
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        matchFloorFromSource(effectiveActiveFloor.id, e.target.value);
+                        e.target.value = '';
+                      }
+                    }}
+                    className="bg-transparent text-[11px] font-bold text-cyan-200 outline-none"
+                  >
+                    <option value="" className="bg-[#0b0f19] text-slate-300">
+                      مطابقة من طابق...
+                    </option>
+                    {block.floors
+                      .filter((f) => f.id !== effectiveActiveFloor.id)
+                      .map((f) => (
+                        <option key={f.id} value={f.id} className="bg-[#0b0f19] text-slate-100">
+                          نسخ من {f.name}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+              )}
               <span className="text-xs text-slate-400 whitespace-nowrap">
                 <strong className="font-num text-cyan-300">{formatNum(activeFloorArea)}</strong> م²
               </span>

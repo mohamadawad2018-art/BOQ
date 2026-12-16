@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Building2,
   Check,
   ChevronDown,
   ChevronUp,
@@ -52,6 +53,7 @@ interface QuickMeasureBarProps {
   effectiveUnitPrices: Record<string, number>;
   onClose?: () => void;
   onUpdateQuickMeasureItems: (nextItems: QuickMeasureItem[]) => void;
+  onUpdateBuildingName: (buildingName: string) => void;
   onSetUnitPrice: (itemKey: string, price: number) => void;
   onExportExcel: () => void;
   onNavigateToSummary?: () => void;
@@ -90,6 +92,7 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
   project,
   effectiveUnitPrices,
   onUpdateQuickMeasureItems,
+  onUpdateBuildingName,
   onSetUnitPrice,
   onExportExcel,
   onNavigateToSummary,
@@ -100,6 +103,45 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
   const [expandedSavedId, setExpandedSavedId] = useState<string | null>(null);
   const [openElementId, setOpenElementId] = useState<string | null>(null);
   const [showAddNewForm, setShowAddNewForm] = useState(false);
+
+  const floorAssignOptions = useMemo(() => {
+    const out: Array<{
+      floorId: string;
+      floorName: string;
+      displayLabel: string;
+      spaces: Array<{ id: string; name: string }>;
+    }> = [];
+    for (const block of project.blocks) {
+      for (const floor of block.floors) {
+        const spaces: Array<{ id: string; name: string }> = [
+          ...floor.spaces.map((sp) => ({ id: sp.id, name: sp.name })),
+          ...(floor.cadPlan?.rooms || []).map((rm) => ({
+            id: rm.id,
+            name: `${rm.code} - ${rm.label}`,
+          })),
+        ];
+        out.push({
+          floorId: floor.id,
+          floorName: floor.name,
+          displayLabel: project.blocks.length > 1 ? `${block.name} / ${floor.name}` : floor.name,
+          spaces,
+        });
+      }
+    }
+    return out;
+  }, [project.blocks]);
+  const [buildingFieldDismissed, setBuildingFieldDismissed] = useState(false);
+  const buildingInputRef = useRef<HTMLInputElement | null>(null);
+
+  const buildingName = project.quickMeasureBuildingName || '';
+  const showBuildingField = !buildingFieldDismissed || buildingName.trim().length > 0;
+
+  useEffect(() => {
+    setBuildingFieldDismissed(false);
+    setActiveItemId(null);
+    setExpandedSavedId(null);
+    setOpenElementId(null);
+  }, [project.id]);
 
   // Add New Custom Item Form State
   const [newName, setNewName] = useState('');
@@ -460,6 +502,12 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
                       <span className="hidden sm:inline font-num text-[11px] text-slate-400 truncate">
                         {formatElementDimensionSummary(item.calcMethod, el)}
                       </span>
+                      {el.floorName?.trim() && (
+                        <span className="text-[10px] font-semibold text-cyan-300 truncate">
+                          · {el.floorName}
+                          {el.spaceName?.trim() ? ` / ${el.spaceName}` : ''}
+                        </span>
+                      )}
                     </div>
 
                     <div className="font-num text-xs font-bold text-emerald-300 px-2 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 shrink-0">
@@ -577,6 +625,72 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {floorAssignOptions.length > 0 && (() => {
+                  const matchedFloor = floorAssignOptions.find(
+                    (f) => f.floorId === el.floorId || (!el.floorId && f.floorName === el.floorName)
+                  );
+                  return (
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      <label className="inline-flex items-center gap-1.5 text-slate-400">
+                        <span className="font-semibold">الطابق:</span>
+                        <select
+                          value={matchedFloor?.floorId || ''}
+                          onChange={(e) => {
+                            const chosen = floorAssignOptions.find((f) => f.floorId === e.target.value);
+                            if (!chosen) {
+                              updateElement(item, el.id, {
+                                floorId: undefined,
+                                floorName: undefined,
+                                spaceId: undefined,
+                                spaceName: undefined,
+                              });
+                            } else {
+                              updateElement(item, el.id, {
+                                floorId: chosen.floorId,
+                                floorName: chosen.displayLabel,
+                                spaceId: undefined,
+                                spaceName: undefined,
+                              });
+                            }
+                          }}
+                          className="min-h-[34px] rounded-lg border border-slate-700/80 bg-[#0b0f19] px-2 text-xs font-semibold text-cyan-200 outline-none focus:border-cyan-400"
+                        >
+                          <option value="">عام / غير محدد</option>
+                          {floorAssignOptions.map((f) => (
+                            <option key={f.floorId} value={f.floorId}>
+                              {f.displayLabel}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      {matchedFloor && matchedFloor.spaces.length > 0 && (
+                        <label className="inline-flex items-center gap-1.5 text-slate-400">
+                          <span className="font-semibold">الفراغ:</span>
+                          <select
+                            value={el.spaceId || ''}
+                            onChange={(e) => {
+                              const sp = matchedFloor.spaces.find((s) => s.id === e.target.value);
+                              updateElement(item, el.id, {
+                                spaceId: sp?.id,
+                                spaceName: sp?.name,
+                              });
+                            }}
+                            className="min-h-[34px] rounded-lg border border-slate-700/80 bg-[#0b0f19] px-2 text-xs font-semibold text-slate-100 outline-none focus:border-cyan-400"
+                          >
+                            <option value="">— كل الطابق —</option>
+                            {matchedFloor.spaces.map((sp) => (
+                              <option key={sp.id} value={sp.id}>
+                                {sp.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {el.calcMode === 'direct' || item.calcMethod === 'direct' ? (
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -864,6 +978,67 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
             )}
           </div>
         </div>
+
+        {/* Optional & Removable Building Name Field (prevents mixing up buildings in Quick Measure) */}
+        {showBuildingField ? (
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-xl border border-cyan-500/25 bg-[#0b0f19]/90 px-3 py-2">
+            <div className="flex items-center gap-2 shrink-0 text-xs font-bold text-cyan-300">
+              <Building2 className="h-4 w-4 text-cyan-400 shrink-0" />
+              <span>اسم البناء (اختياري):</span>
+            </div>
+            <div className="relative flex-1 min-w-0">
+              <input
+                ref={buildingInputRef}
+                type="text"
+                value={buildingName}
+                onChange={(e) => onUpdateBuildingName(e.target.value)}
+                placeholder="مثال: مبنى الإدارة / الكتلة الشرقية / الطابق الثاني..."
+                className="w-full min-h-[38px] rounded-lg border border-slate-700/80 bg-[#111827] pr-3 pl-8 text-xs sm:text-sm font-semibold text-slate-100 placeholder:text-slate-500 focus:border-cyan-400/75 outline-none"
+              />
+              {buildingName && (
+                <button
+                  type="button"
+                  onClick={() => onUpdateBuildingName('')}
+                  aria-label="مسح النص"
+                  title="مسح النص"
+                  className="absolute left-1.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 hover:text-slate-100"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const hadName = buildingName.trim().length > 0;
+                onUpdateBuildingName('');
+                setBuildingFieldDismissed(true);
+                if (hadName) {
+                  onNotify?.('تم حذف اسم البناء من القياس الحر');
+                }
+              }}
+              className="inline-flex items-center justify-center gap-1.5 min-h-[38px] rounded-lg border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 px-3 text-xs font-bold text-rose-300 transition-colors whitespace-nowrap shrink-0"
+              title="حذف خانة اسم البناء"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>{buildingName.trim() ? 'حذف الاسم' : 'حذف الخانة'}</span>
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center justify-start">
+            <button
+              type="button"
+              onClick={() => {
+                setBuildingFieldDismissed(false);
+                window.requestAnimationFrame(() => buildingInputRef.current?.focus());
+              }}
+              className="inline-flex items-center gap-1.5 min-h-[34px] rounded-lg border border-dashed border-cyan-500/35 bg-cyan-500/[0.05] hover:bg-cyan-500/12 px-3 text-[11px] font-bold text-cyan-300 transition-colors"
+            >
+              <Building2 className="h-3.5 w-3.5" />
+              <span>+ إضافة اسم بناء (اختياري)</span>
+            </button>
+          </div>
+        )}
 
         {/* Instant Search Results */}
         {searchQuery.trim() && (
@@ -1392,10 +1567,11 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
       {items.length > 0 && (
         <section className="rounded-2xl bg-[#111827] border border-emerald-500/35 overflow-hidden shadow-[0_0_26px_-14px_rgba(16,185,129,0.45)]">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3 bg-[#0b0f19]/60">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Table2 className="h-4 w-4 text-emerald-400" />
               <h2 className="text-sm sm:text-base font-bold text-slate-100">
                 ملخص القياس الحر الشامل
+                {buildingName.trim() ? ` — البناء: ${buildingName.trim()}` : ''}
               </h2>
             </div>
             <span className="font-num text-xs font-bold text-emerald-300">

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { DraftingCompass, X } from 'lucide-react';
 import type { ResumableMainTab } from '../services/sessionResumeService';
 
 interface HomeLauncherViewProps {
@@ -76,6 +76,15 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
       accent: 'emerald',
       imageSrc: './survey-logo.png',
       onClick: () => onSelectTab('survey'),
+    },
+    {
+      id: 'cad',
+      title: 'دفتر الرسم (Mini-CAD)',
+      description:
+        'رسم مخططات الطوابق موقعياً بجدران وأعمدة مهشّرة وفتحات وأبعاد مع ترقيم تلقائي للفراغات، مطابقة الطوابق، وتصدير PNG و AutoCAD DXF أوفلاين.',
+      accent: 'cyan',
+      icon: DraftingCompass,
+      onClick: () => onSelectTab('cad'),
     },
     {
       id: 'quick_measure',

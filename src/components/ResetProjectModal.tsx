@@ -7,8 +7,8 @@ interface ResetProjectModalProps {
   open: boolean;
   currentProject: Project;
   onClose: () => void;
-  onArchiveAndStartNew: (nextProjectName: string) => void;
-  onResetCurrentOnly: () => void;
+  onArchiveAndStartNew: (nextProjectName: string, nextBuildingName: string) => void;
+  onResetCurrentOnly: (nextProjectName?: string, nextBuildingName?: string) => void;
 }
 
 export const ResetProjectModal: React.FC<ResetProjectModalProps> = ({
@@ -19,6 +19,7 @@ export const ResetProjectModal: React.FC<ResetProjectModalProps> = ({
   onResetCurrentOnly,
 }) => {
   const [nextName, setNextName] = useState('');
+  const [nextBuildingName, setNextBuildingName] = useState('');
   const [confirmWipe, setConfirmWipe] = useState(false);
 
   useEffect(() => {
@@ -39,14 +40,16 @@ export const ResetProjectModal: React.FC<ResetProjectModalProps> = ({
   };
 
   const handleArchiveConfirm = () => {
-    onArchiveAndStartNew(nextName.trim());
+    onArchiveAndStartNew(nextName.trim(), nextBuildingName.trim());
     setNextName('');
+    setNextBuildingName('');
     setConfirmWipe(false);
   };
 
   const handleWipeExecute = () => {
-    onResetCurrentOnly();
+    onResetCurrentOnly(nextName.trim(), nextBuildingName.trim());
     setNextName('');
+    setNextBuildingName('');
     setConfirmWipe(false);
   };
 
@@ -172,18 +175,58 @@ export const ResetProjectModal: React.FC<ResetProjectModalProps> = ({
               </div>
             </div>
 
-            {/* Optional Name for the Fresh Project */}
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-slate-300">
-                اسم المشروع الجديد (اختياري)
-              </label>
-              <input
-                type="text"
-                value={nextName}
-                onChange={(e) => setNextName(e.target.value)}
-                placeholder="مثال: مشروع تأهيل مدرسة الأمل..."
-                className="w-full min-h-[44px] rounded-xl bg-[#0b0f19] border border-slate-700/80 px-3.5 text-sm text-slate-100 placeholder:text-slate-600 focus:border-emerald-400/70 focus:ring-2 focus:ring-emerald-500/20 outline-none"
-              />
+            {/* Optional Name & Building Name for the Fresh Project */}
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-slate-300">
+                  اسم المشروع الجديد (اختياري)
+                </label>
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={nextName}
+                    onChange={(e) => setNextName(e.target.value)}
+                    placeholder="مثال: مشروع تأهيل مدرسة الأمل..."
+                    className="w-full min-h-[44px] rounded-xl bg-[#0b0f19] border border-slate-700/80 pr-3.5 pl-10 text-sm text-slate-100 placeholder:text-slate-600 focus:border-emerald-400/70 focus:ring-2 focus:ring-emerald-500/20 outline-none"
+                  />
+                  {nextName.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setNextName('')}
+                      title="حذف اسم المشروع"
+                      aria-label="حذف اسم المشروع"
+                      className="absolute left-2 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-rose-400 hover:bg-rose-500/15 transition-colors"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-slate-300">
+                    اسم البناء (اختياري — للقياس الحر والمسح)
+                  </label>
+                  {nextBuildingName.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setNextBuildingName('')}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-300 hover:text-rose-200 transition-colors"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      <span>حذف</span>
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  value={nextBuildingName}
+                  onChange={(e) => setNextBuildingName(e.target.value)}
+                  placeholder="مثال: مبنى الإدارة / الكتلة الشرقية..."
+                  className="w-full min-h-[44px] rounded-xl bg-[#0b0f19] border border-slate-700/80 px-3.5 text-sm text-slate-100 placeholder:text-slate-600 focus:border-cyan-400/70 focus:ring-2 focus:ring-cyan-500/20 outline-none"
+                />
+              </div>
             </div>
 
             {/* Recommended Safe Choice vs Wipe Choice (with 2-step confirmation) */}

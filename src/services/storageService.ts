@@ -207,19 +207,25 @@ export function createDefaultPriceRegistry(): MasterPriceRegistry {
   };
 }
 
-export function createBlankProject(name = '', priceRegistry?: MasterPriceRegistry): Project {
+export function createBlankProject(
+  name = '',
+  priceRegistry?: MasterPriceRegistry,
+  buildingName = ''
+): Project {
   const today = new Date().toISOString().slice(0, 10);
+  const cleanBuildingName = buildingName.trim();
   return {
     id: createId('prj'),
     name,
     location: '',
     date: today,
     generalNotes: '',
-    blocks: [createNewBlock('البناء 1')],
+    blocks: [createNewBlock(cleanBuildingName || 'البناء 1')],
     unitPrices: priceRegistry?.pinnedForAllProjects ? { ...priceRegistry.unitPrices } : {},
     currency: priceRegistry?.currency || 'USD',
     status: 'active',
     quickMeasureItems: [],
+    quickMeasureBuildingName: cleanBuildingName,
     updatedAt: new Date().toISOString(),
   };
 }
@@ -349,6 +355,8 @@ class StorageService {
         blocks: Array.isArray(p.blocks) ? p.blocks : [],
         unitPrices: p.unitPrices && typeof p.unitPrices === 'object' ? p.unitPrices : {},
         quickMeasureItems: Array.isArray(p.quickMeasureItems) ? p.quickMeasureItems : [],
+        quickMeasureBuildingName:
+          typeof p.quickMeasureBuildingName === 'string' ? p.quickMeasureBuildingName : '',
       })),
       activeProjectId: validActiveId,
       trash: Array.isArray(raw.trash) ? raw.trash : [],

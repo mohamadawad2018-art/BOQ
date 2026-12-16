@@ -34,11 +34,17 @@ const SUB_TABS: { id: MechanicsSubTab; label: string }[] = [
 
 interface Props {
   state: MechanicsState;
+  ownerSignature?: string;
   onChangeState: (next: MechanicsState) => void;
   onNotify?: (message: string) => void;
 }
 
-export const MechanicsSection: React.FC<Props> = ({ state, onChangeState, onNotify }) => {
+export const MechanicsSection: React.FC<Props> = ({
+  state,
+  ownerSignature,
+  onChangeState,
+  onNotify,
+}) => {
   const [subTab, setSubTab] = useState<MechanicsSubTab>(
     () => loadUiResumeState().mechanicsSubTab || 'hvac'
   );
@@ -61,7 +67,7 @@ export const MechanicsSection: React.FC<Props> = ({ state, onChangeState, onNoti
 
     try {
       setExportStatus('generating');
-      await exportMechanicsReportToExcel(state);
+      await exportMechanicsReportToExcel(state, ownerSignature);
       setExportStatus('done');
       onNotify?.('تم إنشاء التقرير');
       window.setTimeout(() => {

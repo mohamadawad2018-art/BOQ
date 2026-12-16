@@ -9,6 +9,8 @@ import {
 } from '../utils/mechanicsDefaults';
 import { calculateAllMechanics } from '../utils/mechanicsCalculations';
 import { downloadXlsxBufferOffline } from '../utils/mobileDownload';
+import { DEFAULT_OWNER_SIGNATURE } from './firebaseService';
+import { protectExcelJsWorkbookCopyright } from '../utils/excelProtection';
 
 const CURRENCY_FMT = '$#,##0.00';
 const NUM_FMT = '#,##0.##';
@@ -162,14 +164,35 @@ function colLetter(colIdx1Based: number): string {
   return s;
 }
 
-export async function buildMechanicsWorkbook(state: MechanicsState): Promise<ExcelJS.Workbook> {
+function appendMechanicsCopyrightRow(
+  ws: ExcelJS.Worksheet,
+  colCount: number,
+  cleanSignature: string
+): void {
+  const rowIdx = Math.max(ws.actualRowCount || 0, ws.rowCount || 0) + 2;
+  ws.mergeCells(rowIdx, 1, rowIdx, colCount);
+  const cell = ws.getCell(rowIdx, 1);
+  cell.value = `حقوق الملكية والبرمجة: ${cleanSignature}`;
+  cell.font = { name: 'Arial', size: 9, bold: true, color: { argb: 'FF64748B' } };
+  cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+  cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+  cell.border = BORDER_THIN;
+  ws.getRow(rowIdx).height = 24;
+}
+
+export async function buildMechanicsWorkbook(
+  state: MechanicsState,
+  ownerSignature: string = DEFAULT_OWNER_SIGNATURE
+): Promise<ExcelJS.Workbook> {
+  const cleanSignature = ownerSignature.trim() || DEFAULT_OWNER_SIGNATURE;
   const calc = calculateAllMechanics(state);
   if (!calc.totals.hasAnyEnteredRows) {
     throw new Error('لا توجد بيانات للتصدير');
   }
 
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'قسم الميكانيك';
+  wb.creator = cleanSignature;
+  wb.company = cleanSignature;
   wb.created = new Date();
   wb.calcProperties = { fullCalcOnLoad: true };
 
@@ -1790,11 +1813,18 @@ export async function buildMechanicsWorkbook(state: MechanicsState): Promise<Exc
     styleCell(wsReport.getCell(r, 4), 'calc', CURRENCY_FMT);
   });
 
+  appendMechanicsCopyrightRow(wsReport, 4, cleanSignature);
+  appendMechanicsCopyrightRow(wsFinal, 4, cleanSignature);
+  await protectExcelJsWorkbookCopyright(wb, cleanSignature);
+
   return wb;
 }
 
-export async function exportMechanicsReportToExcel(state: MechanicsState): Promise<void> {
-  const wb = await buildMechanicsWorkbook(state);
+export async function exportMechanicsReportToExcel(
+  state: MechanicsState,
+  ownerSignature: string = DEFAULT_OWNER_SIGNATURE
+): Promise<void> {
+  const wb = await buildMechanicsWorkbook(state, ownerSignature);
   const buffer = await wb.xlsx.writeBuffer();
   const bName = sanitizeFilenamePart(state.buildingName || '');
   const dStr = sanitizeFilenamePart(state.inspectionDate || '');

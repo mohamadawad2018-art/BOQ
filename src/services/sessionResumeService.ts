@@ -3,6 +3,7 @@ import type { AppAccessState } from './firebaseService';
 export type ResumableMainTab =
   | 'home'
   | 'survey'
+  | 'cad'
   | 'quick_measure'
   | 'summary'
   | 'pricing'
@@ -91,6 +92,7 @@ const UNLOCK_SESSION_KEY = 'boq_unlocked_session_v1';
 const VALID_MAIN_TABS = new Set<ResumableMainTab>([
   'home',
   'survey',
+  'cad',
   'quick_measure',
   'summary',
   'pricing',
