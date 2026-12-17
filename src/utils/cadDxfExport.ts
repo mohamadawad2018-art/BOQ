@@ -56,6 +56,14 @@ import {
 } from './cadGeometry';
 import { solveAutoLayout } from './wallMergeEngine';
 import { downloadBlobOffline, sanitizeDownloadFilename } from './mobileDownload';
+import {
+  computeOpeningSchedulesLayout,
+  extractOpeningScheduleItems,
+  getOpeningCellText,
+  type OpeningScheduleOptions,
+  type OpeningSchedulesBandLayout,
+  type OpeningTableLayout,
+} from './openingSchedules';
 
 export type DxfUnit = 'm' | 'cm';
 export type DxfExportSource = 'auto' | 'manual' | 'combined';
@@ -2420,6 +2428,8 @@ interface DxfSheetLayout {
   scheduleWMm: number;
   sheetWMm: number;
   sheetHMm: number;
+  openingBandHMm: number;
+  hasSecondPage: boolean;
   bounds: Bounds2D;
 }
 
@@ -2447,7 +2457,9 @@ function computeDxfSheetLayout(
   contentBounds: Bounds2D,
   sheetSize: ArchitecturalSheetSize,
   scaleMode: ArchitecturalScaleMode,
-  showSchedule: boolean
+  showSchedule: boolean,
+  openingBandHMm = 0,
+  hasSecondPage = false
 ): DxfSheetLayout {
   const isA3 = sheetSize === 'A3';
   const sheetWMm = isA3 ? 420 : 297;
@@ -2456,8 +2468,9 @@ function computeDxfSheetLayout(
   const titleHMm = isA3 ? 32 : 25;
   const scheduleWMm = showSchedule ? (isA3 ? 92 : 68) : 0;
   const gapMm = showSchedule ? 2.5 : 0;
+  const openingReserveMm = openingBandHMm > 0 ? openingBandHMm + 2 : 0;
   const planWMm = sheetWMm - marginMm * 2 - scheduleWMm - gapMm;
-  const planHMm = sheetHMm - marginMm * 2 - titleHMm - 2;
+  const planHMm = Math.max(40, sheetHMm - marginMm * 2 - titleHMm - 2 - openingReserveMm);
 
   const contentW = Math.max(1, contentBounds.maxX - contentBounds.minX);
   const contentH = Math.max(1, contentBounds.maxY - contentBounds.minY);
@@ -2466,7 +2479,7 @@ function computeDxfSheetLayout(
 
   // Center content inside the planBox (leave bottom-left strip slightly clearer for scale bar)
   const planCenterXMm = marginMm + scheduleWMm + gapMm + planWMm / 2;
-  const planCenterYMm = marginMm + titleHMm + 2 + planHMm / 2;
+  const planCenterYMm = marginMm + titleHMm + 2 + openingReserveMm + planHMm / 2;
   const contentCx = (contentBounds.minX + contentBounds.maxX) / 2;
   const contentCy = (contentBounds.minY + contentBounds.maxY) / 2;
 
@@ -2474,6 +2487,7 @@ function computeDxfSheetLayout(
   const originY = contentCy - planCenterYMm * mmToM;
   const sheetW = sheetWMm * mmToM;
   const sheetH = sheetHMm * mmToM;
+  const totalSheetsW = hasSecondPage ? (sheetWMm * 2 + 15) * mmToM : sheetW;
 
   return {
     scaleDenom,
@@ -2487,18 +2501,112 @@ function computeDxfSheetLayout(
     scheduleWMm,
     sheetWMm,
     sheetHMm,
+    openingBandHMm,
+    hasSecondPage,
     bounds: {
       minX: Math.min(originX, contentBounds.minX - 0.5),
       minY: Math.min(originY, contentBounds.minY - 0.5),
-      maxX: Math.max(originX + sheetW, contentBounds.maxX + 0.5),
+      maxX: Math.max(originX + totalSheetsW, contentBounds.maxX + 0.5),
       maxY: Math.max(originY + sheetH, contentBounds.maxY + 0.5),
     },
   };
 }
 
+function fitDxfCellText(text: string, colWidthMm: number, fontMm: number, isNumeric: boolean): string {
+  const factor = isNumeric ? 0.58 : 0.65;
+  const maxChars = Math.max(3, Math.floor((colWidthMm - 1.2) / Math.max(0.8, fontMm * factor)));
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, Math.max(2, maxChars - 1))}.`;
+}
+
+function emitOpeningTableDxf(
+  w: DxfWriter,
+  table: OpeningTableLayout,
+  layout: OpeningSchedulesBandLayout,
+  originX: number,
+  topY: number,
+  k: number
+) {
+  if (!table.visible) return;
+  const L = 'A-ANNO-TITLE';
+  const LT = 'A-ANNO-TEXT';
+  const dx = (mmX: number) => originX + mmX * k;
+  const dy = (mmFromTop: number) => topY - mmFromTop * k;
+
+  const tx = table.xMm;
+  const tw = table.widthMm;
+  const th = table.heightMm;
+  const titleH = layout.titleHeightMm;
+  const colH = layout.colHeaderHeightMm;
+  const rowH = layout.rowHeightMm;
+
+  // Outer rectangle (native LWPOLYLINE)
+  w.emitRect(L, dx(tx), dy(th), tw * k, th * k);
+  // Title bottom rule & title text
+  w.emitLine(L, dx(tx), dy(titleH), dx(tx + tw), dy(titleH));
+  w.emitText(L, dx(tx + tw / 2), dy(titleH / 2), table.title, layout.titleFontMm * k, 0, 'center');
+
+  if (table.isEmpty) {
+    const bodyH = th - titleH;
+    w.emitText(
+      LT,
+      dx(tx + tw / 2),
+      dy(titleH + bodyH / 2),
+      table.emptyMessage,
+      layout.cellFontMm * k,
+      0,
+      'center'
+    );
+    return;
+  }
+
+  const chY = titleH;
+  const dataY = chY + colH;
+  w.emitLine(L, dx(tx), dy(dataY), dx(tx + tw), dy(dataY));
+
+  for (let r = 1; r < table.rowCount; r++) {
+    const ry = dataY + r * rowH;
+    w.emitLine(L, dx(tx), dy(ry), dx(tx + tw), dy(ry));
+  }
+
+  for (const grp of table.groups) {
+    if (grp.groupIndex > 0) {
+      const gxRight = grp.xMm + grp.widthMm;
+      w.emitLine(L, dx(gxRight), dy(chY), dx(gxRight), dy(th));
+    }
+    grp.columns.forEach((col, cIdx) => {
+      if (cIdx > 0) {
+        const cxRight = col.xMm + col.widthMm;
+        w.emitLine(L, dx(cxRight), dy(chY), dx(cxRight), dy(th));
+      }
+      w.emitText(L, dx(col.centerXMm), dy(chY + colH / 2), col.label, layout.colFontMm * k, 0, 'center');
+      for (let r = 0; r < table.rowCount; r++) {
+        const item = grp.rows[r];
+        if (!item) continue;
+        const raw = getOpeningCellText(item, col.key, true);
+        const text = fitDxfCellText(raw, col.widthMm, layout.cellFontMm, col.isNumeric);
+        const midY = dataY + r * rowH + rowH / 2;
+        w.emitText(LT, dx(col.centerXMm), dy(midY), text, layout.cellFontMm * k, 0, 'center');
+      }
+    });
+  }
+}
+
+function emitOpeningSchedulesDxf(
+  w: DxfWriter,
+  layout: OpeningSchedulesBandLayout,
+  originX: number,
+  topY: number,
+  k: number
+) {
+  if (!layout.visible) return;
+  emitOpeningTableDxf(w, layout.doors, layout, originX, topY, k);
+  emitOpeningTableDxf(w, layout.windows, layout, originX, topY, k);
+}
+
 /**
  * Emits architectural A3/A4 double-line border, RTL Title Block, North Arrow,
- * Graphic Scale Bar, and compact Room Schedule on `A-ANNO-TITLE`.
+ * Graphic Scale Bar, compact Room Schedule, and dynamic Doors/Windows Schedules on `A-ANNO-TITLE`.
  * Every Arabic label and numeric/Latin value is emitted as a SEPARATE text entity.
  */
 function emitArchitecturalSheetFrame(
@@ -2507,7 +2615,8 @@ function emitArchitecturalSheetFrame(
   options: BuildDxfOptions,
   solved: SolvedAutoLayout | null,
   scheduleRows: DxfScheduleRow[],
-  modeLabel: string
+  modeLabel: string,
+  openingLayout?: OpeningSchedulesBandLayout | null
 ) {
   const { mmToM: k, originX: ox, originY: oy, sheetWMm, sheetHMm, marginMm, titleHMm, scheduleWMm, scaleDenom } = layout;
   const isA3 = options.sheetSize !== 'A4';
@@ -2524,12 +2633,13 @@ function emitArchitecturalSheetFrame(
   const fh = sheetHMm - marginMm * 2;
   w.emitRect(L, mx(fx), my(fy), fw * k, fh * k);
 
-  // Plan viewport box
+  // Plan viewport box (shortened when inline opening schedules sit above title block)
   const gapMm = scheduleWMm > 0 ? 2.5 : 0;
+  const openingReserveMm = layout.openingBandHMm > 0 ? layout.openingBandHMm + 2 : 0;
   const planX = fx + scheduleWMm + gapMm;
-  const planY = fy + titleHMm + 2;
+  const planY = fy + titleHMm + 2 + openingReserveMm;
   const planW = fw - scheduleWMm - gapMm;
-  const planH = fh - titleHMm - 2;
+  const planH = Math.max(40, fh - titleHMm - 2 - openingReserveMm);
   w.emitRect(L, mx(planX), my(planY), planW * k, planH * k);
 
   // Bottom RTL Title Block
@@ -2588,7 +2698,7 @@ function emitArchitecturalSheetFrame(
   drawCell(2, 1, 'أطوال الجدران المدمجة', `15cm: ${wall15.toFixed(1)}m / 10cm: ${wall10.toFixed(1)}m`);
   // Col 3: Height & Scale (Model Space is always true 1:1; frame denotes print ratio)
   drawCell(3, 0, 'ارتفاع الطابق', `H = ${floorH.toFixed(2)} m`);
-  drawCell(3, 1, 'مقياس الرسم', `1:1 (1:${scaleDenom})`);
+  drawCell(3, 1, 'مقياس الرسم', layout.hasSecondPage ? `1:1 (1:${scaleDenom}) 1/2` : `1:1 (1:${scaleDenom})`);
   // Col 4 (leftmost): Date & Unit (or signature)
   drawCell(4, 0, 'التاريخ', dateStr);
   drawCell(
@@ -2689,6 +2799,56 @@ function emitArchitecturalSheetFrame(
   w.emitText(LT, mx(sbX), my(sbY + sbH + 2.0), '0', sbFont, 0, 'center');
   w.emitText(LT, mx(sbX + barMm / 2), my(sbY + sbH + 2.0), `${barMeters / 2}`, sbFont, 0, 'center');
   w.emitText(LT, mx(sbX + barMm), my(sbY + sbH + 2.0), `${barMeters} m`, sbFont, 0, 'center');
+
+  // Inline Doors & Windows Schedules directly above Title Block
+  if (openingLayout && openingLayout.visible && !openingLayout.useSeparatePage) {
+    const bandTopYMm = fy + titleHMm + 2 + openingLayout.totalHeightMm;
+    emitOpeningSchedulesDxf(w, openingLayout, mx(fx), my(bandTopYMm), k);
+  }
+
+  // Dedicated 2nd sheet frame (to the right of sheet 1) when schedules overflow
+  if (openingLayout && openingLayout.visible && openingLayout.useSeparatePage && layout.hasSecondPage) {
+    const ox2 = ox + (sheetWMm + 15) * k;
+    const mx2 = (mm: number) => ox2 + mm * k;
+    const hdrH = isA3 ? 16 : 13;
+    const ftrH = isA3 ? 16 : 13;
+    w.emitRect(
+      L,
+      mx2(marginMm - 2.2),
+      my(marginMm - 2.2),
+      (sheetWMm - (marginMm - 2.2) * 2) * k,
+      (sheetHMm - (marginMm - 2.2) * 2) * k
+    );
+    w.emitRect(L, mx2(fx), my(fy), fw * k, fh * k);
+    // Header bar
+    const hdrBot = fy + fh - hdrH;
+    w.emitLine(L, mx2(fx), my(hdrBot), mx2(fx + fw), my(hdrBot));
+    w.emitText(L, mx2(fx + fw / 2), my(hdrBot + hdrH / 2), 'جداول الأبواب والنوافذ', (isA3 ? 4.0 : 3.1) * k, 0, 'center');
+    w.emitText(LT, mx2(fx + 14), my(hdrBot + hdrH / 2), '2/2', (isA3 ? 3.0 : 2.3) * k, 0, 'center');
+    // Schedules body
+    emitOpeningSchedulesDxf(w, openingLayout, mx2(fx), my(hdrBot - 3), k);
+    // Footer bar
+    w.emitLine(L, mx2(fx), my(fy + ftrH), mx2(fx + fw), my(fy + ftrH));
+    w.emitText(
+      LT,
+      mx2(fx + fw - 38),
+      my(fy + ftrH / 2),
+      cleanDxfAsciiSafe(options.projectName || 'مخطط معماري').slice(0, 32),
+      (isA3 ? 2.5 : 2.0) * k,
+      0,
+      'center'
+    );
+    w.emitText(
+      LT,
+      mx2(fx + fw / 2),
+      my(fy + ftrH / 2),
+      cleanDxfAsciiSafe(options.floor.name || '-').slice(0, 24),
+      (isA3 ? 2.5 : 2.0) * k,
+      0,
+      'center'
+    );
+    w.emitText(LT, mx2(fx + 32), my(fy + ftrH / 2), `${dateStr} NTS`, (isA3 ? 2.2 : 1.8) * k, 0, 'center');
+  }
 }
 
 function buildScheduleRows(solved: SolvedAutoLayout | null, plan: CadFloorPlan | null): DxfScheduleRow[] {
@@ -2730,6 +2890,8 @@ export interface BuildDxfOptions {
   includeSanitaryFixtures?: boolean;
   includeChainDimensions?: boolean;
   includeSheetFrame?: boolean;
+  includeOpeningSchedules?: boolean;
+  openingScheduleOptions?: OpeningScheduleOptions;
   sheetSize?: ArchitecturalSheetSize;
   scaleMode?: ArchitecturalScaleMode;
 }
@@ -2744,9 +2906,47 @@ function resolveCommon(options: BuildDxfOptions) {
     includeChainDimensions: options.includeChainDimensions !== false,
     // Default false for DXF: clean true 1:1 Model Space drawing without an oversized scaled paper border
     includeSheetFrame: Boolean(options.includeSheetFrame),
+    includeOpeningSchedules: options.includeOpeningSchedules !== false,
+    openingScheduleOptions: options.openingScheduleOptions,
     sheetSize: options.sheetSize ?? 'A3',
     scaleMode: options.scaleMode ?? 'auto',
   };
+}
+
+interface StandaloneDxfOpeningPlacement {
+  layout: OpeningSchedulesBandLayout;
+  mmToM: number;
+  bandWidthM: number;
+  bandHeightM: number;
+  gapM: number;
+}
+
+function computeDxfOpeningSchedule(
+  floor: Floor,
+  source: DxfExportSource,
+  solved: SolvedAutoLayout | null,
+  hasGeometry: boolean,
+  c: ReturnType<typeof resolveCommon>
+): OpeningSchedulesBandLayout | null {
+  if (!c.includeOpeningSchedules || !hasGeometry) return null;
+  const items = extractOpeningScheduleItems(floor, source, solved);
+  // In pure 1:1 Model Space (no sheet frame), skip appending empty placeholder tables.
+  if (!c.includeSheetFrame && items.doors.length === 0 && items.windows.length === 0) return null;
+  const isA3 = c.sheetSize === 'A3';
+  const marginMm = isA3 ? 10 : 8;
+  const fwMm = (isA3 ? 420 : 297) - marginMm * 2;
+  const fhMm = (isA3 ? 297 : 210) - marginMm * 2;
+  const hdrH = isA3 ? 16 : 13;
+  const ftrH = isA3 ? 16 : 13;
+  const layout = computeOpeningSchedulesLayout(items.doors, items.windows, {
+    availWidthMm: fwMm,
+    maxInlineHeightMm: isA3 ? 58 : 44,
+    sheetSize: c.sheetSize,
+    options: c.openingScheduleOptions,
+    fullPageWidthMm: fwMm,
+    fullPageHeightMm: Math.max(80, fhMm - hdrH - ftrH - 6),
+  });
+  return layout.visible ? layout : null;
 }
 
 function autoGeomToYUpBounds(geom: ArchitecturalPlanGeometry): Bounds2D {
@@ -2758,26 +2958,62 @@ function autoGeomToYUpBounds(geom: ArchitecturalPlanGeometry): Bounds2D {
   };
 }
 
-/** Shifts raw bounds (and optional sheet frame) so the exported drawing starts cleanly at (0, 0). */
+/** Shifts raw bounds (and optional sheet frame / standalone schedule) so the drawing starts cleanly at (0, 0). */
 function normalizeOriginAndSheet(
   rawBounds: Bounds2D,
   includeSheetFrame: boolean,
   sheetSize: ArchitecturalSheetSize,
   scaleMode: ArchitecturalScaleMode,
-  showSchedule: boolean
-): { shiftX: number; shiftY: number; finalBounds: Bounds2D; sheet: DxfSheetLayout | null } {
+  showSchedule: boolean,
+  openingLayout: OpeningSchedulesBandLayout | null = null
+): {
+  shiftX: number;
+  shiftY: number;
+  finalBounds: Bounds2D;
+  sheet: DxfSheetLayout | null;
+  standaloneOpening: StandaloneDxfOpeningPlacement | null;
+} {
   const baseShiftX = -rawBounds.minX;
   const baseShiftY = -rawBounds.minY;
+  const contentW = Math.max(0.5, rawBounds.maxX - rawBounds.minX);
+  const contentH = Math.max(0.5, rawBounds.maxY - rawBounds.minY);
   const normContent: Bounds2D = {
     minX: 0,
     minY: 0,
-    maxX: Math.max(0.5, rawBounds.maxX - rawBounds.minX),
-    maxY: Math.max(0.5, rawBounds.maxY - rawBounds.minY),
+    maxX: contentW,
+    maxY: contentH,
   };
   if (!includeSheetFrame) {
-    return { shiftX: baseShiftX, shiftY: baseShiftY, finalBounds: normContent, sheet: null };
+    if (!openingLayout || !openingLayout.visible) {
+      return { shiftX: baseShiftX, shiftY: baseShiftY, finalBounds: normContent, sheet: null, standaloneOpening: null };
+    }
+    const isA3 = sheetSize === 'A3';
+    const marginMm = isA3 ? 10 : 8;
+    const fwMm = (isA3 ? 420 : 297) - marginMm * 2;
+    const fhMm = (isA3 ? 297 : 210) - marginMm * 2;
+    const scaleDenom = pickScaleDenom(contentW, contentH, fwMm, fhMm - 50, scaleMode);
+    const mmToM = scaleDenom / 1000;
+    const bandWidthM = openingLayout.availWidthMm * mmToM;
+    const bandHeightM = openingLayout.totalHeightMm * mmToM;
+    const gapM = Math.max(0.8, 6 * mmToM);
+    const extraY = bandHeightM + gapM;
+    const finalBounds: Bounds2D = {
+      minX: 0,
+      minY: 0,
+      maxX: Math.max(contentW, bandWidthM),
+      maxY: contentH + extraY,
+    };
+    return {
+      shiftX: baseShiftX,
+      shiftY: baseShiftY + extraY,
+      finalBounds,
+      sheet: null,
+      standaloneOpening: { layout: openingLayout, mmToM, bandWidthM, bandHeightM, gapM },
+    };
   }
-  const rawSheet = computeDxfSheetLayout(normContent, sheetSize, scaleMode, showSchedule);
+  const inlineBandH = openingLayout && openingLayout.visible && !openingLayout.useSeparatePage ? openingLayout.totalHeightMm : 0;
+  const hasSecondPage = Boolean(openingLayout && openingLayout.visible && openingLayout.useSeparatePage);
+  const rawSheet = computeDxfSheetLayout(normContent, sheetSize, scaleMode, showSchedule, inlineBandH, hasSecondPage);
   const extraX = -rawSheet.bounds.minX;
   const extraY = -rawSheet.bounds.minY;
   const sheet: DxfSheetLayout = {
@@ -2791,22 +3027,31 @@ function normalizeOriginAndSheet(
       maxY: rawSheet.bounds.maxY + extraY,
     },
   };
-  return { shiftX: baseShiftX + extraX, shiftY: baseShiftY + extraY, finalBounds: sheet.bounds, sheet };
+  return {
+    shiftX: baseShiftX + extraX,
+    shiftY: baseShiftY + extraY,
+    finalBounds: sheet.bounds,
+    sheet,
+    standaloneOpening: null,
+  };
 }
 
 export function buildCadDxfContent(options: BuildDxfOptions): string {
   const { floor, unit } = options;
   const c = resolveCommon(options);
   const plan: CadFloorPlan = floor.cadPlan ?? createEmptyCadFloorPlan();
-  const rawBounds = computePlanBounds(plan) ?? { minX: 0, minY: 0, maxX: 10, maxY: 8 };
+  const computedBounds = computePlanBounds(plan);
+  const rawBounds = computedBounds ?? { minX: 0, minY: 0, maxX: 10, maxY: 8 };
   const scheduleRows = buildScheduleRows(null, plan);
   const showSchedule = c.includeSheetFrame && scheduleRows.length > 0 && (c.sheetSize === 'A3' || scheduleRows.length <= 8);
-  const { shiftX, shiftY, finalBounds, sheet } = normalizeOriginAndSheet(
+  const openingLayout = computeDxfOpeningSchedule(floor, 'manual', null, computedBounds !== null, c);
+  const { shiftX, shiftY, finalBounds, sheet, standaloneOpening } = normalizeOriginAndSheet(
     rawBounds,
     c.includeSheetFrame,
     c.sheetSize,
     c.scaleMode,
-    showSchedule
+    showSchedule,
+    openingLayout
   );
 
   const writer = createDxfWriter({
@@ -2821,7 +3066,9 @@ export function buildCadDxfContent(options: BuildDxfOptions): string {
 
   emitManualPlanEntities(writer, plan, unit, shiftX, shiftY);
   if (sheet) {
-    emitArchitecturalSheetFrame(writer, sheet, options, null, scheduleRows, 'مخطط الرسم اليدوي');
+    emitArchitecturalSheetFrame(writer, sheet, options, null, scheduleRows, 'مخطط الرسم اليدوي', openingLayout);
+  } else if (standaloneOpening) {
+    emitOpeningSchedulesDxf(writer, standaloneOpening.layout, 0, standaloneOpening.bandHeightM, standaloneOpening.mmToM);
   }
   return writer.finish();
 }
@@ -2841,12 +3088,14 @@ export function buildAutoLayoutDxfContent(options: BuildDxfOptions): string {
   const rawBounds: Bounds2D = geom ? autoGeomToYUpBounds(geom) : { minX: 0, minY: 0, maxX: 10, maxY: 8 };
   const scheduleRows = buildScheduleRows(solved, null);
   const showSchedule = c.includeSheetFrame && scheduleRows.length > 0 && (c.sheetSize === 'A3' || scheduleRows.length <= 8);
-  const { shiftX, shiftY, finalBounds, sheet } = normalizeOriginAndSheet(
+  const openingLayout = computeDxfOpeningSchedule(floor, 'auto', solved, Boolean(geom), c);
+  const { shiftX, shiftY, finalBounds, sheet, standaloneOpening } = normalizeOriginAndSheet(
     rawBounds,
     c.includeSheetFrame,
     c.sheetSize,
     c.scaleMode,
-    showSchedule
+    showSchedule,
+    openingLayout
   );
 
   const writer = createDxfWriter({
@@ -2863,7 +3112,9 @@ export function buildAutoLayoutDxfContent(options: BuildDxfOptions): string {
     emitArchitecturalAutoLayoutEntities(writer, geom, unit, shiftX, shiftY);
   }
   if (sheet) {
-    emitArchitecturalSheetFrame(writer, sheet, options, solved, scheduleRows, 'المسقط المعماري');
+    emitArchitecturalSheetFrame(writer, sheet, options, solved, scheduleRows, 'المسقط المعماري', openingLayout);
+  } else if (standaloneOpening) {
+    emitOpeningSchedulesDxf(writer, standaloneOpening.layout, 0, standaloneOpening.bandHeightM, standaloneOpening.mmToM);
   }
   return writer.finish();
 }
@@ -2904,12 +3155,20 @@ export function buildCombinedFloorDxfContent(options: BuildDxfOptions): string {
 
   const scheduleRows = buildScheduleRows(solved, plan);
   const showSchedule = c.includeSheetFrame && scheduleRows.length > 0 && (c.sheetSize === 'A3' || scheduleRows.length <= 8);
-  const { shiftX, shiftY, finalBounds, sheet } = normalizeOriginAndSheet(
+  const openingLayout = computeDxfOpeningSchedule(
+    floor,
+    'combined',
+    solved,
+    Boolean(manualBounds || autoBounds),
+    c
+  );
+  const { shiftX, shiftY, finalBounds, sheet, standaloneOpening } = normalizeOriginAndSheet(
     rawContentBounds,
     c.includeSheetFrame,
     c.sheetSize,
     c.scaleMode,
-    showSchedule
+    showSchedule,
+    openingLayout
   );
 
   const writer = createDxfWriter({
@@ -2946,7 +3205,9 @@ export function buildCombinedFloorDxfContent(options: BuildDxfOptions): string {
     );
   }
   if (sheet) {
-    emitArchitecturalSheetFrame(writer, sheet, options, solved, scheduleRows, 'المخطط المدمج');
+    emitArchitecturalSheetFrame(writer, sheet, options, solved, scheduleRows, 'المخطط المدمج', openingLayout);
+  } else if (standaloneOpening) {
+    emitOpeningSchedulesDxf(writer, standaloneOpening.layout, 0, standaloneOpening.bandHeightM, standaloneOpening.mmToM);
   }
   return writer.finish();
 }

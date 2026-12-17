@@ -2803,17 +2803,25 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
         includePinnedMeasurements: req.includePinnedMeasurements,
         includeSanitaryFixtures: req.includeSanitaryFixtures,
         includeRoomSchedule: req.includeRoomSchedule,
+        includeOpeningSchedules: req.includeOpeningSchedules,
+        openingScheduleOptions: req.openingScheduleOptions,
         ownerSignature,
       };
       if (format === 'pdf') {
-        await exportArchitecturalSheetToPdf(opts);
-        onNotify(`تم تصدير اللوحة المعمارية (${req.sheetSize}) بصيغة PDF`);
+        const pages = await exportArchitecturalSheetToPdf(opts);
+        onNotify(
+          `تم تصدير اللوحة المعمارية (${req.sheetSize}) بصيغة PDF${pages > 1 ? ' (صفحتان: المخطط + الجداول)' : ''}`
+        );
       } else if (format === 'svg') {
-        await exportArchitecturalSheetToSvg(opts);
-        onNotify(`تم تصدير المخطط المتجه (${req.sheetSize}) بصيغة SVG`);
+        const pages = await exportArchitecturalSheetToSvg(opts);
+        onNotify(
+          `تم تصدير المخطط المتجه (${req.sheetSize}) بصيغة SVG${pages > 1 ? ' (ملفان: المخطط + الجداول)' : ''}`
+        );
       } else {
-        await exportArchitecturalSheetToPng(opts);
-        onNotify(`تم حفظ اللوحة المعمارية بدقة عالية (${req.sheetSize}) بصيغة PNG`);
+        const pages = await exportArchitecturalSheetToPng(opts);
+        onNotify(
+          `تم حفظ اللوحة المعمارية بدقة عالية (${req.sheetSize}) بصيغة PNG${pages > 1 ? ' (صورتان: المخطط + الجداول)' : ''}`
+        );
       }
       setExportOpen(false);
     } catch {
@@ -2841,6 +2849,8 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
         includePinnedMeasurements: req.includePinnedMeasurements,
         includeSanitaryFixtures: req.includeSanitaryFixtures,
         includeSheetFrame: req.includeSheetFrame,
+        includeOpeningSchedules: req.includeOpeningSchedules,
+        openingScheduleOptions: req.openingScheduleOptions,
         ownerSignature,
       };
       if (req.source === 'auto') {

@@ -14,6 +14,7 @@ import {
   Magnet,
   PenTool,
   Plus,
+  Table2,
   X,
 } from 'lucide-react';
 import type { Block, Floor } from '../../types/boq';
@@ -44,6 +45,19 @@ import {
   type DxfVersion,
 } from '../../utils/cadDxfExport';
 import { formatFloorMatchLabel, getFloorHeight } from '../../utils/cadGeometry';
+import {
+  computeOpeningSchedulesLayout,
+  extractOpeningScheduleItems,
+  getOpeningCellText,
+  getOpeningScheduleSummaryLabel,
+  OPENING_GROUP_COLUMNS,
+  type OpeningScheduleFillMode,
+  type OpeningScheduleItem,
+  type OpeningScheduleMaxRowsSetting,
+  type OpeningScheduleOptions,
+  type OpeningTableLayout,
+} from '../../utils/openingSchedules';
+import { solveAutoLayout } from '../../utils/wallMergeEngine';
 
 export const CAD_FLOOR_PRESETS = [
   'القبو',
@@ -67,6 +81,8 @@ export interface SheetExportRequest {
   includePinnedMeasurements: boolean;
   includeSanitaryFixtures: boolean;
   includeRoomSchedule: boolean;
+  includeOpeningSchedules: boolean;
+  openingScheduleOptions: OpeningScheduleOptions;
 }
 
 export interface DxfExportRequest {
@@ -80,6 +96,8 @@ export interface DxfExportRequest {
   includePinnedMeasurements: boolean;
   includeSanitaryFixtures: boolean;
   includeSheetFrame: boolean;
+  includeOpeningSchedules: boolean;
+  openingScheduleOptions: OpeningScheduleOptions;
 }
 
 export interface CadExportModalProps {
@@ -98,6 +116,170 @@ export interface CadExportModalProps {
   onExportDxf: (opts: DxfExportRequest) => void;
   onExportExcel: () => void;
 }
+
+const OpeningSchedulePreviewTable: React.FC<{
+  table: OpeningTableLayout;
+  dark: boolean;
+}> = ({ table, dark }) => {
+  const borderCls = dark ? 'border-slate-500' : 'border-slate-700';
+  const cellBorderCls = dark ? 'border-slate-700' : 'border-slate-300';
+  const groupBorderCls = dark ? 'border-r-2 border-r-slate-400' : 'border-r-2 border-r-slate-700';
+  const titleBgCls = dark ? 'bg-slate-800 text-slate-100' : 'bg-slate-200 text-slate-900';
+  const subHdrBgCls = dark ? 'bg-slate-900/90 text-slate-200' : 'bg-slate-100 text-slate-800';
+  const textCls = dark ? 'text-slate-200' : 'text-slate-800';
+  const boldTextCls = dark ? 'text-white' : 'text-slate-950';
+  const zebraCls = dark ? 'bg-slate-900/45' : 'bg-slate-50';
+
+  if (table.isEmpty) {
+    return (
+      <table className={`w-full border-collapse border text-center text-[9.5px] leading-tight ${borderCls}`}>
+        <thead>
+          <tr>
+            <th className={`border-b px-1.5 py-1 font-extrabold ${borderCls} ${titleBgCls}`}>
+              {table.title}
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td className={`px-2 py-2.5 text-[9.5px] font-semibold ${dark ? 'text-slate-400' : 'text-slate-500'}`}>
+              {table.emptyMessage}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    );
+  }
+
+  return (
+    <table className={`w-full border-collapse border text-center text-[8.5px] leading-tight ${borderCls}`}>
+      <thead>
+        <tr>
+          <th
+            colSpan={table.totalColumns}
+            className={`border-b px-1 py-1 text-[9.5px] font-extrabold ${borderCls} ${titleBgCls}`}
+          >
+            {table.title}
+          </th>
+        </tr>
+        <tr className={subHdrBgCls}>
+          {table.groups.map((grp) =>
+            OPENING_GROUP_COLUMNS.map((col, cIdx) => (
+              <th
+                key={`${grp.groupIndex}-${col.key}`}
+                className={`border-b px-0.5 py-0.5 font-bold whitespace-nowrap ${borderCls} ${
+                  cIdx === 0 && grp.groupIndex > 0 ? groupBorderCls : cIdx > 0 ? `border-r ${cellBorderCls}` : ''
+                }`}
+              >
+                {col.label}
+              </th>
+            ))
+          )}
+        </tr>
+      </thead>
+      <tbody>
+        {Array.from({ length: table.rowCount }).map((_, rIdx) => (
+          <tr key={rIdx} className={rIdx % 2 === 1 ? zebraCls : ''}>
+            {table.groups.map((grp) => {
+              const item = grp.rows[rIdx];
+              return OPENING_GROUP_COLUMNS.map((col, cIdx) => (
+                <td
+                  key={`${grp.groupIndex}-${rIdx}-${col.key}`}
+                  dir={col.isNumeric ? 'ltr' : 'rtl'}
+                  className={`border-t px-0.5 py-0.5 whitespace-nowrap ${cellBorderCls} ${
+                    cIdx === 0 && grp.groupIndex > 0 ? groupBorderCls : cIdx > 0 ? `border-r ${cellBorderCls}` : ''
+                  } ${
+                    col.isNumeric ? 'font-num tabular-nums' : ''
+                  } ${col.key === 'code' || col.key === 'count' ? `font-bold ${boldTextCls}` : textCls}`}
+                >
+                  {item ? getOpeningCellText(item, col.key, false) : '\u00A0'}
+                </td>
+              ));
+            })}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+};
+
+const OpeningScheduleMobileTable: React.FC<{
+  table: OpeningTableLayout;
+  items: OpeningScheduleItem[];
+  dark: boolean;
+}> = ({ table, items, dark }) => {
+  const borderCls = dark ? 'border-slate-600' : 'border-slate-400';
+  const cellBorderCls = dark ? 'border-slate-700' : 'border-slate-300';
+  const titleBgCls = dark ? 'bg-slate-800 text-slate-100' : 'bg-slate-200 text-slate-900';
+  const subHdrBgCls = dark ? 'bg-slate-900 text-slate-200' : 'bg-slate-100 text-slate-800';
+  const textCls = dark ? 'text-slate-200' : 'text-slate-800';
+  const boldTextCls = dark ? 'text-white' : 'text-slate-950';
+
+  return (
+    <div className="space-y-0.5">
+      <div className="overflow-x-auto">
+        <table className={`w-full border-collapse border text-center text-[10px] leading-tight ${borderCls}`}>
+          <thead>
+            <tr>
+              <th
+                colSpan={table.isEmpty ? 1 : OPENING_GROUP_COLUMNS.length}
+                className={`border-b px-2 py-1 font-extrabold ${borderCls} ${titleBgCls}`}
+              >
+                {table.title}
+              </th>
+            </tr>
+            {!table.isEmpty && (
+              <tr className={subHdrBgCls}>
+                {OPENING_GROUP_COLUMNS.map((col, idx) => (
+                  <th
+                    key={col.key}
+                    className={`border-b px-1 py-0.5 font-bold whitespace-nowrap ${borderCls} ${
+                      idx > 0 ? `border-r ${cellBorderCls}` : ''
+                    }`}
+                  >
+                    {col.label}
+                  </th>
+                ))}
+              </tr>
+            )}
+          </thead>
+          <tbody>
+            {table.isEmpty ? (
+              <tr>
+                <td className={`px-2 py-2 text-[10px] ${dark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  {table.emptyMessage}
+                </td>
+              </tr>
+            ) : (
+              items.map((item, idx) => (
+                <tr key={item.code} className={idx % 2 === 1 ? (dark ? 'bg-slate-900/45' : 'bg-slate-50') : ''}>
+                  {OPENING_GROUP_COLUMNS.map((col, cIdx) => (
+                    <td
+                      key={col.key}
+                      dir={col.isNumeric ? 'ltr' : 'rtl'}
+                      className={`border-t px-1 py-0.5 whitespace-nowrap ${cellBorderCls} ${
+                        cIdx > 0 ? `border-r ${cellBorderCls}` : ''
+                      } ${col.isNumeric ? 'font-num tabular-nums' : ''} ${
+                        col.key === 'code' || col.key === 'count' ? `font-bold ${boldTextCls}` : textCls
+                      }`}
+                    >
+                      {getOpeningCellText(item, col.key, false)}
+                    </td>
+                  ))}
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+      {!table.isEmpty && table.groupsCount > 1 && (
+        <div className={`text-[9.5px] ${dark ? 'text-slate-400' : 'text-slate-600'}`}>
+          عند الطباعة والتصدير يُقسَّم تلقائياً إلى {table.groupsCount} مجموعات ({table.totalColumns} عموداً × {table.rowCount} صفوف).
+        </div>
+      )}
+    </div>
+  );
+};
 
 export const CadExportModal: React.FC<CadExportModalProps> = ({
   open,
@@ -121,6 +303,12 @@ export const CadExportModal: React.FC<CadExportModalProps> = ({
   const [scaleMode, setScaleMode] = useState<ArchitecturalScaleMode>('auto');
   const [includePinned, setIncludePinned] = useState(true);
   const [includeExtras, setIncludeExtras] = useState(true);
+  const [includeOpeningSchedules, setIncludeOpeningSchedules] = useState(true);
+  const [scheduleFillMode, setScheduleFillMode] = useState<OpeningScheduleFillMode>('sequential');
+  const [scheduleMaxRows, setScheduleMaxRows] = useState<OpeningScheduleMaxRowsSetting>('auto');
+  const [alignTableHeights, setAlignTableHeights] = useState(false);
+  const [hideEmptyTables, setHideEmptyTables] = useState(false);
+  const [schedulePreviewOpen, setSchedulePreviewOpen] = useState(true);
   const [dxfUnit, setDxfUnit] = useState<DxfUnit>('m');
   const [dxfVersion, setDxfVersion] = useState<DxfVersion>('r2007');
   const [reshapeArabic, setReshapeArabic] = useState(false);
@@ -143,6 +331,34 @@ export const CadExportModal: React.FC<CadExportModalProps> = ({
     }
   }, [open, activeMode, hasAutoLayout, hasManualCad]);
 
+  const openingScheduleOptions = useMemo<OpeningScheduleOptions>(
+    () => ({
+      fillMode: scheduleFillMode,
+      maxRowsPerGroup: scheduleMaxRows,
+      alignTableHeights,
+      hideEmptyTables,
+    }),
+    [scheduleFillMode, scheduleMaxRows, alignTableHeights, hideEmptyTables]
+  );
+
+  const openingSchedulePreview = useMemo(() => {
+    if (!open || !floor) return null;
+    const solved = source === 'auto' || source === 'combined' ? solveAutoLayout(floor, floor.autoLayout) : null;
+    const items = extractOpeningScheduleItems(floor, source, solved);
+    const isA3 = sheetSize === 'A3';
+    const frameW = isA3 ? 399.6 : 280.6;
+    const frameH = isA3 ? 276.6 : 193.6;
+    const layout = computeOpeningSchedulesLayout(items.doors, items.windows, {
+      availWidthMm: frameW,
+      maxInlineHeightMm: isA3 ? 58 : 44,
+      sheetSize,
+      options: openingScheduleOptions,
+      fullPageWidthMm: frameW,
+      fullPageHeightMm: Math.max(80, frameH - (isA3 ? 40 : 34)),
+    });
+    return { items, layout };
+  }, [open, floor, source, sheetSize, openingScheduleOptions]);
+
   const dxfPreview = useMemo(() => {
     if (!open || !floor) return null;
     try {
@@ -159,6 +375,8 @@ export const CadExportModal: React.FC<CadExportModalProps> = ({
         includePinnedMeasurements: includePinned,
         includeSanitaryFixtures: includeExtras,
         includeSheetFrame,
+        includeOpeningSchedules,
+        openingScheduleOptions,
       });
       return parseDxfPreview(content);
     } catch {
@@ -179,9 +397,16 @@ export const CadExportModal: React.FC<CadExportModalProps> = ({
     includePinned,
     includeExtras,
     includeSheetFrame,
+    includeOpeningSchedules,
+    openingScheduleOptions,
   ]);
 
   if (!open) return null;
+
+  const isMultiPageSheet = Boolean(
+    includeOpeningSchedules && openingSchedulePreview?.layout.visible && openingSchedulePreview.layout.useSeparatePage
+  );
+  const previewDark = plotStyle === 'dark_cad';
 
   const triggerSheet = (format: SheetExportFormat) => {
     onExportSheet(format, {
@@ -192,6 +417,8 @@ export const CadExportModal: React.FC<CadExportModalProps> = ({
       includePinnedMeasurements: includePinned,
       includeSanitaryFixtures: includeExtras,
       includeRoomSchedule: includeExtras,
+      includeOpeningSchedules,
+      openingScheduleOptions,
     });
   };
 
@@ -207,6 +434,8 @@ export const CadExportModal: React.FC<CadExportModalProps> = ({
       includePinnedMeasurements: includePinned,
       includeSanitaryFixtures: includeExtras,
       includeSheetFrame,
+      includeOpeningSchedules,
+      openingScheduleOptions,
     });
   };
 
@@ -218,7 +447,7 @@ export const CadExportModal: React.FC<CadExportModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg max-h-[92dvh] overflow-y-auto rounded-2xl border border-emerald-500/40 bg-[#111827] p-4 shadow-2xl space-y-3.5"
+        className="w-full max-w-xl max-h-[92dvh] overflow-y-auto rounded-2xl border border-emerald-500/40 bg-[#111827] p-4 shadow-2xl space-y-3.5"
       >
         {/* Header */}
         <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-3">
@@ -380,6 +609,216 @@ export const CadExportModal: React.FC<CadExportModalProps> = ({
           </div>
         </div>
 
+        {/* Dynamic Doors & Windows Schedules Settings & Live Preview */}
+        <div className="rounded-xl border border-slate-800 bg-[#0b0f19] p-3 space-y-2.5">
+          <label className="flex min-h-[34px] cursor-pointer items-center justify-between gap-2 text-xs font-bold text-slate-100 select-none">
+            <span className="inline-flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={includeOpeningSchedules}
+                onChange={(e) => setIncludeOpeningSchedules(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-600 bg-slate-900 accent-emerald-500"
+              />
+              <Table2 className="h-4 w-4 text-amber-400 shrink-0" />
+              <span>تضمين جدولي الأبواب والنوافذ</span>
+            </span>
+            {openingSchedulePreview && (
+              <span className="text-[10.5px] font-semibold text-slate-400 whitespace-nowrap">
+                {openingSchedulePreview.items.doors.length} أبواب · {openingSchedulePreview.items.windows.length} نوافذ
+              </span>
+            )}
+          </label>
+
+          {includeOpeningSchedules && (
+            <div className="space-y-2.5 border-t border-slate-800/80 pt-2.5">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <div className="text-[10.5px] font-bold text-slate-400">توزيع الصفوف داخل الجدول</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        { id: 'sequential', label: 'تسلسلي (AutoCAD)' },
+                        { id: 'balanced', label: 'متوازن' },
+                      ] as Array<{ id: OpeningScheduleFillMode; label: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setScheduleFillMode(opt.id)}
+                        className={`min-h-[34px] rounded-lg border px-1.5 text-[11px] font-bold whitespace-nowrap ${
+                          scheduleFillMode === opt.id
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-100'
+                            : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="text-[10.5px] font-bold text-slate-400">أقصى صفوف للمجموعة الواحدة</div>
+                  <div className="grid grid-cols-5 gap-1">
+                    {(['auto', 4, 5, 6, 8] as OpeningScheduleMaxRowsSetting[]).map((val) => (
+                      <button
+                        key={String(val)}
+                        type="button"
+                        onClick={() => setScheduleMaxRows(val)}
+                        dir={val === 'auto' ? 'rtl' : 'ltr'}
+                        className={`min-h-[34px] rounded-lg border px-1 text-[11px] font-bold font-num whitespace-nowrap ${
+                          scheduleMaxRows === val
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-100'
+                            : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500'
+                        }`}
+                      >
+                        {val === 'auto' ? 'تلقائي' : val}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                <label className="flex min-h-[32px] cursor-pointer items-center gap-2 rounded-lg px-1 text-[11px] text-slate-300 select-none">
+                  <input
+                    type="checkbox"
+                    checked={alignTableHeights}
+                    onChange={(e) => setAlignTableHeights(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-900 accent-amber-500"
+                  />
+                  <span>مواءمة ارتفاع الجدولين معاً</span>
+                </label>
+                <label className="flex min-h-[32px] cursor-pointer items-center gap-2 rounded-lg px-1 text-[11px] text-slate-300 select-none">
+                  <input
+                    type="checkbox"
+                    checked={hideEmptyTables}
+                    onChange={(e) => setHideEmptyTables(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-900 accent-amber-500"
+                  />
+                  <span>إخفاء الجدول الفارغ</span>
+                </label>
+              </div>
+
+              {openingSchedulePreview && (
+                <div className="rounded-lg border border-slate-800 bg-slate-950/80 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setSchedulePreviewOpen((v) => !v)}
+                    className="flex min-h-[34px] w-full items-center justify-between gap-2 px-2.5 text-[10.5px] font-bold text-slate-300 hover:text-white"
+                  >
+                    <span className="truncate">
+                      {getOpeningScheduleSummaryLabel(openingSchedulePreview.layout.doors)} ·{' '}
+                      {getOpeningScheduleSummaryLabel(openingSchedulePreview.layout.windows)}
+                    </span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 shrink-0 transition-transform ${schedulePreviewOpen ? 'rotate-180' : ''}`}
+                    />
+                  </button>
+
+                  {isMultiPageSheet && (
+                    <div className="border-t border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10.5px] font-semibold text-amber-200">
+                      سيتم نقل جدولي الأبواب والنوافذ تلقائياً إلى صفحة ثانية مخصصة (2/2) للحفاظ على وضوح القراءة.
+                    </div>
+                  )}
+
+                  {schedulePreviewOpen && (
+                    <div className={`border-t border-slate-800 p-2 ${previewDark ? 'bg-[#070b14]' : 'bg-white'}`}>
+                      {!openingSchedulePreview.layout.visible ? (
+                        <div className={`py-2 text-center text-[11px] ${previewDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                          لا توجد أبواب أو نوافذ مسجّلة (تم إخفاء الجدولين الفارغين).
+                        </div>
+                      ) : (
+                        <>
+                          {/* Desktop / Tablet proportional side-by-side preview matching exact export layout */}
+                          <div className="hidden sm:flex items-start gap-2 overflow-x-auto">
+                            {openingSchedulePreview.layout.doors.visible && (
+                              <div
+                                className="min-w-0 shrink-0"
+                                style={
+                                  openingSchedulePreview.layout.windows.visible
+                                    ? {
+                                        flexGrow: openingSchedulePreview.layout.doors.widthMm,
+                                        flexBasis: 0,
+                                        flexShrink: 1,
+                                      }
+                                    : {
+                                        width: `${Math.max(
+                                          35,
+                                          Math.round(
+                                            (openingSchedulePreview.layout.doors.widthMm /
+                                              openingSchedulePreview.layout.availWidthMm) *
+                                              100
+                                          )
+                                        )}%`,
+                                      }
+                                }
+                              >
+                                <OpeningSchedulePreviewTable
+                                  table={openingSchedulePreview.layout.doors}
+                                  dark={previewDark}
+                                />
+                              </div>
+                            )}
+                            {openingSchedulePreview.layout.windows.visible && (
+                              <div
+                                className={`min-w-0 shrink-0 ${
+                                  !openingSchedulePreview.layout.doors.visible ? 'mr-auto' : ''
+                                }`}
+                                style={
+                                  openingSchedulePreview.layout.doors.visible
+                                    ? {
+                                        flexGrow: openingSchedulePreview.layout.windows.widthMm,
+                                        flexBasis: 0,
+                                        flexShrink: 1,
+                                      }
+                                    : {
+                                        width: `${Math.max(
+                                          35,
+                                          Math.round(
+                                            (openingSchedulePreview.layout.windows.widthMm /
+                                              openingSchedulePreview.layout.availWidthMm) *
+                                              100
+                                          )
+                                        )}%`,
+                                      }
+                                }
+                              >
+                                <OpeningSchedulePreviewTable
+                                  table={openingSchedulePreview.layout.windows}
+                                  dark={previewDark}
+                                />
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Mobile responsive preview: collapses each table to a single vertical 5-column group */}
+                          <div className="space-y-2 sm:hidden">
+                            {openingSchedulePreview.layout.doors.visible && (
+                              <OpeningScheduleMobileTable
+                                table={openingSchedulePreview.layout.doors}
+                                items={openingSchedulePreview.items.doors}
+                                dark={previewDark}
+                              />
+                            )}
+                            {openingSchedulePreview.layout.windows.visible && (
+                              <OpeningScheduleMobileTable
+                                table={openingSchedulePreview.layout.windows}
+                                items={openingSchedulePreview.items.windows}
+                                dark={previewDark}
+                              />
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
         {/* Printable Architectural Sheets: PDF / PNG / SVG */}
         <div className="rounded-xl border border-slate-800 bg-[#0b0f19] p-3 space-y-2.5">
           <div className="flex items-center justify-between gap-2 text-xs font-bold text-sky-300">
@@ -399,7 +838,9 @@ export const CadExportModal: React.FC<CadExportModalProps> = ({
                 <FileText className="h-3.5 w-3.5" />
                 <span>{busy ? '...' : 'PDF'}</span>
               </span>
-              <span className="text-[10px] font-normal text-rose-100/90">طباعة {sheetSize}</span>
+              <span className="text-[10px] font-normal text-rose-100/90">
+                {isMultiPageSheet ? `صفحتان ${sheetSize}` : `طباعة ${sheetSize}`}
+              </span>
             </button>
             <button
               type="button"
@@ -411,7 +852,9 @@ export const CadExportModal: React.FC<CadExportModalProps> = ({
                 <ImageIcon className="h-3.5 w-3.5" />
                 <span>{busy ? '...' : 'PNG'}</span>
               </span>
-              <span className="text-[10px] font-normal text-cyan-100/90">عالي الدقة</span>
+              <span className="text-[10px] font-normal text-cyan-100/90">
+                {isMultiPageSheet ? 'صورتان عاليتا الدقة' : 'عالي الدقة'}
+              </span>
             </button>
             <button
               type="button"
@@ -423,7 +866,9 @@ export const CadExportModal: React.FC<CadExportModalProps> = ({
                 <PenTool className="h-3.5 w-3.5" />
                 <span>{busy ? '...' : 'SVG'}</span>
               </span>
-              <span className="text-[10px] font-normal text-sky-200/85">متجه نقي</span>
+              <span className="text-[10px] font-normal text-sky-200/85">
+                {isMultiPageSheet ? 'ملفان متجهان' : 'متجه نقي'}
+              </span>
             </button>
           </div>
         </div>

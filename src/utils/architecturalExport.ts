@@ -36,6 +36,14 @@ import {
 } from './cadGeometry';
 import { solveAutoLayout } from './wallMergeEngine';
 import { downloadBlobOffline, sanitizeDownloadFilename } from './mobileDownload';
+import {
+  computeOpeningSchedulesLayout,
+  extractOpeningScheduleItems,
+  getOpeningCellText,
+  type OpeningScheduleOptions,
+  type OpeningSchedulesBandLayout,
+  type OpeningTableLayout,
+} from './openingSchedules';
 
 export type ArchitecturalPlotStyle = 'arch_bw' | 'color_print' | 'dark_cad';
 export type ArchitecturalSheetSize = 'A3' | 'A4';
@@ -53,6 +61,8 @@ export interface ArchitecturalSheetOptions {
   includePinnedMeasurements?: boolean;
   includeSanitaryFixtures?: boolean;
   includeRoomSchedule?: boolean;
+  includeOpeningSchedules?: boolean;
+  openingScheduleOptions?: OpeningScheduleOptions;
   ownerSignature?: string;
 }
 
@@ -231,6 +241,10 @@ interface PreparedSheet {
   titleBox: { x: number; y: number; w: number; h: number };
   /** Optional Room Schedule panel box inside bottom-left or left of title block (mm). */
   scheduleBox: { x: number; y: number; w: number; h: number } | null;
+  /** Optional inline Doors/Windows schedules band directly above titleBox (mm). */
+  openingBandBox: { x: number; y: number; w: number; h: number } | null;
+  /** Computed dynamic layout for Doors & Windows schedules (shared across SVG/PNG/PDF). */
+  openingLayout: OpeningSchedulesBandLayout;
   /** Pixels/mm multiplier: 1 meter in world = `mmPerMeter` mm on sheet. */
   mmPerMeter: number;
   /** Display scale denominator (e.g. 50 -> 1:50, 100 -> 1:100, or rounded auto). */
@@ -307,6 +321,8 @@ function prepareSheet(options: ArchitecturalSheetOptions): PreparedSheet {
     includePinnedMeasurements = true,
     includeSanitaryFixtures = true,
     includeRoomSchedule = true,
+    includeOpeningSchedules = true,
+    openingScheduleOptions,
   } = options;
 
   const isA3 = sheetSize === 'A3';
@@ -365,15 +381,37 @@ function prepareSheet(options: ArchitecturalSheetOptions): PreparedSheet {
       scheduleRows.push({
         index: idx + 1,
         name: r.label || r.code,
-        dims: `P=${r.perimeter.toFixed(1)}`,
+        dims: `P=${(r.perimeter ?? 0).toFixed(1)}`,
         area: r.area.toFixed(2),
         openings: '-',
       });
     });
   }
 
-  // Bottom Title Block (spans right side in RTL) + optional left-side Room Schedule
+  // Bottom Title Block (spans full width in RTL) + optional inline Doors/Windows band + left-side Room Schedule
   const titleH = isA3 ? 34 : 27;
+  const page2HeaderH = isA3 ? 16 : 13;
+  const page2FooterH = isA3 ? 18 : 15;
+  const openingItems = includeOpeningSchedules
+    ? extractOpeningScheduleItems(floor, source, solved)
+    : { doors: [], windows: [] };
+  const openingLayout = computeOpeningSchedulesLayout(openingItems.doors, openingItems.windows, {
+    availWidthMm: frameW,
+    maxInlineHeightMm: isA3 ? 58 : 44,
+    sheetSize,
+    options: includeOpeningSchedules
+      ? openingScheduleOptions
+      : { ...openingScheduleOptions, hideEmptyTables: true },
+    fullPageWidthMm: frameW,
+    fullPageHeightMm: Math.max(80, frameH - page2HeaderH - page2FooterH - 6),
+  });
+
+  const openingBandGap = 2;
+  const inlineOpeningH =
+    openingLayout.visible && !openingLayout.useSeparatePage ? openingLayout.totalHeightMm : 0;
+  const bodyBottomReserve = titleH + 2 + (inlineOpeningH > 0 ? inlineOpeningH + openingBandGap : 0);
+  const bodyH = Math.max(60, frameH - bodyBottomReserve);
+
   // On A4, show schedule on the left column only if there are <= 8 rooms so plan stays roomy
   const showSideSchedule = includeRoomSchedule && scheduleRows.length > 0 && (isA3 || scheduleRows.length <= 8);
   const scheduleW = showSideSchedule ? (isA3 ? 96 : 74) : 0;
@@ -383,7 +421,7 @@ function prepareSheet(options: ArchitecturalSheetOptions): PreparedSheet {
         x: frameX,
         y: frameY,
         w: scheduleW,
-        h: frameH - titleH - 2,
+        h: bodyH,
       }
     : null;
 
@@ -394,11 +432,21 @@ function prepareSheet(options: ArchitecturalSheetOptions): PreparedSheet {
     h: titleH,
   };
 
+  const openingBandBox =
+    inlineOpeningH > 0
+      ? {
+          x: frameX,
+          y: titleBox.y - openingBandGap - inlineOpeningH,
+          w: frameW,
+          h: inlineOpeningH,
+        }
+      : null;
+
   const planBox = {
     x: frameX + (scheduleBox ? scheduleBox.w + 2.5 : 0),
     y: frameY,
     w: frameW - (scheduleBox ? scheduleBox.w + 2.5 : 0),
-    h: frameH - titleH - 2,
+    h: bodyH,
   };
 
   // Compute combined world bounds (in Y-down meters)
@@ -488,6 +536,8 @@ function prepareSheet(options: ArchitecturalSheetOptions): PreparedSheet {
     planBox,
     titleBox,
     scheduleBox,
+    openingBandBox,
+    openingLayout,
     mmPerMeter,
     scaleDenom,
     isExactScale,
@@ -539,14 +589,191 @@ function polygonToSvgPath(pts: Pt2[], tx: (x: number) => number, ty: (y: number)
   return `${d} Z`;
 }
 
+function fitCellText(text: string, colWidthMm: number, fontMm: number, isNumeric: boolean): string {
+  const charFactor = isNumeric ? 0.56 : 0.62;
+  const maxChars = Math.max(3, Math.floor((colWidthMm - 1.4) / Math.max(0.8, fontMm * charFactor)));
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, Math.max(2, maxChars - 1))}…`;
+}
+
+function renderOpeningTableSvg(
+  table: OpeningTableLayout,
+  layout: OpeningSchedulesBandLayout,
+  ox: number,
+  oy: number,
+  pal: SheetPalette
+): string {
+  if (!table.visible) return '';
+  const tx = ox + table.xMm;
+  const ty = oy;
+  const tw = table.widthMm;
+  const th = table.heightMm;
+  const titleH = layout.titleHeightMm;
+  const colH = layout.colHeaderHeightMm;
+  const rowH = layout.rowHeightMm;
+  const out: string[] = [];
+
+  out.push(
+    `<g id="opening-schedule-${table.kind}">`,
+    `<rect x="${f2(tx)}" y="${f2(ty)}" width="${f2(tw)}" height="${f2(th)}" fill="${pal.paperBg}" stroke="none"/>`,
+    `<rect x="${f2(tx)}" y="${f2(ty)}" width="${f2(tw)}" height="${f2(titleH)}" fill="${pal.titleHeaderBg}" stroke="none"/>`,
+    `<text x="${f2(tx + tw / 2)}" y="${f2(ty + titleH * 0.66)}" text-anchor="middle" class="ar" font-size="${layout.titleFontMm}" font-weight="800" fill="${pal.textPrimary}">${escapeXml(table.title)}</text>`,
+    `<line x1="${f2(tx)}" y1="${f2(ty + titleH)}" x2="${f2(tx + tw)}" y2="${f2(ty + titleH)}" stroke="${pal.borderInner}" stroke-width="0.28"/>`
+  );
+
+  if (table.isEmpty) {
+    const bodyH = th - titleH;
+    out.push(
+      `<rect x="${f2(tx)}" y="${f2(ty + titleH)}" width="${f2(tw)}" height="${f2(bodyH)}" fill="${pal.titleBg}" stroke="none"/>`,
+      `<text x="${f2(tx + tw / 2)}" y="${f2(ty + titleH + bodyH * 0.6)}" text-anchor="middle" class="ar" font-size="${layout.cellFontMm}" font-weight="600" fill="${pal.textMuted}">${escapeXml(table.emptyMessage)}</text>`,
+      `<rect x="${f2(tx)}" y="${f2(ty)}" width="${f2(tw)}" height="${f2(th)}" fill="none" stroke="${pal.borderOuter}" stroke-width="0.34"/>`,
+      `</g>`
+    );
+    return out.join('\n');
+  }
+
+  // Column header band background
+  const chY = ty + titleH;
+  out.push(
+    `<rect x="${f2(tx)}" y="${f2(chY)}" width="${f2(tw)}" height="${f2(colH)}" fill="${pal.titleBg}" stroke="none"/>`
+  );
+
+  // Subtle alternating row shading & horizontal rules
+  const dataY = chY + colH;
+  for (let r = 0; r < table.rowCount; r++) {
+    const ry = dataY + r * rowH;
+    if (r % 2 === 1) {
+      out.push(
+        `<rect x="${f2(tx)}" y="${f2(ry)}" width="${f2(tw)}" height="${f2(rowH)}" fill="${pal.titleBg}" fill-opacity="0.55" stroke="none"/>`
+      );
+    }
+    if (r > 0) {
+      out.push(
+        `<line x1="${f2(tx)}" y1="${f2(ry)}" x2="${f2(tx + tw)}" y2="${f2(ry)}" stroke="${pal.titleRule}" stroke-width="0.13" stroke-opacity="0.7"/>`
+      );
+    }
+  }
+  out.push(
+    `<line x1="${f2(tx)}" y1="${f2(dataY)}" x2="${f2(tx + tw)}" y2="${f2(dataY)}" stroke="${pal.borderInner}" stroke-width="0.24"/>`
+  );
+
+  // Groups (RTL: index 0 is rightmost) & their 5 columns
+  for (const grp of table.groups) {
+    if (grp.groupIndex > 0) {
+      const gxRight = ox + grp.xMm + grp.widthMm;
+      out.push(
+        `<line x1="${f2(gxRight)}" y1="${f2(chY)}" x2="${f2(gxRight)}" y2="${f2(ty + th)}" stroke="${pal.borderOuter}" stroke-width="0.34"/>`
+      );
+    }
+    grp.columns.forEach((col, cIdx) => {
+      if (cIdx > 0) {
+        const cxRight = ox + col.xMm + col.widthMm;
+        out.push(
+          `<line x1="${f2(cxRight)}" y1="${f2(chY)}" x2="${f2(cxRight)}" y2="${f2(ty + th)}" stroke="${pal.titleRule}" stroke-width="0.13" stroke-opacity="0.75"/>`
+        );
+      }
+      const centerX = ox + col.centerXMm;
+      out.push(
+        `<text x="${f2(centerX)}" y="${f2(chY + colH * 0.66)}" text-anchor="middle" class="ar" font-size="${layout.colFontMm}" font-weight="700" fill="${pal.textSecondary}">${escapeXml(col.label)}</text>`
+      );
+      for (let r = 0; r < table.rowCount; r++) {
+        const item = grp.rows[r];
+        if (!item) continue; // Bordered empty filler cell
+        const raw = getOpeningCellText(item, col.key, false);
+        const text = fitCellText(raw, col.widthMm, layout.cellFontMm, col.isNumeric);
+        const midY = dataY + r * rowH + rowH * 0.66;
+        const cls = col.isNumeric ? 'num' : 'ar';
+        const fw = col.key === 'code' || col.key === 'count' ? '700' : '500';
+        const fill = col.key === 'code' || col.key === 'count' ? pal.textPrimary : pal.textSecondary;
+        out.push(
+          `<text x="${f2(centerX)}" y="${f2(midY)}" text-anchor="middle" class="${cls}" font-size="${layout.cellFontMm}" font-weight="${fw}" fill="${fill}">${escapeXml(text)}</text>`
+        );
+      }
+    });
+  }
+
+  // Crisp outer frame
+  out.push(
+    `<rect x="${f2(tx)}" y="${f2(ty)}" width="${f2(tw)}" height="${f2(th)}" fill="none" stroke="${pal.borderOuter}" stroke-width="0.34"/>`,
+    `</g>`
+  );
+  return out.join('\n');
+}
+
+function renderOpeningSchedulesSvg(
+  layout: OpeningSchedulesBandLayout,
+  ox: number,
+  oy: number,
+  pal: SheetPalette
+): string {
+  if (!layout.visible) return '';
+  return [
+    `<g id="opening-schedules">`,
+    renderOpeningTableSvg(layout.doors, layout, ox, oy, pal),
+    renderOpeningTableSvg(layout.windows, layout, ox, oy, pal),
+    `</g>`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function renderOpeningSchedulesPageSvg(
+  options: ArchitecturalSheetOptions,
+  s: PreparedSheet,
+  pal: SheetPalette
+): string {
+  const isA3 = s.widthMm > 350;
+  const m = s.marginMm;
+  const ip = s.innerPadMm;
+  const fx = m + ip;
+  const fy = m + ip;
+  const fw = s.widthMm - 2 * fx;
+  const fh = s.heightMm - 2 * fy;
+  const hdrH = isA3 ? 16 : 13;
+  const ftrH = isA3 ? 18 : 15;
+  const sheetLabel = `${options.sheetSize ?? 'A3'} · 2/2`;
+  const parts: string[] = [
+    `<?xml version="1.0" encoding="UTF-8"?>`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${s.widthMm}mm" height="${s.heightMm}mm" viewBox="0 0 ${s.widthMm} ${s.heightMm}">`,
+    `<defs><style>`,
+    `.ar { font-family: ${SHEET_FONT_AR}; direction: rtl; unicode-bidi: isolate; }`,
+    `.num { font-family: ${SHEET_FONT_NUM}; direction: ltr; unicode-bidi: isolate; font-variant-numeric: tabular-nums; }`,
+    `</style></defs>`,
+    `<rect x="0" y="0" width="${s.widthMm}" height="${s.heightMm}" fill="${pal.paperBg}"/>`,
+    `<rect x="${f2(m)}" y="${f2(m)}" width="${f2(s.widthMm - 2 * m)}" height="${f2(s.heightMm - 2 * m)}" fill="none" stroke="${pal.borderOuter}" stroke-width="0.65"/>`,
+    `<rect x="${f2(fx)}" y="${f2(fy)}" width="${f2(fw)}" height="${f2(fh)}" fill="none" stroke="${pal.borderInner}" stroke-width="0.22"/>`,
+    // Header band
+    `<rect x="${f2(fx)}" y="${f2(fy)}" width="${f2(fw)}" height="${f2(hdrH)}" fill="${pal.titleHeaderBg}" stroke="${pal.borderOuter}" stroke-width="0.4"/>`,
+    `<text x="${f2(fx + fw - 4)}" y="${f2(fy + hdrH * 0.48)}" text-anchor="end" class="ar" font-size="${isA3 ? 4.2 : 3.3}" font-weight="800" fill="${pal.textPrimary}">جداول الأبواب والنوافذ</text>`,
+    `<text x="${f2(fx + fw - 4)}" y="${f2(fy + hdrH * 0.8)}" text-anchor="end" class="ar" font-size="${isA3 ? 2.2 : 1.75}" font-weight="600" fill="${pal.textSecondary}">${escapeXml(
+      `${options.projectName || 'مخطط مسح هندسي'}${options.buildingName ? ` · ${options.buildingName}` : ''} · ${options.floor.name}`
+    )}</text>`,
+    `<text x="${f2(fx + 4)}" y="${f2(fy + hdrH * 0.52)}" text-anchor="start" class="ar" font-size="${isA3 ? 2.8 : 2.2}" font-weight="800" fill="${pal.textPrimary}">صفحة 2 / 2</text>`,
+    `<text x="${f2(fx + 4)}" y="${f2(fy + hdrH * 0.82)}" text-anchor="start" class="ar" font-size="${isA3 ? 1.9 : 1.55}" fill="${pal.textMuted}">ملحق المخطط المعماري</text>`,
+    // Schedules
+    renderOpeningSchedulesSvg(s.openingLayout, fx, fy + hdrH + 3, pal),
+    // Compact bottom title strip
+    `<rect x="${f2(fx)}" y="${f2(fy + fh - ftrH)}" width="${f2(fw)}" height="${f2(ftrH)}" fill="${pal.titleBg}" stroke="${pal.borderOuter}" stroke-width="0.4"/>`,
+    `<text x="${f2(fx + fw - 4)}" y="${f2(fy + fh - ftrH * 0.46)}" text-anchor="end" class="ar" font-size="${isA3 ? 2.4 : 1.95}" font-weight="700" fill="${pal.textPrimary}">${escapeXml(
+      `إجمالي الأبواب: ${s.openingLayout.doors.totalQuantity} (${s.openingLayout.doors.itemCount} نوع)  |  إجمالي النوافذ: ${s.openingLayout.windows.totalQuantity} (${s.openingLayout.windows.itemCount} نوع)`
+    )}</text>`,
+    `<text x="${f2(fx + 4)}" y="${f2(fy + fh - ftrH * 0.46)}" text-anchor="start" class="num" font-size="${isA3 ? 2.3 : 1.85}" font-weight="700" fill="${pal.textSecondary}">${escapeXml(
+      `${sheetLabel} · ${s.dateStr} · NTS`
+    )}</text>`,
+    `</svg>`,
+  ];
+  return parts.join('\n');
+}
+
 // =============================================================================
 // 1. PURE VECTOR SVG GENERATOR (exact mm dimensions, printable, offline)
 // =============================================================================
 
-export function buildArchitecturalSheetSvg(options: ArchitecturalSheetOptions): string {
-  const plotStyle = options.plotStyle ?? 'arch_bw';
-  const pal = getSheetPalette(plotStyle);
-  const s = prepareSheet(options);
+function buildArchitecturalSheetSvgFromPrepared(
+  options: ArchitecturalSheetOptions,
+  s: PreparedSheet,
+  pal: SheetPalette
+): string {
   const isA3 = s.widthMm > 350;
 
   const txA = (wx: number) => s.worldOriginX + (wx + s.autoOffsetM.x) * s.mmPerMeter;
@@ -1098,6 +1325,11 @@ export function buildArchitecturalSheetSvg(options: ArchitecturalSheetOptions): 
     );
   }
 
+  // --- Dynamic Doors & Windows Schedules (inline band above Title Block) ---
+  if (s.openingBandBox) {
+    parts.push(renderOpeningSchedulesSvg(s.openingLayout, s.openingBandBox.x, s.openingBandBox.y, pal));
+  }
+
   // --- RTL Architectural Title Block (bottom strip) ---
   const tb = s.titleBox;
   const colRightW = tb.w * 0.34; // Project + Building
@@ -1146,7 +1378,7 @@ export function buildArchitecturalSheetSvg(options: ArchitecturalSheetOptions): 
     }</text>`,
     // Left cell (Scale, Unit, Date, Sheet Size)
     `<text x="${f2(xLeft + colLeftW - 2.5)}" y="${f2(tb.y + tb.h * 0.19)}" text-anchor="end" class="ar" font-size="${lblFs}" fill="${pal.textMuted}">المقياس / الورق</text>`,
-    `<text x="${f2(xLeft + colLeftW / 2)}" y="${f2(tb.y + tb.h * 0.41)}" text-anchor="middle" class="num" font-size="${valFs}" font-weight="800" fill="${pal.textPrimary}">1:${s.scaleDenom} · ${options.sheetSize ?? 'A3'}</text>`,
+    `<text x="${f2(xLeft + colLeftW / 2)}" y="${f2(tb.y + tb.h * 0.41)}" text-anchor="middle" class="num" font-size="${valFs}" font-weight="800" fill="${pal.textPrimary}">1:${s.scaleDenom} · ${options.sheetSize ?? 'A3'}${s.openingLayout.useSeparatePage ? ' · 1/2' : ''}</text>`,
     `<text x="${f2(xLeft + colLeftW - 2.5)}" y="${f2(tb.y + tb.h * 0.68)}" text-anchor="end" class="ar" font-size="${lblFs}" fill="${pal.textMuted}">التاريخ / الوحدة</text>`,
     `<text x="${f2(xLeft + colLeftW / 2)}" y="${f2(tb.y + tb.h * 0.89)}" text-anchor="middle" class="num" font-size="${valFs * 0.78}" font-weight="600" fill="${pal.textSecondary}">${s.dateStr} · m</text>`,
     `</g>`
@@ -1154,6 +1386,22 @@ export function buildArchitecturalSheetSvg(options: ArchitecturalSheetOptions): 
 
   parts.push(`</svg>`);
   return parts.filter(Boolean).join('\n');
+}
+
+export function buildArchitecturalSheetSvg(options: ArchitecturalSheetOptions): string {
+  const pal = getSheetPalette(options.plotStyle ?? 'arch_bw');
+  const s = prepareSheet(options);
+  return buildArchitecturalSheetSvgFromPrepared(options, s, pal);
+}
+
+export function buildArchitecturalSheetSvgPages(options: ArchitecturalSheetOptions): string[] {
+  const pal = getSheetPalette(options.plotStyle ?? 'arch_bw');
+  const s = prepareSheet(options);
+  const page1 = buildArchitecturalSheetSvgFromPrepared(options, s, pal);
+  if (s.openingLayout.visible && s.openingLayout.useSeparatePage) {
+    return [page1, renderOpeningSchedulesPageSvg(options, s, pal)];
+  }
+  return [page1];
 }
 
 // =============================================================================
@@ -1209,13 +1457,256 @@ function drawHaloText(
   ctx.restore();
 }
 
-export function renderArchitecturalSheetToCanvas(
+function renderOpeningTableCanvas(
+  ctx: CanvasRenderingContext2D,
+  table: OpeningTableLayout,
+  layout: OpeningSchedulesBandLayout,
+  ox: number,
+  oy: number,
+  pal: SheetPalette
+): void {
+  if (!table.visible) return;
+  const tx = ox + table.xMm;
+  const ty = oy;
+  const tw = table.widthMm;
+  const th = table.heightMm;
+  const titleH = layout.titleHeightMm;
+  const colH = layout.colHeaderHeightMm;
+  const rowH = layout.rowHeightMm;
+
+  ctx.save();
+  ctx.fillStyle = pal.paperBg;
+  ctx.fillRect(tx, ty, tw, th);
+
+  // Title bar
+  ctx.fillStyle = pal.titleHeaderBg;
+  ctx.fillRect(tx, ty, tw, titleH);
+  ctx.strokeStyle = pal.borderInner;
+  ctx.lineWidth = 0.28;
+  ctx.beginPath();
+  ctx.moveTo(tx, ty + titleH);
+  ctx.lineTo(tx + tw, ty + titleH);
+  ctx.stroke();
+
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'center';
+  ctx.direction = 'rtl';
+  ctx.font = `800 ${layout.titleFontMm}px ${SHEET_FONT_AR}`;
+  ctx.fillStyle = pal.textPrimary;
+  ctx.fillText(table.title, tx + tw / 2, ty + titleH / 2, tw - 3);
+
+  if (table.isEmpty) {
+    const bodyH = th - titleH;
+    ctx.fillStyle = pal.titleBg;
+    ctx.fillRect(tx, ty + titleH, tw, bodyH);
+    ctx.font = `600 ${layout.cellFontMm}px ${SHEET_FONT_AR}`;
+    ctx.fillStyle = pal.textMuted;
+    ctx.fillText(table.emptyMessage, tx + tw / 2, ty + titleH + bodyH / 2, tw - 3);
+    ctx.strokeStyle = pal.borderOuter;
+    ctx.lineWidth = 0.34;
+    ctx.strokeRect(tx, ty, tw, th);
+    ctx.restore();
+    return;
+  }
+
+  const chY = ty + titleH;
+  const dataY = chY + colH;
+
+  // Column header fill
+  ctx.fillStyle = pal.titleBg;
+  ctx.fillRect(tx, chY, tw, colH);
+
+  // Alternating row tints & horizontal lines
+  for (let r = 0; r < table.rowCount; r++) {
+    const ry = dataY + r * rowH;
+    if (r % 2 === 1) {
+      ctx.save();
+      ctx.globalAlpha = 0.55;
+      ctx.fillStyle = pal.titleBg;
+      ctx.fillRect(tx, ry, tw, rowH);
+      ctx.restore();
+    }
+    if (r > 0) {
+      ctx.save();
+      ctx.globalAlpha = 0.7;
+      ctx.strokeStyle = pal.titleRule;
+      ctx.lineWidth = 0.13;
+      ctx.beginPath();
+      ctx.moveTo(tx, ry);
+      ctx.lineTo(tx + tw, ry);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  ctx.strokeStyle = pal.borderInner;
+  ctx.lineWidth = 0.24;
+  ctx.beginPath();
+  ctx.moveTo(tx, dataY);
+  ctx.lineTo(tx + tw, dataY);
+  ctx.stroke();
+
+  // Groups & columns
+  for (const grp of table.groups) {
+    if (grp.groupIndex > 0) {
+      const gxRight = ox + grp.xMm + grp.widthMm;
+      ctx.strokeStyle = pal.borderOuter;
+      ctx.lineWidth = 0.34;
+      ctx.beginPath();
+      ctx.moveTo(gxRight, chY);
+      ctx.lineTo(gxRight, ty + th);
+      ctx.stroke();
+    }
+    grp.columns.forEach((col, cIdx) => {
+      if (cIdx > 0) {
+        const cxRight = ox + col.xMm + col.widthMm;
+        ctx.save();
+        ctx.globalAlpha = 0.75;
+        ctx.strokeStyle = pal.titleRule;
+        ctx.lineWidth = 0.13;
+        ctx.beginPath();
+        ctx.moveTo(cxRight, chY);
+        ctx.lineTo(cxRight, ty + th);
+        ctx.stroke();
+        ctx.restore();
+      }
+      const centerX = ox + col.centerXMm;
+      const maxTextW = Math.max(2, col.widthMm - 1.2);
+      ctx.direction = 'rtl';
+      ctx.font = `700 ${layout.colFontMm}px ${SHEET_FONT_AR}`;
+      ctx.fillStyle = pal.textSecondary;
+      ctx.fillText(col.label, centerX, chY + colH / 2, maxTextW);
+
+      for (let r = 0; r < table.rowCount; r++) {
+        const item = grp.rows[r];
+        if (!item) continue;
+        const text = getOpeningCellText(item, col.key, false);
+        const midY = dataY + r * rowH + rowH / 2;
+        const fw = col.key === 'code' || col.key === 'count' ? 700 : 500;
+        ctx.direction = col.isNumeric ? 'ltr' : 'rtl';
+        ctx.font = `${fw} ${layout.cellFontMm}px ${col.isNumeric ? SHEET_FONT_NUM : SHEET_FONT_AR}`;
+        ctx.fillStyle = col.key === 'code' || col.key === 'count' ? pal.textPrimary : pal.textSecondary;
+        ctx.fillText(text, centerX, midY, maxTextW);
+      }
+    });
+  }
+
+  ctx.strokeStyle = pal.borderOuter;
+  ctx.lineWidth = 0.34;
+  ctx.strokeRect(tx, ty, tw, th);
+  ctx.restore();
+}
+
+function renderOpeningSchedulesCanvas(
+  ctx: CanvasRenderingContext2D,
+  layout: OpeningSchedulesBandLayout,
+  ox: number,
+  oy: number,
+  pal: SheetPalette
+): void {
+  if (!layout.visible) return;
+  renderOpeningTableCanvas(ctx, layout.doors, layout, ox, oy, pal);
+  renderOpeningTableCanvas(ctx, layout.windows, layout, ox, oy, pal);
+}
+
+function renderOpeningSchedulesPageCanvas(
   options: ArchitecturalSheetOptions,
+  s: PreparedSheet,
+  pal: SheetPalette,
   targetLongSidePx?: number
 ): HTMLCanvasElement {
-  const plotStyle = options.plotStyle ?? 'arch_bw';
-  const pal = getSheetPalette(plotStyle);
-  const s = prepareSheet(options);
+  const isA3 = s.widthMm > 350;
+  const longSide = targetLongSidePx ?? (isA3 ? 3508 : 2970);
+  const pxPerMm = longSide / s.widthMm;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(s.widthMm * pxPerMm);
+  canvas.height = Math.round(s.heightMm * pxPerMm);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas 2D context unavailable');
+  ctx.scale(pxPerMm, pxPerMm);
+
+  const m = s.marginMm;
+  const ip = s.innerPadMm;
+  const fx = m + ip;
+  const fy = m + ip;
+  const fw = s.widthMm - 2 * fx;
+  const fh = s.heightMm - 2 * fy;
+  const hdrH = isA3 ? 16 : 13;
+  const ftrH = isA3 ? 18 : 15;
+
+  ctx.fillStyle = pal.paperBg;
+  ctx.fillRect(0, 0, s.widthMm, s.heightMm);
+  ctx.strokeStyle = pal.borderOuter;
+  ctx.lineWidth = 0.65;
+  ctx.strokeRect(m, m, s.widthMm - 2 * m, s.heightMm - 2 * m);
+  ctx.strokeStyle = pal.borderInner;
+  ctx.lineWidth = 0.22;
+  ctx.strokeRect(fx, fy, fw, fh);
+
+  // Header band
+  ctx.fillStyle = pal.titleHeaderBg;
+  ctx.strokeStyle = pal.borderOuter;
+  ctx.lineWidth = 0.4;
+  ctx.fillRect(fx, fy, fw, hdrH);
+  ctx.strokeRect(fx, fy, fw, hdrH);
+
+  ctx.textBaseline = 'middle';
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'right';
+  ctx.font = `800 ${isA3 ? 4.2 : 3.3}px ${SHEET_FONT_AR}`;
+  ctx.fillStyle = pal.textPrimary;
+  ctx.fillText('جداول الأبواب والنوافذ', fx + fw - 4, fy + hdrH * 0.4);
+  ctx.font = `600 ${isA3 ? 2.2 : 1.75}px ${SHEET_FONT_AR}`;
+  ctx.fillStyle = pal.textSecondary;
+  ctx.fillText(
+    `${options.projectName || 'مخطط مسح هندسي'}${options.buildingName ? ` · ${options.buildingName}` : ''} · ${options.floor.name}`,
+    fx + fw - 4,
+    fy + hdrH * 0.74,
+    fw * 0.7
+  );
+
+  ctx.textAlign = 'left';
+  ctx.font = `800 ${isA3 ? 2.8 : 2.2}px ${SHEET_FONT_AR}`;
+  ctx.fillStyle = pal.textPrimary;
+  ctx.fillText('صفحة 2 / 2', fx + 4, fy + hdrH * 0.42);
+  ctx.font = `500 ${isA3 ? 1.9 : 1.55}px ${SHEET_FONT_AR}`;
+  ctx.fillStyle = pal.textMuted;
+  ctx.fillText('ملحق المخطط المعماري', fx + 4, fy + hdrH * 0.75);
+
+  renderOpeningSchedulesCanvas(ctx, s.openingLayout, fx, fy + hdrH + 3, pal);
+
+  // Footer band
+  const ftrY = fy + fh - ftrH;
+  ctx.fillStyle = pal.titleBg;
+  ctx.strokeStyle = pal.borderOuter;
+  ctx.lineWidth = 0.4;
+  ctx.fillRect(fx, ftrY, fw, ftrH);
+  ctx.strokeRect(fx, ftrY, fw, ftrH);
+
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'right';
+  ctx.font = `700 ${isA3 ? 2.4 : 1.95}px ${SHEET_FONT_AR}`;
+  ctx.fillStyle = pal.textPrimary;
+  ctx.fillText(
+    `إجمالي الأبواب: ${s.openingLayout.doors.totalQuantity} (${s.openingLayout.doors.itemCount} نوع)  |  إجمالي النوافذ: ${s.openingLayout.windows.totalQuantity} (${s.openingLayout.windows.itemCount} نوع)`,
+    fx + fw - 4,
+    ftrY + ftrH / 2
+  );
+  ctx.direction = 'ltr';
+  ctx.textAlign = 'left';
+  ctx.font = `700 ${isA3 ? 2.3 : 1.85}px ${SHEET_FONT_NUM}`;
+  ctx.fillStyle = pal.textSecondary;
+  ctx.fillText(`${options.sheetSize ?? 'A3'} · 2/2 · ${s.dateStr} · NTS`, fx + 4, ftrY + ftrH / 2);
+
+  return canvas;
+}
+
+function renderArchitecturalSheetCanvasFromPrepared(
+  options: ArchitecturalSheetOptions,
+  s: PreparedSheet,
+  pal: SheetPalette,
+  targetLongSidePx?: number
+): HTMLCanvasElement {
   const isA3 = s.widthMm > 350;
 
   // Default 3508 x 2480 for A3 (8.7 MP — safely under iOS Safari's 16 MP canvas ceiling!)
@@ -1858,6 +2349,11 @@ export function renderArchitecturalSheetToCanvas(
     ctx.fillText('m²', xOpen + cOpen / 2, fy + 2.7);
   }
 
+  // Dynamic Doors & Windows Schedules (inline band above Title Block)
+  if (s.openingBandBox) {
+    renderOpeningSchedulesCanvas(ctx, s.openingLayout, s.openingBandBox.x, s.openingBandBox.y, pal);
+  }
+
   // RTL Title Block
   const tb = s.titleBox;
   const colRightW = tb.w * 0.34;
@@ -1978,7 +2474,11 @@ export function renderArchitecturalSheetToCanvas(
   ctx.textAlign = 'center';
   ctx.font = `800 ${valFs}px ${SHEET_FONT_NUM}`;
   ctx.fillStyle = pal.textPrimary;
-  ctx.fillText(`1:${s.scaleDenom} · ${options.sheetSize ?? 'A3'}`, xLeft + colLeftW / 2, tb.y + tb.h * 0.36);
+  ctx.fillText(
+    `1:${s.scaleDenom} · ${options.sheetSize ?? 'A3'}${s.openingLayout.useSeparatePage ? ' · 1/2' : ''}`,
+    xLeft + colLeftW / 2,
+    tb.y + tb.h * 0.36
+  );
   ctx.direction = 'rtl';
   ctx.textAlign = 'right';
   ctx.font = `400 ${lblFs}px ${SHEET_FONT_AR}`;
@@ -1993,22 +2493,30 @@ export function renderArchitecturalSheetToCanvas(
   return canvas;
 }
 
+export function renderArchitecturalSheetToCanvas(
+  options: ArchitecturalSheetOptions,
+  targetLongSidePx?: number
+): HTMLCanvasElement {
+  const pal = getSheetPalette(options.plotStyle ?? 'arch_bw');
+  const s = prepareSheet(options);
+  return renderArchitecturalSheetCanvasFromPrepared(options, s, pal, targetLongSidePx);
+}
+
 // =============================================================================
 // 3. ZERO-DEPENDENCY EXACT-SIZE PDF-1.4 WRITER (JPEG stream + exact xref)
 // =============================================================================
 
-export function buildSimplePdfFromJpeg(
-  jpegBytes: Uint8Array,
-  imgWidthPx: number,
-  imgHeightPx: number,
-  pageWidthMm: number,
-  pageHeightMm: number
-): Uint8Array {
-  const mmToPt = 72 / 25.4;
-  const wPt = f3(pageWidthMm * mmToPt);
-  const hPt = f3(pageHeightMm * mmToPt);
-  const encoder = new TextEncoder();
+export interface PdfJpegPage {
+  jpegBytes: Uint8Array;
+  imgWidthPx: number;
+  imgHeightPx: number;
+  pageWidthMm: number;
+  pageHeightMm: number;
+}
 
+export function buildMultiPagePdfFromJpegs(pages: PdfJpegPage[]): Uint8Array {
+  const mmToPt = 72 / 25.4;
+  const encoder = new TextEncoder();
   const chunks: Uint8Array[] = [];
   let cursor = 0;
   const pushStr = (s: string) => {
@@ -2021,7 +2529,6 @@ export function buildSimplePdfFromJpeg(
     cursor += b.length;
   };
 
-  // Header with binary marker comment
   pushStr('%PDF-1.4\n%\xFF\xFF\xFF\xFF\n');
 
   const offsets: number[] = [0];
@@ -2031,29 +2538,34 @@ export function buildSimplePdfFromJpeg(
   pushStr('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
 
   // Object 2: Pages
+  const kidsRefs = pages.map((_, idx) => `${3 + idx * 3} 0 R`).join(' ');
   offsets.push(cursor);
-  pushStr('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n');
+  pushStr(`2 0 obj\n<< /Type /Pages /Kids [${kidsRefs}] /Count ${pages.length} >>\nendobj\n`);
 
-  // Object 3: Page (exact A3 or A4 Landscape MediaBox)
-  offsets.push(cursor);
-  pushStr(
-    `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${wPt} ${hPt}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\nendobj\n`
-  );
+  pages.forEach((p, idx) => {
+    const pageObj = 3 + idx * 3;
+    const imgObj = pageObj + 1;
+    const contentObj = pageObj + 2;
+    const wPt = f3(p.pageWidthMm * mmToPt);
+    const hPt = f3(p.pageHeightMm * mmToPt);
 
-  // Object 4: JPEG Image XObject
-  offsets.push(cursor);
-  pushStr(
-    `4 0 obj\n<< /Type /XObject /Subtype /Image /Width ${imgWidthPx} /Height ${imgHeightPx} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpegBytes.length} >>\nstream\n`
-  );
-  pushBytes(jpegBytes);
-  pushStr('\nendstream\nendobj\n');
+    offsets.push(cursor);
+    pushStr(
+      `${pageObj} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${wPt} ${hPt}] /Resources << /XObject << /Im${idx} ${imgObj} 0 R >> >> /Contents ${contentObj} 0 R >>\nendobj\n`
+    );
 
-  // Object 5: Page content stream drawing full-bleed high-DPI sheet
-  const contentStr = `q\n${wPt} 0 0 ${hPt} 0 0 cm\n/Im0 Do\nQ\n`;
-  offsets.push(cursor);
-  pushStr(`5 0 obj\n<< /Length ${contentStr.length} >>\nstream\n${contentStr}endstream\nendobj\n`);
+    offsets.push(cursor);
+    pushStr(
+      `${imgObj} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${p.imgWidthPx} /Height ${p.imgHeightPx} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${p.jpegBytes.length} >>\nstream\n`
+    );
+    pushBytes(p.jpegBytes);
+    pushStr('\nendstream\nendobj\n');
 
-  // Cross-reference table
+    const contentStr = `q\n${wPt} 0 0 ${hPt} 0 0 cm\n/Im${idx} Do\nQ\n`;
+    offsets.push(cursor);
+    pushStr(`${contentObj} 0 obj\n<< /Length ${contentStr.length} >>\nstream\n${contentStr}endstream\nendobj\n`);
+  });
+
   const xrefOffset = cursor;
   pushStr(`xref\n0 ${offsets.length}\n`);
   pushStr('0000000000 65535 f \n');
@@ -2070,6 +2582,16 @@ export function buildSimplePdfFromJpeg(
     pos += c.length;
   }
   return total;
+}
+
+export function buildSimplePdfFromJpeg(
+  jpegBytes: Uint8Array,
+  imgWidthPx: number,
+  imgHeightPx: number,
+  pageWidthMm: number,
+  pageHeightMm: number
+): Uint8Array {
+  return buildMultiPagePdfFromJpegs([{ jpegBytes, imgWidthPx, imgHeightPx, pageWidthMm, pageHeightMm }]);
 }
 
 function makeBaseExportName(options: ArchitecturalSheetOptions): string {
@@ -2097,30 +2619,62 @@ async function canvasToBlobAndBytes(
   return { blob, bytes: new Uint8Array(buf) };
 }
 
-export async function exportArchitecturalSheetToSvg(options: ArchitecturalSheetOptions): Promise<void> {
-  const svg = buildArchitecturalSheetSvg(options);
-  const bytes = new TextEncoder().encode(svg);
-  const blob = new Blob([bytes], { type: 'image/svg+xml;charset=utf-8' });
-  await downloadBlobOffline(blob, `${makeBaseExportName(options)}.svg`, 'image/svg+xml', bytes);
+export async function exportArchitecturalSheetToSvg(options: ArchitecturalSheetOptions): Promise<number> {
+  const pages = buildArchitecturalSheetSvgPages(options);
+  const baseName = makeBaseExportName(options);
+  for (let i = 0; i < pages.length; i++) {
+    const bytes = new TextEncoder().encode(pages[i]);
+    const blob = new Blob([bytes], { type: 'image/svg+xml;charset=utf-8' });
+    const suffix = i === 0 ? '' : '_schedules';
+    await downloadBlobOffline(blob, `${baseName}${suffix}.svg`, 'image/svg+xml', bytes);
+  }
+  return pages.length;
 }
 
-export async function exportArchitecturalSheetToPng(options: ArchitecturalSheetOptions): Promise<void> {
-  const canvas = renderArchitecturalSheetToCanvas(options);
-  const { blob, bytes } = await canvasToBlobAndBytes(canvas, 'image/png');
-  await downloadBlobOffline(blob, `${makeBaseExportName(options)}.png`, 'image/png', bytes);
+export async function exportArchitecturalSheetToPng(options: ArchitecturalSheetOptions): Promise<number> {
+  const pal = getSheetPalette(options.plotStyle ?? 'arch_bw');
+  const s = prepareSheet(options);
+  const baseName = makeBaseExportName(options);
+  const canvas1 = renderArchitecturalSheetCanvasFromPrepared(options, s, pal);
+  const { blob, bytes } = await canvasToBlobAndBytes(canvas1, 'image/png');
+  await downloadBlobOffline(blob, `${baseName}.png`, 'image/png', bytes);
+  if (s.openingLayout.visible && s.openingLayout.useSeparatePage) {
+    const canvas2 = renderOpeningSchedulesPageCanvas(options, s, pal);
+    const enc2 = await canvasToBlobAndBytes(canvas2, 'image/png');
+    await downloadBlobOffline(enc2.blob, `${baseName}_schedules.png`, 'image/png', enc2.bytes);
+    return 2;
+  }
+  return 1;
 }
 
-export async function exportArchitecturalSheetToPdf(options: ArchitecturalSheetOptions): Promise<void> {
+export async function exportArchitecturalSheetToPdf(options: ArchitecturalSheetOptions): Promise<number> {
   const isA3 = (options.sheetSize ?? 'A3') === 'A3';
-  const canvas = renderArchitecturalSheetToCanvas(options, isA3 ? 3508 : 2970);
-  const { bytes: jpegBytes } = await canvasToBlobAndBytes(canvas, 'image/jpeg', 0.94);
-  const pdfBytes = buildSimplePdfFromJpeg(
-    jpegBytes,
-    canvas.width,
-    canvas.height,
-    isA3 ? 420 : 297,
-    isA3 ? 297 : 210
-  );
+  const longSide = isA3 ? 3508 : 2970;
+  const pageWidthMm = isA3 ? 420 : 297;
+  const pageHeightMm = isA3 ? 297 : 210;
+  const pal = getSheetPalette(options.plotStyle ?? 'arch_bw');
+  const s = prepareSheet(options);
+
+  const canvas1 = renderArchitecturalSheetCanvasFromPrepared(options, s, pal, longSide);
+  const enc1 = await canvasToBlobAndBytes(canvas1, 'image/jpeg', 0.94);
+  const pdfPages: PdfJpegPage[] = [
+    { jpegBytes: enc1.bytes, imgWidthPx: canvas1.width, imgHeightPx: canvas1.height, pageWidthMm, pageHeightMm },
+  ];
+
+  if (s.openingLayout.visible && s.openingLayout.useSeparatePage) {
+    const canvas2 = renderOpeningSchedulesPageCanvas(options, s, pal, longSide);
+    const enc2 = await canvasToBlobAndBytes(canvas2, 'image/jpeg', 0.94);
+    pdfPages.push({
+      jpegBytes: enc2.bytes,
+      imgWidthPx: canvas2.width,
+      imgHeightPx: canvas2.height,
+      pageWidthMm,
+      pageHeightMm,
+    });
+  }
+
+  const pdfBytes = buildMultiPagePdfFromJpegs(pdfPages);
   const blob = new Blob([new Uint8Array(pdfBytes)], { type: 'application/pdf' });
   await downloadBlobOffline(blob, `${makeBaseExportName(options)}.pdf`, 'application/pdf', pdfBytes);
+  return pdfPages.length;
 }
