@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   Building2,
@@ -30,6 +30,7 @@ import {
 import { BlockCard } from './components/BlockCard';
 import { BOQSummaryView } from './components/BOQSummaryView';
 import { MiniCadView } from './components/cad/MiniCadView';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { HomeLauncherView } from './components/HomeLauncherView';
 import { LiveDateTimeBadge } from './components/LiveDateTimeBadge';
 import { MechanicsSection } from './components/mechanics/MechanicsSection';
@@ -279,8 +280,29 @@ export default function App() {
     let swipeStartTime = 0;
     let edgeTracking = false;
 
+    const isInteractiveOrScrollable = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      if (target.closest('canvas, input, textarea, select, [contenteditable="true"], [data-no-edge-back]')) {
+        return true;
+      }
+      let node: HTMLElement | null = target;
+      while (node && node !== document.body) {
+        if (node.scrollWidth > node.clientWidth + 4) {
+          const ox = window.getComputedStyle(node).overflowX;
+          if (ox === 'auto' || ox === 'scroll') return true;
+        }
+        node = node.parentElement;
+      }
+      return false;
+    };
+
     const onTouchStart = (e: TouchEvent) => {
-      if (activeTabRef.current === 'home' || e.touches.length !== 1) {
+      if (
+        activeTabRef.current === 'home' ||
+        activeTabRef.current === 'cad' ||
+        e.touches.length !== 1 ||
+        isInteractiveOrScrollable(e.target)
+      ) {
         edgeTracking = false;
         return;
       }
@@ -301,7 +323,7 @@ export default function App() {
     const onTouchEnd = (e: TouchEvent) => {
       if (!edgeTracking || e.changedTouches.length !== 1) return;
       edgeTracking = false;
-      if (activeTabRef.current === 'home') return;
+      if (activeTabRef.current === 'home' || activeTabRef.current === 'cad') return;
       const touch = e.changedTouches[0];
       const dx = touch.clientX - swipeStartX;
       const dy = touch.clientY - swipeStartY;
@@ -311,13 +333,19 @@ export default function App() {
       }
     };
 
+    const onTouchCancel = () => {
+      edgeTracking = false;
+    };
+
     window.addEventListener('popstate', onPopState);
     window.addEventListener('touchstart', onTouchStart, { passive: true });
     window.addEventListener('touchend', onTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', onTouchCancel, { passive: true });
     return () => {
       window.removeEventListener('popstate', onPopState);
       window.removeEventListener('touchstart', onTouchStart);
       window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', onTouchCancel);
     };
   }, []);
 
@@ -405,7 +433,7 @@ export default function App() {
         scrollTimer = null;
       }
       if (didMutateWorkspaceRef.current || hasCompletedMountRecoveryRef.current) {
-        storageService.save(workspaceRef.current);
+        storageService.save(workspaceRef.current, { immediate: true });
       }
       updateUiResumeState({
         activeTab: activeTabRef.current,
@@ -492,7 +520,7 @@ export default function App() {
     }, 2500);
   };
 
-  const showToast = (text: string, undoTrashItem?: TrashItem) => {
+  const showToast = useCallback((text: string, undoTrashItem?: TrashItem) => {
     if (toastTimerRef.current) {
       window.clearTimeout(toastTimerRef.current);
     }
@@ -500,7 +528,7 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
     }, 5000);
-  };
+  }, []);
 
   const activeProject: Project =
     workspace.projects.find((p) => p.id === workspace.activeProjectId) || workspace.projects[0];
@@ -508,16 +536,19 @@ export default function App() {
   const priceHistory = workspace.priceHistory || [];
   const effectiveUnitPrices = getEffectiveUnitPrices(activeProject, priceRegistry);
 
-  const updateActiveProject = (updater: (project: Project) => Project) => {
-    setWorkspace((prev) => ({
-      ...prev,
-      projects: prev.projects.map((p) =>
-        p.id === activeProject.id
-          ? { ...updater(p), updatedAt: new Date().toISOString() }
-          : p
-      ),
-    }));
-  };
+  const updateActiveProject = useCallback((updater: (project: Project) => Project) => {
+    setWorkspace((prev) => {
+      const targetId = prev.projects.some((p) => p.id === prev.activeProjectId)
+        ? prev.activeProjectId
+        : prev.projects[0]?.id;
+      return {
+        ...prev,
+        projects: prev.projects.map((p) =>
+          p.id === targetId ? { ...updater(p), updatedAt: new Date().toISOString() } : p
+        ),
+      };
+    });
+  }, []);
 
   const handleUpdateProjectById = (projectId: string, updater: (project: Project) => Project) => {
     setWorkspace((prev) => ({
@@ -701,12 +732,15 @@ export default function App() {
   // =========================================================================
   // BLOCK & FLOOR OPERATIONS
   // =========================================================================
-  const handleUpdateBlock = (updatedBlock: Block) => {
-    updateActiveProject((proj) => ({
-      ...proj,
-      blocks: proj.blocks.map((b) => (b.id === updatedBlock.id ? updatedBlock : b)),
-    }));
-  };
+  const handleUpdateBlock = useCallback(
+    (updatedBlock: Block) => {
+      updateActiveProject((proj) => ({
+        ...proj,
+        blocks: proj.blocks.map((b) => (b.id === updatedBlock.id ? updatedBlock : b)),
+      }));
+    },
+    [updateActiveProject]
+  );
 
   const handleAddBlock = (customName?: string | React.MouseEvent): string => {
     const nextNum = activeProject.blocks.length + 1;
@@ -1442,7 +1476,7 @@ export default function App() {
     <div
       className={`app-shell-bg overflow-x-hidden bg-[#0b0f19] text-slate-100 ${
         activeTab === 'cad'
-          ? 'flex h-dvh flex-col overflow-hidden pb-0'
+          ? 'flex h-dvh flex-col overflow-hidden overscroll-none pb-0'
           : 'min-h-dvh pb-24 md:pb-12'
       }`}
     >
@@ -1865,12 +1899,12 @@ export default function App() {
       <main
         className={
           activeTab === 'cad'
-            ? 'flex-1 min-h-0 w-full overflow-hidden'
+            ? 'flex flex-1 min-h-0 w-full flex-col overflow-hidden overscroll-none'
             : 'mx-auto max-w-7xl px-3 sm:px-6 pt-3.5 sm:pt-5 space-y-4 sm:space-y-5'
         }
       >
         {/* Startup Greeting Banner: بسم الله الرحمن الرحيم + مرحبا م. فلان الفلاني */}
-        {showWelcomeBanner && (
+        {showWelcomeBanner && activeTab !== 'cad' && (
           <section className="rounded-2xl bg-[#111827] border border-emerald-500/35 px-4 py-3 flex items-center justify-between gap-3 shadow-[0_0_24px_-14px_rgba(16,185,129,0.45)]">
             <div className="flex items-center gap-3 min-w-0">
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-400">
@@ -1909,8 +1943,8 @@ export default function App() {
           className="hidden"
         />
 
-        {/* Mobile Offline-First PWA Install Prompt Banner (hidden automatically when installed) */}
-        <MobileOfflineInstallBanner />
+        {/* Mobile Offline-First PWA Install Prompt Banner (hidden automatically when installed or drawing) */}
+        {activeTab !== 'cad' && <MobileOfflineInstallBanner />}
 
         {/* Compact Mobile-First Project & Create New Project Bar (shown right after entering Field Survey or Quick Measure) */}
         {(activeTab === 'survey' || activeTab === 'quick_measure') && (
@@ -2140,15 +2174,21 @@ export default function App() {
         )}
 
         {activeTab === 'cad' && (
-          <MiniCadView
-            project={activeProject}
-            ownerSignature={accessState.ownerSignature}
-            onUpdateBlock={handleUpdateBlock}
-            onAddBlock={handleAddBlock}
-            onOpenQuickMeasure={() => navigateToTab('quick_measure')}
-            onExportExcel={() => void handleExportProjectExcel(activeProject)}
-            onNotify={showToast}
-          />
+          <ErrorBoundary
+            compact
+            title="حدث خطأ مؤقت في لوحة الرسم الهندسي"
+            resetLabel="إعادة فتح لوحة الرسم"
+          >
+            <MiniCadView
+              project={activeProject}
+              ownerSignature={accessState.ownerSignature}
+              onUpdateBlock={handleUpdateBlock}
+              onAddBlock={handleAddBlock}
+              onOpenQuickMeasure={() => navigateToTab('quick_measure')}
+              onExportExcel={() => void handleExportProjectExcel(activeProject)}
+              onNotify={showToast}
+            />
+          </ErrorBoundary>
         )}
 
         {activeTab === 'survey' && (

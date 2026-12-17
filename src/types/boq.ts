@@ -1,6 +1,8 @@
 import type { MechanicsState } from './mechanics';
 import type { CadFloorPlan, FloorMatchInfo } from './cad';
+import type { ParametricFloorLayout } from './autoLayout';
 export type { CadFloorPlan, FloorMatchInfo } from './cad';
+export type { ParametricFloorLayout } from './autoLayout';
 
 export type SpaceType =
   | 'office_dorm'
@@ -41,6 +43,11 @@ export interface SubRoom {
   height: number;
 }
 
+export type SpaceMeasurementMode = 'dimensions' | 'area_perimeter';
+export type SubPerimeterMode = 'faces' | 'centerline_both_sides';
+export type SubAboveWallMode = 'none' | 'paint_to_ceiling';
+export type OpeningWallZone = 'main' | 'sub';
+
 export interface DoorEntry {
   id: string;
   type: DoorType;
@@ -48,6 +55,8 @@ export interface DoorEntry {
   height: number;
   count: number;
   hasIronGrille?: boolean;
+  /** Wall zone for area_perimeter deduction ('sub' default for aluminum doors when sub walls exist). */
+  wallZone?: OpeningWallZone;
 }
 
 export interface WindowEntry {
@@ -58,6 +67,10 @@ export interface WindowEntry {
   count: number;
   hasIronGrille: boolean;
   hasMarbleSill: boolean;
+  /** Optional window sill height from finished floor (m) for accurate vertical overlap deduction. */
+  sillHeight?: number;
+  /** Wall zone for area_perimeter deduction ('main' by default). */
+  wallZone?: OpeningWallZone;
 }
 
 export interface MasonryEntry {
@@ -113,6 +126,34 @@ export interface Space {
   length: number;
   width: number;
   height: number;
+  /** Input mode: classic L×W×H ('dimensions', default) or direct 'area_perimeter'. */
+  measurementMode?: SpaceMeasurementMode;
+  /** Single net total floor area in m² (used when measurementMode === 'area_perimeter'). */
+  areaM2?: number;
+  /** Legacy perimeter field in m; automatically used as fallback when mainPerimeterM is omitted. */
+  perimeterM?: number;
+  /** Optional custom ceiling area in m² (defaults to areaM2 when omitted or 0). */
+  ceilingAreaM2?: number;
+  /** Whether a 60×60 suspended/false ceiling is installed (reduces effective main wall height). */
+  hasFalseCeiling?: boolean;
+  /** False ceiling drop below structural slab in m (defaults to 0.30 when hasFalseCeiling is true). */
+  ceilingDropM?: number;
+  /** Main interior wall perimeter excluding sub-spaces, in m (falls back to perimeterM). */
+  mainPerimeterM?: number;
+  /** Optional manual override for main perimeter cladding/finish height in m (defaults to height - ceilingDropM). */
+  mainCeramicHeightM?: number;
+  /** Sub-space interior wall perimeter in m (defaults to 0). */
+  subPerimeterM?: number;
+  /** How subPerimeterM was measured: direct painted/tiled faces (×1, default) or partition centerline (×2). */
+  subPerimeterMode?: SubPerimeterMode;
+  /** Sub-space wall cladding height in m (defaults to 2.20). */
+  subWallHeightM?: number;
+  /** What happens above subWallHeightM on sub-space walls: stop ('none') or paint/plaster up to ceiling. */
+  subAboveWallMode?: SubAboveWallMode;
+  /** Optional: include rough plaster on the hidden strip above the false ceiling (defaults to false). */
+  plasterAboveFalseCeiling?: boolean;
+  /** Optional separate 10 cm masonry partition length in m (independent of ceramic face perimeter). */
+  subMasonryLengthM?: number;
   subRooms: SubRoom[];
   stairStepsCount: number;
   stairStepLength: number;
@@ -158,6 +199,7 @@ export interface Floor {
   height?: number;
   matchInfo?: FloorMatchInfo;
   cadPlan?: CadFloorPlan;
+  autoLayout?: ParametricFloorLayout;
   spaces: Space[];
   photos?: FieldPhoto[];
 }
@@ -392,6 +434,7 @@ export interface SpaceCalculationResult {
   singleNetWallArea: number;
   singleNewBlockArea: number;
   multiplier: number;
+  metrics?: import('../utils/roomMetrics').RoomMetrics;
   boq: BOQQuantities;
 }
 

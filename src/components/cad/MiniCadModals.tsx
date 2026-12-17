@@ -1,16 +1,19 @@
-import React, { useState } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
+  ChevronDown,
   CopyPlus,
   Download,
+  Eye,
   FileCode2,
   FileSpreadsheet,
+  FileText,
   Image as ImageIcon,
   Layers,
   Magnet,
-  Moon,
+  PenTool,
   Plus,
-  Sun,
   X,
 } from 'lucide-react';
 import type { Block, Floor } from '../../types/boq';
@@ -25,8 +28,21 @@ import {
   type CadSnapSettings,
   type CadWindowStyle,
 } from '../../types/cad';
+import type {
+  ArchitecturalExportSource,
+  ArchitecturalPlotStyle,
+  ArchitecturalScaleMode,
+  ArchitecturalSheetSize,
+} from '../../utils/architecturalExport';
 import type { CadFloorBoqSummary } from '../../utils/cadBoq';
-import type { DxfUnit } from '../../utils/cadDxfExport';
+import {
+  ARCH_DXF_LAYER_LIST,
+  buildDxfContentForSource,
+  parseDxfPreview,
+  type DxfExportSource,
+  type DxfUnit,
+  type DxfVersion,
+} from '../../utils/cadDxfExport';
 import { formatFloorMatchLabel, getFloorHeight } from '../../utils/cadGeometry';
 
 export const CAD_FLOOR_PRESETS = [
@@ -41,24 +57,45 @@ export const CAD_FLOOR_PRESETS = [
   'السطح',
 ];
 
-const DXF_LAYER_LIST = [
-  { name: 'WALLS', desc: 'الجدران بسماكتها الحقيقية' },
-  { name: 'COLUMNS', desc: 'الأعمدة الخرسانية المهشّرة' },
-  { name: 'WINDOWS', desc: 'فتحات الشبابيك' },
-  { name: 'DOORS', desc: 'فتحات الأبواب واتجاه الفتح' },
-  { name: 'ROOMS_ZONES', desc: 'حدود الفراغات والمساحة والمحيط' },
-  { name: 'DIMENSIONS', desc: 'خطوط الأبعاد والقياسات' },
-  { name: 'SKETCH_LINES', desc: 'الخطوط الحرة والمستطيلات والدوائر' },
-];
+export type SheetExportFormat = 'pdf' | 'png' | 'svg';
+
+export interface SheetExportRequest {
+  source: ArchitecturalExportSource;
+  plotStyle: ArchitecturalPlotStyle;
+  sheetSize: ArchitecturalSheetSize;
+  scaleMode: ArchitecturalScaleMode;
+  includePinnedMeasurements: boolean;
+  includeSanitaryFixtures: boolean;
+  includeRoomSchedule: boolean;
+}
+
+export interface DxfExportRequest {
+  source: DxfExportSource;
+  unit: DxfUnit;
+  version: DxfVersion;
+  plotStyle: ArchitecturalPlotStyle;
+  sheetSize: ArchitecturalSheetSize;
+  scaleMode: ArchitecturalScaleMode;
+  reshapeArabicForLegacyViewers: boolean;
+  includePinnedMeasurements: boolean;
+  includeSanitaryFixtures: boolean;
+  includeSheetFrame: boolean;
+}
 
 export interface CadExportModalProps {
   open: boolean;
   floorName: string;
   buildingName: string;
+  projectName?: string;
+  floor?: Floor;
   busy: boolean;
+  activeMode?: 'auto' | 'manual';
+  hasAutoLayout?: boolean;
+  hasManualCad?: boolean;
+  pinnedMeasureCount?: number;
   onClose: () => void;
-  onExportPng: (bg: 'dark' | 'light') => void;
-  onExportDxf: (unit: DxfUnit) => void;
+  onExportSheet: (format: SheetExportFormat, opts: SheetExportRequest) => void;
+  onExportDxf: (opts: DxfExportRequest) => void;
   onExportExcel: () => void;
 }
 
@@ -66,16 +103,112 @@ export const CadExportModal: React.FC<CadExportModalProps> = ({
   open,
   floorName,
   buildingName,
+  projectName = '',
+  floor,
   busy,
+  activeMode = 'manual',
+  hasAutoLayout = false,
+  hasManualCad = false,
+  pinnedMeasureCount = 0,
   onClose,
-  onExportPng,
+  onExportSheet,
   onExportDxf,
   onExportExcel,
 }) => {
-  const [pngBg, setPngBg] = useState<'dark' | 'light'>('light');
+  const [source, setSource] = useState<ArchitecturalExportSource>(activeMode);
+  const [plotStyle, setPlotStyle] = useState<ArchitecturalPlotStyle>('arch_bw');
+  const [sheetSize, setSheetSize] = useState<ArchitecturalSheetSize>('A3');
+  const [scaleMode, setScaleMode] = useState<ArchitecturalScaleMode>('auto');
+  const [includePinned, setIncludePinned] = useState(true);
+  const [includeExtras, setIncludeExtras] = useState(true);
   const [dxfUnit, setDxfUnit] = useState<DxfUnit>('m');
+  const [dxfVersion, setDxfVersion] = useState<DxfVersion>('r2007');
+  const [reshapeArabic, setReshapeArabic] = useState(false);
+  const [includeSheetFrame, setIncludeSheetFrame] = useState(false);
+  const [layersExpanded, setLayersExpanded] = useState(false);
+  const hatchPatternId = useId();
+
+  useEffect(() => {
+    if (!open) return;
+    if (activeMode === 'auto' && hasAutoLayout) {
+      setSource('auto');
+    } else if (activeMode === 'manual' && hasManualCad) {
+      setSource('manual');
+    } else if (hasAutoLayout && !hasManualCad) {
+      setSource('auto');
+    } else if (hasManualCad && !hasAutoLayout) {
+      setSource('manual');
+    } else {
+      setSource(activeMode);
+    }
+  }, [open, activeMode, hasAutoLayout, hasManualCad]);
+
+  const dxfPreview = useMemo(() => {
+    if (!open || !floor) return null;
+    try {
+      const content = buildDxfContentForSource(source, {
+        projectName: projectName || buildingName || 'مخطط',
+        buildingName,
+        floor,
+        unit: dxfUnit,
+        version: dxfVersion,
+        plotStyle,
+        sheetSize,
+        scaleMode,
+        reshapeArabicForLegacyViewers: dxfVersion === 'r2007' && reshapeArabic,
+        includePinnedMeasurements: includePinned,
+        includeSanitaryFixtures: includeExtras,
+        includeSheetFrame,
+      });
+      return parseDxfPreview(content);
+    } catch {
+      return null;
+    }
+  }, [
+    open,
+    floor,
+    source,
+    projectName,
+    buildingName,
+    dxfUnit,
+    dxfVersion,
+    plotStyle,
+    sheetSize,
+    scaleMode,
+    reshapeArabic,
+    includePinned,
+    includeExtras,
+    includeSheetFrame,
+  ]);
 
   if (!open) return null;
+
+  const triggerSheet = (format: SheetExportFormat) => {
+    onExportSheet(format, {
+      source,
+      plotStyle,
+      sheetSize,
+      scaleMode,
+      includePinnedMeasurements: includePinned,
+      includeSanitaryFixtures: includeExtras,
+      includeRoomSchedule: includeExtras,
+    });
+  };
+
+  const triggerDxf = () => {
+    onExportDxf({
+      source,
+      unit: dxfUnit,
+      version: dxfVersion,
+      plotStyle,
+      sheetSize,
+      scaleMode,
+      reshapeArabicForLegacyViewers: dxfVersion === 'r2007' && reshapeArabic,
+      includePinnedMeasurements: includePinned,
+      includeSanitaryFixtures: includeExtras,
+      includeSheetFrame,
+    });
+  };
 
   return (
     <div
@@ -85,126 +218,483 @@ export const CadExportModal: React.FC<CadExportModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl border border-emerald-500/40 bg-[#111827] p-4 shadow-2xl space-y-4"
+        className="w-full max-w-lg max-h-[92dvh] overflow-y-auto rounded-2xl border border-emerald-500/40 bg-[#111827] p-4 shadow-2xl space-y-3.5"
       >
+        {/* Header */}
         <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-3">
           <div className="min-w-0">
             <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-              <Download className="h-4 w-4 text-emerald-400" />
-              <span>تصدير المخطط (Offline)</span>
+              <Download className="h-4 w-4 text-emerald-400 shrink-0" />
+              <span className="truncate">تصدير المخطط المعماري</span>
             </h3>
             <p className="text-xs text-slate-400 truncate mt-0.5">
-              {buildingName} — {floorName}
+              {buildingName} · {floorName}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="إغلاق"
-            className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 text-slate-300"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 text-slate-300 hover:text-white"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* PNG Export */}
-        <div className="rounded-xl border border-slate-800 bg-[#0b0f19] p-3 space-y-2.5">
-          <div className="flex items-center gap-2 text-xs font-bold text-cyan-300">
-            <ImageIcon className="h-4 w-4" />
-            <span>حفظ صورة عالية الدقة (PNG High-DPI)</span>
+        {/* Shared Drawing Settings */}
+        <div className="rounded-xl border border-slate-800 bg-[#0b0f19] p-3 space-y-3">
+          {/* Source */}
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-bold text-slate-400">مصدر المخطط</div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: 'auto', label: 'التخطيط التلقائي', hasData: hasAutoLayout },
+                  { id: 'manual', label: 'الرسم اليدوي', hasData: hasManualCad },
+                  { id: 'combined', label: 'الكل مدمج', hasData: hasAutoLayout || hasManualCad },
+                ] as Array<{ id: ArchitecturalExportSource; label: string; hasData: boolean }>
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setSource(opt.id)}
+                  className={`min-h-[40px] rounded-xl border px-1.5 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                    source === opt.id
+                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
+                      : opt.hasData
+                        ? 'border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-500'
+                        : 'border-slate-800 bg-slate-950 text-slate-500'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => setPngBg('light')}
-              className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border text-xs font-bold ${
-                pngBg === 'light'
-                  ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
-                  : 'border-slate-700 bg-slate-900 text-slate-300'
-              }`}
-            >
-              <Sun className="h-3.5 w-3.5" />
-              <span>خلفية بيضاء (للطباعة)</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setPngBg('dark')}
-              className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border text-xs font-bold ${
-                pngBg === 'dark'
-                  ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
-                  : 'border-slate-700 bg-slate-900 text-slate-300'
-              }`}
-            >
-              <Moon className="h-3.5 w-3.5" />
-              <span>خلفية داكنة</span>
-            </button>
+
+          {/* Plot Style (CTB) */}
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-bold text-slate-400">نمط الطباعة والألوان (CTB)</div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: 'arch_bw', label: 'معماري أبيض/أسود' },
+                  { id: 'color_print', label: 'ملوّن هندسي' },
+                  { id: 'dark_cad', label: 'داكن CAD' },
+                ] as Array<{ id: ArchitecturalPlotStyle; label: string }>
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setPlotStyle(opt.id)}
+                  className={`min-h-[40px] rounded-xl border px-1.5 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                    plotStyle === opt.id
+                      ? 'border-sky-400 bg-sky-500/20 text-sky-100'
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onExportPng(pngBg)}
-            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-cyan-600 text-xs sm:text-sm font-bold text-white hover:bg-cyan-500 disabled:opacity-50"
-          >
-            <ImageIcon className="h-4 w-4" />
-            <span>{busy ? 'جارٍ التجهيز...' : 'حفظ صورة PNG'}</span>
-          </button>
+
+          {/* Sheet Size & Scale */}
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-bold text-slate-400">مقاس اللوحة</div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    { id: 'A3', label: 'A3 أفقي' },
+                    { id: 'A4', label: 'A4 أفقي' },
+                  ] as Array<{ id: ArchitecturalSheetSize; label: string }>
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setSheetSize(opt.id)}
+                    className={`min-h-[38px] rounded-xl border px-2 text-xs font-bold whitespace-nowrap ${
+                      sheetSize === opt.id
+                        ? 'border-sky-400 bg-sky-500/20 text-sky-100'
+                        : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-bold text-slate-400">مقياس طباعة اللوحة (PDF/PNG/SVG)</div>
+              <div className="grid grid-cols-4 gap-1">
+                {(
+                  [
+                    { id: 'auto', label: 'تلقائي' },
+                    { id: 50, label: '1:50' },
+                    { id: 100, label: '1:100' },
+                    { id: 200, label: '1:200' },
+                  ] as Array<{ id: ArchitecturalScaleMode; label: string }>
+                ).map((opt) => (
+                  <button
+                    key={String(opt.id)}
+                    type="button"
+                    onClick={() => setScaleMode(opt.id)}
+                    dir={opt.id === 'auto' ? 'rtl' : 'ltr'}
+                    className={`min-h-[38px] rounded-xl border px-1 text-[11px] font-bold font-num whitespace-nowrap ${
+                      scaleMode === opt.id
+                        ? 'border-sky-400 bg-sky-500/20 text-sky-100'
+                        : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Checkboxes */}
+          <div className="space-y-1.5 pt-0.5">
+            <label className="flex min-h-[38px] cursor-pointer items-center gap-2.5 rounded-lg px-1 text-xs text-slate-200 select-none">
+              <input
+                type="checkbox"
+                checked={includePinned}
+                onChange={(e) => setIncludePinned(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-600 bg-slate-900 text-emerald-500 accent-emerald-500"
+              />
+              <span>
+                تضمين القياسات المثبتة في التصدير
+                {pinnedMeasureCount > 0 ? ` (${pinnedMeasureCount})` : ''}
+              </span>
+            </label>
+            <label className="flex min-h-[38px] cursor-pointer items-center gap-2.5 rounded-lg px-1 text-xs text-slate-200 select-none">
+              <input
+                type="checkbox"
+                checked={includeExtras}
+                onChange={(e) => setIncludeExtras(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-600 bg-slate-900 text-emerald-500 accent-emerald-500"
+              />
+              <span>تضمين القطع الصحية وجدول الفراغات</span>
+            </label>
+          </div>
         </div>
 
-        {/* DXF Export */}
+        {/* Printable Architectural Sheets: PDF / PNG / SVG */}
         <div className="rounded-xl border border-slate-800 bg-[#0b0f19] p-3 space-y-2.5">
-          <div className="flex items-center gap-2 text-xs font-bold text-emerald-300">
-            <FileCode2 className="h-4 w-4" />
-            <span>تصدير إلى AutoCAD (.dxf)</span>
+          <div className="flex items-center justify-between gap-2 text-xs font-bold text-sky-300">
+            <span className="inline-flex items-center gap-2">
+              <FileText className="h-4 w-4" />
+              <span>لوحة معمارية جاهزة للطباعة ({sheetSize})</span>
+            </span>
           </div>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => triggerSheet('pdf')}
+              className="flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-xl bg-rose-600 px-2 text-xs font-bold text-white whitespace-nowrap hover:bg-rose-500 disabled:opacity-50"
+            >
+              <span className="inline-flex items-center gap-1">
+                <FileText className="h-3.5 w-3.5" />
+                <span>{busy ? '...' : 'PDF'}</span>
+              </span>
+              <span className="text-[10px] font-normal text-rose-100/90">طباعة {sheetSize}</span>
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => triggerSheet('png')}
+              className="flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-xl bg-cyan-600 px-2 text-xs font-bold text-white whitespace-nowrap hover:bg-cyan-500 disabled:opacity-50"
+            >
+              <span className="inline-flex items-center gap-1">
+                <ImageIcon className="h-3.5 w-3.5" />
+                <span>{busy ? '...' : 'PNG'}</span>
+              </span>
+              <span className="text-[10px] font-normal text-cyan-100/90">عالي الدقة</span>
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => triggerSheet('svg')}
+              className="flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-xl border border-sky-400/50 bg-sky-500/15 px-2 text-xs font-bold text-sky-100 whitespace-nowrap hover:bg-sky-500/25 disabled:opacity-50"
+            >
+              <span className="inline-flex items-center gap-1">
+                <PenTool className="h-3.5 w-3.5" />
+                <span>{busy ? '...' : 'SVG'}</span>
+              </span>
+              <span className="text-[10px] font-normal text-sky-200/85">متجه نقي</span>
+            </button>
+          </div>
+        </div>
+
+        {/* AutoCAD DXF Export */}
+        <div className="rounded-xl border border-emerald-500/30 bg-[#0b0f19] p-3 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 text-xs font-bold text-emerald-300">
+            <span className="inline-flex items-center gap-2">
+              <FileCode2 className="h-4 w-4 shrink-0" />
+              <span>تصدير إلى AutoCAD (.dxf)</span>
+            </span>
+            <span className="rounded-md border border-emerald-400/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold font-num text-emerald-200 whitespace-nowrap" dir="ltr">
+              1:1 Model Space
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => setDxfVersion('r2007')}
+              className={`min-h-[40px] rounded-xl border px-2 text-[11px] font-bold leading-tight ${
+                dxfVersion === 'r2007'
+                  ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
+                  : 'border-slate-700 bg-slate-900 text-slate-300'
+              }`}
+            >
+              AutoCAD 2007+ (UTF-8)
+            </button>
+            <button
+              type="button"
+              onClick={() => setDxfVersion('r12')}
+              className={`min-h-[40px] rounded-xl border px-2 text-[11px] font-bold leading-tight ${
+                dxfVersion === 'r12'
+                  ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
+                  : 'border-slate-700 bg-slate-900 text-slate-300'
+              }`}
+            >
+              AutoCAD قديم R12
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
               onClick={() => setDxfUnit('m')}
-              className={`min-h-[42px] rounded-xl border text-xs font-bold ${
+              className={`min-h-[38px] rounded-xl border text-xs font-bold whitespace-nowrap ${
                 dxfUnit === 'm'
                   ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
                   : 'border-slate-700 bg-slate-900 text-slate-300'
               }`}
             >
-              متر (m) — R12
+              متر (1 وحدة = 1 م)
             </button>
             <button
               type="button"
               onClick={() => setDxfUnit('cm')}
-              className={`min-h-[42px] rounded-xl border text-xs font-bold ${
+              className={`min-h-[38px] rounded-xl border text-xs font-bold whitespace-nowrap ${
                 dxfUnit === 'cm'
                   ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
                   : 'border-slate-700 bg-slate-900 text-slate-300'
               }`}
             >
-              سنتيمتر (cm) — R12
+              سنتيمتر (1 وحدة = 1 سم)
             </button>
           </div>
-          <p className="text-[11px] leading-relaxed text-slate-400">
-            صيغة AutoCAD R12 القياسية بترميز عربي Windows-1256 (متوافقة مع AutoCAD و DWG TrueView و LibreCAD).
-          </p>
-          <div className="rounded-lg border border-slate-800/80 bg-slate-900/60 p-2">
-            <div className="mb-1 flex items-center gap-1.5 text-[11px] font-bold text-slate-400">
-              <Layers className="h-3 w-3" />
-              <span>الطبقات المُصدّرة (7 Layers):</span>
-            </div>
-            <div className="grid grid-cols-1 gap-0.5 text-[11px] text-slate-300">
-              {DXF_LAYER_LIST.map((l) => (
-                <div key={l.name} className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-[10px] font-bold text-emerald-300">{l.name}</span>
-                  <span className="text-slate-400 truncate">{l.desc}</span>
-                </div>
-              ))}
-            </div>
+
+          <div className="space-y-1">
+            <label className="flex min-h-[34px] cursor-pointer items-center gap-2.5 rounded-lg px-1 text-[11.5px] text-slate-300 select-none">
+              <input
+                type="checkbox"
+                checked={includeSheetFrame}
+                onChange={(e) => setIncludeSheetFrame(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-600 bg-slate-900 accent-emerald-500"
+              />
+              <span>تضمين إطار اللوحة والخرطوشة ({sheetSize}) حول المسقط</span>
+            </label>
+            {dxfVersion === 'r2007' && (
+              <label className="flex min-h-[34px] cursor-pointer items-center gap-2.5 rounded-lg px-1 text-[11.5px] text-slate-300 select-none">
+                <input
+                  type="checkbox"
+                  checked={reshapeArabic}
+                  onChange={(e) => setReshapeArabic(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-600 bg-slate-900 accent-emerald-500"
+                />
+                <span>تشكيل عربي للقارئات القديمة (LibreCAD / عارضات الموبايل)</span>
+              </label>
+            )}
           </div>
+
+          {/* Live WYSIWYG Preview of Actual Generated DXF */}
+          {dxfPreview && (
+            <div className="rounded-xl border border-slate-700/80 bg-slate-950/90 overflow-hidden">
+              <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-2.5 py-1.5 text-[10.5px] text-slate-300">
+                <span className="inline-flex items-center gap-1.5 font-bold text-slate-200">
+                  <Eye className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>معاينة مباشرة لملف DXF الفعلي</span>
+                </span>
+                {!dxfPreview.isEmpty && (
+                  <span className="font-num text-emerald-300 font-bold" dir="ltr">
+                    {dxfUnit === 'cm'
+                      ? `${Math.round(dxfPreview.widthUnits)} × ${Math.round(dxfPreview.heightUnits)} cm`
+                      : `${dxfPreview.widthUnits.toFixed(2)} × ${dxfPreview.heightUnits.toFixed(2)} m`}
+                  </span>
+                )}
+              </div>
+              {dxfPreview.isEmpty ? (
+                <div className="flex flex-col items-center justify-center gap-1.5 px-3 py-6 text-center text-amber-300">
+                  <AlertTriangle className="h-5 w-5" />
+                  <p className="text-xs font-bold">المصدر المختار لا يحتوي على عناصر للتصدير</p>
+                  <p className="text-[11px] text-slate-400">بدّل «مصدر المخطط» أعلاه أو أضف غرفاً أولاً.</p>
+                </div>
+              ) : (
+                <>
+                  <div
+                    className={`relative flex h-44 w-full items-center justify-center p-2 ${
+                      plotStyle === 'dark_cad' ? 'bg-[#070b14]' : 'bg-white'
+                    }`}
+                  >
+                    <svg
+                      viewBox={dxfPreview.viewBox}
+                      className="h-full w-full"
+                      preserveAspectRatio="xMidYMid meet"
+                      aria-label="معاينة ملف DXF"
+                    >
+                      <defs>
+                        <pattern
+                          id={hatchPatternId}
+                          width={dxfPreview.strokeWidthBase * 9}
+                          height={dxfPreview.strokeWidthBase * 9}
+                          patternUnits="userSpaceOnUse"
+                          patternTransform="rotate(45)"
+                        >
+                          <line
+                            x1="0"
+                            y1="0"
+                            x2="0"
+                            y2={dxfPreview.strokeWidthBase * 9}
+                            stroke={plotStyle === 'dark_cad' ? '#475569' : '#94a3b8'}
+                            strokeWidth={dxfPreview.strokeWidthBase * 0.9}
+                          />
+                        </pattern>
+                      </defs>
+                      {dxfPreview.hatchFillPath && (
+                        <path d={dxfPreview.hatchFillPath} fill={`url(#${hatchPatternId})`} fillRule="evenodd" stroke="none" />
+                      )}
+                      {dxfPreview.hatchLinePath && (
+                        <path
+                          d={dxfPreview.hatchLinePath}
+                          fill="none"
+                          stroke={plotStyle === 'dark_cad' ? '#475569' : '#94a3b8'}
+                          strokeWidth={dxfPreview.strokeWidthBase * 0.5}
+                        />
+                      )}
+                      {dxfPreview.dimsPath && (
+                        <path
+                          d={dxfPreview.dimsPath}
+                          fill="none"
+                          stroke={plotStyle === 'dark_cad' ? '#64748b' : '#94a3b8'}
+                          strokeWidth={dxfPreview.strokeWidthBase * 0.55}
+                        />
+                      )}
+                      {dxfPreview.otherPath && (
+                        <path
+                          d={dxfPreview.otherPath}
+                          fill="none"
+                          stroke={plotStyle === 'dark_cad' ? '#94a3b8' : '#334155'}
+                          strokeWidth={dxfPreview.strokeWidthBase * 0.8}
+                        />
+                      )}
+                      {dxfPreview.fixturesPath && (
+                        <path
+                          d={dxfPreview.fixturesPath}
+                          fill="none"
+                          stroke={plotStyle === 'dark_cad' ? '#64748b' : '#64748b'}
+                          strokeWidth={dxfPreview.strokeWidthBase * 0.65}
+                        />
+                      )}
+                      {dxfPreview.subWallsPath && (
+                        <path
+                          d={dxfPreview.subWallsPath}
+                          fill="none"
+                          stroke={plotStyle === 'dark_cad' ? '#cbd5e1' : '#334155'}
+                          strokeWidth={dxfPreview.strokeWidthBase * 1.1}
+                        />
+                      )}
+                      {dxfPreview.wallsPath && (
+                        <path
+                          d={dxfPreview.wallsPath}
+                          fill="none"
+                          stroke={plotStyle === 'dark_cad' ? '#f8fafc' : '#0f172a'}
+                          strokeWidth={dxfPreview.strokeWidthBase * 1.55}
+                        />
+                      )}
+                      {dxfPreview.doorsPath && (
+                        <path
+                          d={dxfPreview.doorsPath}
+                          fill="none"
+                          stroke={plotStyle === 'arch_bw' ? '#1e293b' : '#d97706'}
+                          strokeWidth={dxfPreview.strokeWidthBase * 0.9}
+                        />
+                      )}
+                      {dxfPreview.windowsPath && (
+                        <path
+                          d={dxfPreview.windowsPath}
+                          fill="none"
+                          stroke={plotStyle === 'arch_bw' ? '#1e293b' : '#0284c7'}
+                          strokeWidth={dxfPreview.strokeWidthBase * 0.9}
+                        />
+                      )}
+                    </svg>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-slate-800 bg-slate-900/80 px-2.5 py-1.5 text-[10.5px] text-slate-300">
+                    <span>
+                      تهشير موحّد: <strong className="font-num text-emerald-300">{dxfPreview.hatchCount}</strong>
+                    </span>
+                    <span>
+                      أبواب: <strong className="font-num text-amber-300">{dxfPreview.doorCount}</strong>
+                    </span>
+                    <span>
+                      نوافذ: <strong className="font-num text-sky-300">{dxfPreview.windowCount}</strong>
+                    </span>
+                    <span>
+                      بلوكات: <strong className="font-num text-slate-100">{dxfPreview.blockCount}</strong>
+                    </span>
+                    <span className="font-num text-slate-400" dir="ltr">
+                      {dxfPreview.totalEntities} ent · {dxfPreview.sizeKb} KB
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Collapsible Layer Preview */}
+          <div className="rounded-lg border border-slate-800/80 bg-slate-900/60">
+            <button
+              type="button"
+              onClick={() => setLayersExpanded((v) => !v)}
+              className="flex min-h-[36px] w-full items-center justify-between gap-2 px-2.5 text-[11px] font-bold text-slate-300 hover:text-white"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Layers className="h-3.5 w-3.5 text-emerald-400" />
+                <span>الطبقات المعمارية ({ARCH_DXF_LAYER_LIST.length} طبقات بسماكات قياسية)</span>
+              </span>
+              <ChevronDown className={`h-3.5 w-3.5 transition-transform ${layersExpanded ? 'rotate-180' : ''}`} />
+            </button>
+            {layersExpanded && (
+              <div className="border-t border-slate-800/80 px-2.5 py-2 space-y-1 text-[11px] text-slate-300">
+                {ARCH_DXF_LAYER_LIST.map((l) => (
+                  <div key={l.name} className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[10px] font-bold text-emerald-300 shrink-0" dir="ltr">
+                      {l.name}
+                    </span>
+                    <span className="text-slate-400 truncate flex-1 text-center">{l.desc}</span>
+                    <span className="font-mono text-[10px] text-slate-400 shrink-0" dir="ltr">
+                      {l.lineweightMm.toFixed(2)}mm
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
-            disabled={busy}
-            onClick={() => onExportDxf(dxfUnit)}
-            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 text-xs sm:text-sm font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+            disabled={busy || Boolean(dxfPreview?.isEmpty)}
+            onClick={triggerDxf}
+            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 text-xs sm:text-sm font-bold text-white whitespace-nowrap hover:bg-emerald-500 disabled:opacity-50"
           >
             <FileCode2 className="h-4 w-4" />
-            <span>{busy ? 'جارٍ التجهيز...' : `تصدير ملف DXF (${dxfUnit})`}</span>
+            <span>{busy ? 'جارٍ التجهيز...' : `تصدير ملف DXF مقياس 1:1 (${dxfUnit})`}</span>
           </button>
         </div>
 
@@ -215,7 +705,7 @@ export const CadExportModal: React.FC<CadExportModalProps> = ({
             onClose();
             onExportExcel();
           }}
-          className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/15 text-xs sm:text-sm font-bold text-amber-200 hover:bg-amber-500/20"
+          className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/15 text-xs sm:text-sm font-bold text-amber-200 whitespace-nowrap hover:bg-amber-500/20"
         >
           <FileSpreadsheet className="h-4 w-4" />
           <span>تصدير كشف الكميات Excel بالأسعار</span>
@@ -319,8 +809,8 @@ export const CadFloorMatchModal: React.FC<CadFloorMatchModalProps> = ({
             className="min-h-[42px] w-full rounded-xl border border-slate-700 bg-[#0b0f19] px-3 text-xs font-bold text-slate-100 outline-none focus:border-cyan-400"
           >
             {candidates.map(({ blockName, floor }) => {
-              const wCount = floor.cadPlan?.walls.length ?? 0;
-              const sCount = floor.spaces.length;
+              const wCount = floor.cadPlan?.walls?.length ?? 0;
+              const sCount = floor.spaces?.length ?? 0;
               return (
                 <option key={floor.id} value={floor.id}>
                   {blockName} / {floor.name} (ارتفاع {getFloorHeight(floor)}م · {wCount} جدار · {sCount} فراغ)

@@ -1,4 +1,5 @@
 import type { Floor } from '../types/boq';
+import { cloneAutoLayoutWithIdMap } from './wallMergeEngine';
 import type {
   CadCircle,
   CadColumn,
@@ -32,14 +33,218 @@ export function createEmptyCadFloorPlan(includeInBoq = true): CadFloorPlan {
   };
 }
 
+const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+const safeNum = (v: unknown, fallback: number): number => (isFiniteNum(v) ? v : fallback);
+
+const safeStr = (v: unknown, fallback: string): string =>
+  typeof v === 'string' && v.length > 0 ? v : fallback;
+
+const safeWallThickness = (v: unknown): 0.1 | 0.15 | 0.2 => {
+  if (v === 0.1 || v === 0.15 || v === 0.2) return v;
+  const n = safeNum(v, 0.2);
+  if (n <= 0.125) return 0.1;
+  if (n <= 0.175) return 0.15;
+  return 0.2;
+};
+
+/**
+ * Normalizes any persisted or legacy CadFloorPlan so every collection is a valid array
+ * and all coordinates/dimensions are finite numbers (preventing runtime crashes on draw/render).
+ */
+export function sanitizeCadFloorPlan(raw?: Partial<CadFloorPlan> | null): CadFloorPlan {
+  if (!raw || typeof raw !== 'object') return createEmptyCadFloorPlan(true);
+
+  const walls: CadWall[] = Array.isArray(raw.walls)
+    ? raw.walls
+        .filter(
+          (w): w is CadWall =>
+            Boolean(w) &&
+            typeof w === 'object' &&
+            isFiniteNum(w.x1) &&
+            isFiniteNum(w.y1) &&
+            isFiniteNum(w.x2) &&
+            isFiniteNum(w.y2)
+        )
+        .map((w) => ({
+          ...w,
+          id: safeStr(w.id, createCadId('wall')),
+          thickness: safeWallThickness(w.thickness),
+          height: Math.max(0.2, Math.min(50, safeNum(w.height, DEFAULT_FLOOR_HEIGHT_M))),
+          color: safeStr(w.color, '#e2e8f0'),
+          lineWeight: Math.max(1, Math.min(8, safeNum(w.lineWeight, 2))),
+          openings: Array.isArray(w.openings)
+            ? w.openings
+                .filter(
+                  (op): op is CadOpening =>
+                    Boolean(op) &&
+                    typeof op === 'object' &&
+                    isFiniteNum(op.offsetFromStart) &&
+                    isFiniteNum(op.width) &&
+                    op.width > 0
+                )
+                .map((op) => ({
+                  ...op,
+                  id: safeStr(op.id, createCadId('op')),
+                  kind: op.kind === 'door' ? 'door' : 'window',
+                  subtype: safeStr(op.subtype, op.kind === 'door' ? 'wood' : 'aluminum') as CadOpening['subtype'],
+                  width: Math.max(0.15, Math.min(20, op.width)),
+                  height: Math.max(0.2, Math.min(10, safeNum(op.height, op.kind === 'door' ? 2.1 : 1.2))),
+                  sillHeight: Math.max(0, Math.min(10, safeNum(op.sillHeight, op.kind === 'door' ? 0 : 1.0))),
+                  swingDir: op.swingDir === -1 ? -1 : 1,
+                  hingeSide: op.hingeSide === -1 ? -1 : 1,
+                }))
+            : [],
+        }))
+    : [];
+
+  const columns: CadColumn[] = Array.isArray(raw.columns)
+    ? raw.columns
+        .filter(
+          (c): c is CadColumn =>
+            Boolean(c) && typeof c === 'object' && isFiniteNum(c.x) && isFiniteNum(c.y)
+        )
+        .map((c) => ({
+          ...c,
+          id: safeStr(c.id, createCadId('col')),
+          width: Math.max(0.1, Math.min(20, safeNum(c.width, 0.3))),
+          depth: Math.max(0.1, Math.min(20, safeNum(c.depth, 0.3))),
+          height: Math.max(0.2, Math.min(50, safeNum(c.height, DEFAULT_FLOOR_HEIGHT_M))),
+          rotationDeg: safeNum(c.rotationDeg, 0),
+          color: safeStr(c.color, '#f87171'),
+          lineWeight: Math.max(1, Math.min(8, safeNum(c.lineWeight, 2))),
+        }))
+    : [];
+
+  const rooms: CadRoom[] = Array.isArray(raw.rooms)
+    ? raw.rooms
+        .filter((r): r is CadRoom => Boolean(r) && typeof r === 'object' && Array.isArray(r.polygon))
+        .map((r) => {
+          const polygon = r.polygon.filter(
+            (p): p is CadPoint => Boolean(p) && isFiniteNum(p.x) && isFiniteNum(p.y)
+          );
+          const fallbackPt = polygon[0] ?? { x: 0, y: 0 };
+          return {
+            ...r,
+            id: safeStr(r.id, createCadId('room')),
+            code: safeStr(r.code, 'فراغ'),
+            label: safeStr(r.label, 'فراغ'),
+            functionKey: safeStr(r.functionKey, 'custom') as CadRoom['functionKey'],
+            polygon,
+            area: Math.max(0, safeNum(r.area, 0)),
+            perimeter: Math.max(0, safeNum(r.perimeter, 0)),
+            wallIds: Array.isArray(r.wallIds) ? r.wallIds.filter((id) => typeof id === 'string') : [],
+            openingIds: Array.isArray(r.openingIds)
+              ? r.openingIds.filter((id) => typeof id === 'string')
+              : [],
+            color: safeStr(r.color, '#38bdf8'),
+            labelX: safeNum(r.labelX, fallbackPt.x),
+            labelY: safeNum(r.labelY, fallbackPt.y),
+          };
+        })
+        .filter((r) => r.polygon.length >= 3)
+    : [];
+
+  const dimensions = Array.isArray(raw.dimensions)
+    ? raw.dimensions
+        .filter(
+          (d) =>
+            Boolean(d) &&
+            typeof d === 'object' &&
+            isFiniteNum(d.x1) &&
+            isFiniteNum(d.y1) &&
+            isFiniteNum(d.x2) &&
+            isFiniteNum(d.y2)
+        )
+        .map((d) => ({
+          ...d,
+          id: safeStr(d.id, createCadId('dim')),
+          offset: safeNum(d.offset, 0.45),
+          color: safeStr(d.color, '#34d399'),
+          lineWeight: Math.max(1, Math.min(8, safeNum(d.lineWeight, 1.5))),
+        }))
+    : [];
+
+  const sketchLines = Array.isArray(raw.sketchLines)
+    ? raw.sketchLines
+        .filter(
+          (s) =>
+            Boolean(s) &&
+            typeof s === 'object' &&
+            isFiniteNum(s.x1) &&
+            isFiniteNum(s.y1) &&
+            isFiniteNum(s.x2) &&
+            isFiniteNum(s.y2)
+        )
+        .map((s) => ({
+          ...s,
+          id: safeStr(s.id, createCadId('line')),
+          color: safeStr(s.color, '#c084fc'),
+          lineWeight: Math.max(1, Math.min(8, safeNum(s.lineWeight, 2))),
+        }))
+    : [];
+
+  const rectangles: CadRectangle[] = Array.isArray(raw.rectangles)
+    ? raw.rectangles
+        .filter(
+          (r): r is CadRectangle =>
+            Boolean(r) &&
+            typeof r === 'object' &&
+            isFiniteNum(r.x) &&
+            isFiniteNum(r.y) &&
+            isFiniteNum(r.width) &&
+            isFiniteNum(r.height) &&
+            r.width > 0 &&
+            r.height > 0
+        )
+        .map((r) => ({
+          ...r,
+          id: safeStr(r.id, createCadId('rect')),
+          color: safeStr(r.color, '#38bdf8'),
+          lineWeight: Math.max(1, Math.min(8, safeNum(r.lineWeight, 2))),
+        }))
+    : [];
+
+  const circles: CadCircle[] = Array.isArray(raw.circles)
+    ? raw.circles
+        .filter(
+          (c): c is CadCircle =>
+            Boolean(c) &&
+            typeof c === 'object' &&
+            isFiniteNum(c.cx) &&
+            isFiniteNum(c.cy) &&
+            isFiniteNum(c.radius) &&
+            c.radius > 0
+        )
+        .map((c) => ({
+          ...c,
+          id: safeStr(c.id, createCadId('circ')),
+          color: safeStr(c.color, '#38bdf8'),
+          lineWeight: Math.max(1, Math.min(8, safeNum(c.lineWeight, 2))),
+        }))
+    : [];
+
+  return {
+    walls,
+    columns,
+    rooms,
+    dimensions,
+    sketchLines,
+    rectangles,
+    circles,
+    includeInBoq: raw.includeInBoq ?? true,
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : undefined,
+  };
+}
+
 export function hasCadContent(plan?: CadFloorPlan | null): boolean {
   if (!plan) return false;
   return (
-    plan.walls.length > 0 ||
-    plan.columns.length > 0 ||
-    plan.rooms.length > 0 ||
-    plan.dimensions.length > 0 ||
-    plan.sketchLines.length > 0 ||
+    (plan.walls?.length ?? 0) > 0 ||
+    (plan.columns?.length ?? 0) > 0 ||
+    (plan.rooms?.length ?? 0) > 0 ||
+    (plan.dimensions?.length ?? 0) > 0 ||
+    (plan.sketchLines?.length ?? 0) > 0 ||
     (plan.rectangles?.length ?? 0) > 0 ||
     (plan.circles?.length ?? 0) > 0
   );
@@ -327,6 +532,153 @@ export interface SnapResult {
 export interface FindSnapOptions {
   fromPoint?: CadPoint | null;
   excludeWallId?: string;
+  excludeWallIds?: Set<string>;
+  snapIndex?: SnapIndex | null;
+  /** When true (e.g. wall tool), magnetically snaps onto existing wall centerlines even if nearest is off */
+  preferWallEdges?: boolean;
+}
+
+export interface SnapSegment {
+  a: CadPoint;
+  b: CadPoint;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  wallId?: string;
+  isWall?: boolean;
+}
+
+export interface SnapIntersection {
+  point: CadPoint;
+  wallIdA?: string;
+  wallIdB?: string;
+}
+
+export interface SnapAnchor {
+  x: number;
+  y: number;
+  wallId?: string;
+}
+
+export interface SnapIndex {
+  segments: SnapSegment[];
+  intersections: SnapIntersection[];
+  anchors: SnapAnchor[];
+  columnCorners: Map<string, CadPoint[]>;
+  columnRadii: Map<string, number>;
+}
+
+const snapIndexCache = new WeakMap<CadFloorPlan, SnapIndex>();
+
+/**
+ * Builds (and caches by plan identity) a lightweight spatial index for instant 60fps OSNAP/OTRACK.
+ */
+export function buildSnapIndex(plan: CadFloorPlan): SnapIndex {
+  const cached = snapIndexCache.get(plan);
+  if (cached) return cached;
+
+  const segments: SnapSegment[] = [];
+  const anchors: SnapAnchor[] = [];
+  const pushSeg = (a: CadPoint, b: CadPoint, wallId?: string, isWall?: boolean) => {
+    if (!Number.isFinite(a.x) || !Number.isFinite(a.y) || !Number.isFinite(b.x) || !Number.isFinite(b.y)) {
+      return;
+    }
+    segments.push({
+      a,
+      b,
+      minX: a.x < b.x ? a.x : b.x,
+      maxX: a.x > b.x ? a.x : b.x,
+      minY: a.y < b.y ? a.y : b.y,
+      maxY: a.y > b.y ? a.y : b.y,
+      wallId,
+      isWall,
+    });
+  };
+
+  for (const w of plan.walls ?? []) {
+    if (!Number.isFinite(w.x1) || !Number.isFinite(w.y1) || !Number.isFinite(w.x2) || !Number.isFinite(w.y2)) {
+      continue;
+    }
+    const a = { x: w.x1, y: w.y1 };
+    const b = { x: w.x2, y: w.y2 };
+    pushSeg(a, b, w.id, true);
+    anchors.push(
+      { x: w.x1, y: w.y1, wallId: w.id },
+      { x: w.x2, y: w.y2, wallId: w.id },
+      { x: (w.x1 + w.x2) * 0.5, y: (w.y1 + w.y2) * 0.5, wallId: w.id }
+    );
+  }
+  for (const sl of plan.sketchLines ?? []) {
+    if (!Number.isFinite(sl.x1) || !Number.isFinite(sl.y1) || !Number.isFinite(sl.x2) || !Number.isFinite(sl.y2)) {
+      continue;
+    }
+    const a = { x: sl.x1, y: sl.y1 };
+    const b = { x: sl.x2, y: sl.y2 };
+    pushSeg(a, b);
+    anchors.push({ x: sl.x1, y: sl.y1 }, { x: sl.x2, y: sl.y2 });
+  }
+  const rects = plan.rectangles ?? [];
+  for (const r of rects) {
+    if (!Number.isFinite(r.x) || !Number.isFinite(r.y) || !Number.isFinite(r.width) || !Number.isFinite(r.height)) {
+      continue;
+    }
+    const p0 = { x: r.x, y: r.y };
+    const p1 = { x: r.x + r.width, y: r.y };
+    const p2 = { x: r.x + r.width, y: r.y + r.height };
+    const p3 = { x: r.x, y: r.y + r.height };
+    pushSeg(p0, p1);
+    pushSeg(p1, p2);
+    pushSeg(p2, p3);
+    pushSeg(p3, p0);
+    anchors.push(p0, p1, p2, p3, { x: r.x + r.width * 0.5, y: r.y + r.height * 0.5 });
+  }
+
+  const columnCorners = new Map<string, CadPoint[]>();
+  const columnRadii = new Map<string, number>();
+  for (const col of plan.columns ?? []) {
+    if (!Number.isFinite(col.x) || !Number.isFinite(col.y)) continue;
+    columnCorners.set(col.id, getColumnCorners(col));
+    columnRadii.set(col.id, Math.hypot(col.width, col.depth) * 0.5);
+    anchors.push({ x: col.x, y: col.y });
+  }
+  for (const c of plan.circles ?? []) {
+    if (!Number.isFinite(c.cx) || !Number.isFinite(c.cy)) continue;
+    anchors.push({ x: c.cx, y: c.cy });
+  }
+
+  // Precompute pairwise intersections with AABB pruning
+  const intersections: SnapIntersection[] = [];
+  const segCount = segments.length;
+  const maxPairs = 12000;
+  let checked = 0;
+  for (let i = 0; i < segCount && checked < maxPairs; i++) {
+    const s1 = segments[i];
+    for (let j = i + 1; j < segCount && checked < maxPairs; j++) {
+      checked++;
+      const s2 = segments[j];
+      if (
+        s1.maxX + 1e-4 < s2.minX ||
+        s2.maxX + 1e-4 < s1.minX ||
+        s1.maxY + 1e-4 < s2.minY ||
+        s2.maxY + 1e-4 < s1.minY
+      ) {
+        continue;
+      }
+      const hit = segmentIntersection(s1.a, s1.b, s2.a, s2.b);
+      if (hit) {
+        intersections.push({
+          point: hit.point,
+          wallIdA: s1.wallId,
+          wallIdB: s2.wallId,
+        });
+      }
+    }
+  }
+
+  const index: SnapIndex = { segments, intersections, anchors, columnCorners, columnRadii };
+  snapIndexCache.set(plan, index);
+  return index;
 }
 
 export function findSnapPoint(
@@ -336,96 +688,95 @@ export function findSnapPoint(
   settings: CadSnapSettings,
   options?: FindSnapOptions
 ): SnapResult | null {
-  if (!settings.enabled) return null;
-  const radius = Math.max(0.12, Math.min(0.75, 22 / Math.max(12, zoomPxPerM)));
+  if (!settings.enabled || !Number.isFinite(worldPt.x) || !Number.isFinite(worldPt.y)) return null;
+  const safeZoom = Number.isFinite(zoomPxPerM) && zoomPxPerM > 0 ? zoomPxPerM : 56;
+  const radius = Math.max(0.12, Math.min(0.75, 22 / Math.max(12, safeZoom)));
+  const radiusSq = radius * radius;
+  const wx = worldPt.x;
+  const wy = worldPt.y;
   const excludeWallId = options?.excludeWallId;
+  const excludeWallIds = options?.excludeWallIds;
   const fromPoint = options?.fromPoint ?? null;
+  const preferWallEdges = Boolean(options?.preferWallEdges);
+
+  const isWallExcluded = (id?: string) =>
+    Boolean(id && (id === excludeWallId || (excludeWallIds && excludeWallIds.has(id))));
 
   let best: SnapResult | null = null;
   let bestScore = Infinity;
 
-  const consider = (pt: CadPoint, kind: SnapKind, priorityPenalty: number) => {
-    const d = dist(worldPt, pt);
-    if (d <= radius) {
-      const score = d + priorityPenalty * radius;
-      if (score < bestScore) {
-        bestScore = score;
-        best = {
-          point: { x: roundCad(pt.x), y: roundCad(pt.y) },
-          kind,
-          label: SNAP_LABELS[kind],
-        };
-      }
+  const considerXY = (px: number, py: number, kind: SnapKind, priorityPenalty: number) => {
+    const dx = wx - px;
+    const dy = wy - py;
+    if (dx > radius || dx < -radius || dy > radius || dy < -radius) return;
+    const dSq = dx * dx + dy * dy;
+    if (dSq > radiusSq) return;
+    const score = Math.sqrt(dSq) + priorityPenalty * radius;
+    if (score < bestScore) {
+      bestScore = score;
+      best = {
+        point: { x: roundCad(px), y: roundCad(py) },
+        kind,
+        label: SNAP_LABELS[kind],
+      };
     }
   };
 
-  // Collect linear segments once for intersection / perpendicular / nearest checks
-  const segments: Array<{ a: CadPoint; b: CadPoint }> = [];
-  for (const w of plan.walls) {
-    if (w.id === excludeWallId) continue;
-    segments.push({ a: { x: w.x1, y: w.y1 }, b: { x: w.x2, y: w.y2 } });
-  }
-  for (const sl of plan.sketchLines) {
-    segments.push({ a: { x: sl.x1, y: sl.y1 }, b: { x: sl.x2, y: sl.y2 } });
-  }
-
+  const index = options?.snapIndex ?? buildSnapIndex(plan);
+  const segments = index.segments;
   const rects = plan.rectangles ?? [];
   const circles = plan.circles ?? [];
-  for (const r of rects) {
-    const p0 = { x: r.x, y: r.y };
-    const p1 = { x: r.x + r.width, y: r.y };
-    const p2 = { x: r.x + r.width, y: r.y + r.height };
-    const p3 = { x: r.x, y: r.y + r.height };
-    segments.push({ a: p0, b: p1 }, { a: p1, b: p2 }, { a: p2, b: p3 }, { a: p3, b: p0 });
-  }
 
   // 1. Center snaps (column, room, rectangle & circle centers)
   if (settings.center) {
     for (const col of plan.columns) {
-      consider({ x: col.x, y: col.y }, 'center', 0.04);
+      considerXY(col.x, col.y, 'center', 0.04);
     }
     for (const r of rects) {
-      consider({ x: r.x + r.width / 2, y: r.y + r.height / 2 }, 'center', 0.04);
+      considerXY(r.x + r.width * 0.5, r.y + r.height * 0.5, 'center', 0.04);
     }
     for (const c of circles) {
-      consider({ x: c.cx, y: c.cy }, 'center', 0.04);
+      considerXY(c.cx, c.cy, 'center', 0.04);
     }
     for (const r of plan.rooms) {
-      consider({ x: r.labelX, y: r.labelY }, 'center', 0.08);
+      considerXY(r.labelX, r.labelY, 'center', 0.08);
     }
   }
 
   // 2. Endpoint snaps (plus rectangle corners & circle quadrants)
   if (settings.endpoint) {
     for (const w of plan.walls) {
-      if (w.id === excludeWallId) continue;
-      consider({ x: w.x1, y: w.y1 }, 'endpoint', 0.0);
-      consider({ x: w.x2, y: w.y2 }, 'endpoint', 0.0);
+      if (isWallExcluded(w.id)) continue;
+      considerXY(w.x1, w.y1, 'endpoint', 0.0);
+      considerXY(w.x2, w.y2, 'endpoint', 0.0);
     }
     for (const sl of plan.sketchLines) {
-      consider({ x: sl.x1, y: sl.y1 }, 'endpoint', 0.02);
-      consider({ x: sl.x2, y: sl.y2 }, 'endpoint', 0.02);
+      considerXY(sl.x1, sl.y1, 'endpoint', 0.02);
+      considerXY(sl.x2, sl.y2, 'endpoint', 0.02);
     }
     for (const r of rects) {
-      consider({ x: r.x, y: r.y }, 'endpoint', 0.02);
-      consider({ x: r.x + r.width, y: r.y }, 'endpoint', 0.02);
-      consider({ x: r.x + r.width, y: r.y + r.height }, 'endpoint', 0.02);
-      consider({ x: r.x, y: r.y + r.height }, 'endpoint', 0.02);
+      considerXY(r.x, r.y, 'endpoint', 0.02);
+      considerXY(r.x + r.width, r.y, 'endpoint', 0.02);
+      considerXY(r.x + r.width, r.y + r.height, 'endpoint', 0.02);
+      considerXY(r.x, r.y + r.height, 'endpoint', 0.02);
     }
     for (const c of circles) {
-      consider({ x: c.cx + c.radius, y: c.cy }, 'endpoint', 0.05);
-      consider({ x: c.cx - c.radius, y: c.cy }, 'endpoint', 0.05);
-      consider({ x: c.cx, y: c.cy + c.radius }, 'endpoint', 0.05);
-      consider({ x: c.cx, y: c.cy - c.radius }, 'endpoint', 0.05);
+      considerXY(c.cx + c.radius, c.cy, 'endpoint', 0.05);
+      considerXY(c.cx - c.radius, c.cy, 'endpoint', 0.05);
+      considerXY(c.cx, c.cy + c.radius, 'endpoint', 0.05);
+      considerXY(c.cx, c.cy - c.radius, 'endpoint', 0.05);
     }
     for (const col of plan.columns) {
-      for (const c of getColumnCorners(col)) {
-        consider(c, 'endpoint', 0.05);
+      const boundR = (index.columnRadii.get(col.id) ?? 0.5) + radius;
+      if (Math.abs(wx - col.x) > boundR || Math.abs(wy - col.y) > boundR) continue;
+      const corners = index.columnCorners.get(col.id) ?? getColumnCorners(col);
+      for (const c of corners) {
+        considerXY(c.x, c.y, 'endpoint', 0.05);
       }
     }
     for (const r of plan.rooms) {
       for (const v of r.polygon) {
-        consider(v, 'endpoint', 0.08);
+        considerXY(v.x, v.y, 'endpoint', 0.08);
       }
     }
   }
@@ -433,70 +784,92 @@ export function findSnapPoint(
   // 3. Midpoint snaps
   if (settings.midpoint) {
     for (const w of plan.walls) {
-      if (w.id === excludeWallId) continue;
-      consider({ x: (w.x1 + w.x2) / 2, y: (w.y1 + w.y2) / 2 }, 'midpoint', 0.1);
+      if (isWallExcluded(w.id)) continue;
+      considerXY((w.x1 + w.x2) * 0.5, (w.y1 + w.y2) * 0.5, 'midpoint', 0.1);
     }
     for (const sl of plan.sketchLines) {
-      consider({ x: (sl.x1 + sl.x2) / 2, y: (sl.y1 + sl.y2) / 2 }, 'midpoint', 0.12);
+      considerXY((sl.x1 + sl.x2) * 0.5, (sl.y1 + sl.y2) * 0.5, 'midpoint', 0.12);
     }
     for (const r of rects) {
-      consider({ x: r.x + r.width / 2, y: r.y }, 'midpoint', 0.11);
-      consider({ x: r.x + r.width / 2, y: r.y + r.height }, 'midpoint', 0.11);
-      consider({ x: r.x, y: r.y + r.height / 2 }, 'midpoint', 0.11);
-      consider({ x: r.x + r.width, y: r.y + r.height / 2 }, 'midpoint', 0.11);
+      considerXY(r.x + r.width * 0.5, r.y, 'midpoint', 0.11);
+      considerXY(r.x + r.width * 0.5, r.y + r.height, 'midpoint', 0.11);
+      considerXY(r.x, r.y + r.height * 0.5, 'midpoint', 0.11);
+      considerXY(r.x + r.width, r.y + r.height * 0.5, 'midpoint', 0.11);
     }
     for (const dm of plan.dimensions) {
-      consider({ x: (dm.x1 + dm.x2) / 2, y: (dm.y1 + dm.y2) / 2 }, 'midpoint', 0.14);
+      considerXY((dm.x1 + dm.x2) * 0.5, (dm.y1 + dm.y2) * 0.5, 'midpoint', 0.14);
     }
   }
 
-  // 4. Intersection snaps (wall-wall, wall-sketch, sketch-sketch, rect edges)
-  if (settings.intersection && segments.length >= 2) {
-    for (let i = 0; i < segments.length; i++) {
-      const s1 = segments[i];
-      for (let j = i + 1; j < segments.length; j++) {
-        const s2 = segments[j];
-        const hit = segmentIntersection(s1.a, s1.b, s2.a, s2.b);
-        if (hit) consider(hit.point, 'intersection', 0.03);
-      }
+  // 4. Intersection snaps (precomputed in SnapIndex)
+  if (settings.intersection && index.intersections.length > 0) {
+    for (const hit of index.intersections) {
+      if (isWallExcluded(hit.wallIdA) || isWallExcluded(hit.wallIdB)) continue;
+      considerXY(hit.point.x, hit.point.y, 'intersection', 0.03);
     }
   }
 
   // 5. Perpendicular snap (from active start point onto any wall, sketch line, or rect edge)
   if (settings.perpendicular && fromPoint) {
     for (const seg of segments) {
+      if (isWallExcluded(seg.wallId)) continue;
+      if (
+        wx < seg.minX - radius ||
+        wx > seg.maxX + radius ||
+        wy < seg.minY - radius ||
+        wy > seg.maxY + radius
+      ) {
+        continue;
+      }
       const dx = seg.b.x - seg.a.x;
       const dy = seg.b.y - seg.a.y;
       const lenSq = dx * dx + dy * dy;
       if (lenSq < 1e-8) continue;
       const rawT = ((fromPoint.x - seg.a.x) * dx + (fromPoint.y - seg.a.y) * dy) / lenSq;
       if (rawT < -0.001 || rawT > 1.001) continue;
-      const t = Math.max(0, Math.min(1, rawT));
-      const foot = { x: seg.a.x + t * dx, y: seg.a.y + t * dy };
-      if (dist(fromPoint, foot) < 0.02) continue;
-      consider(foot, 'perpendicular', 0.06);
+      const t = rawT < 0 ? 0 : rawT > 1 ? 1 : rawT;
+      const fx = seg.a.x + t * dx;
+      const fy = seg.a.y + t * dy;
+      if (Math.hypot(fromPoint.x - fx, fromPoint.y - fy) < 0.02) continue;
+      considerXY(fx, fy, 'perpendicular', 0.06);
     }
   }
 
-  // 6. Nearest point along wall, sketch line, rect edge, or circle circumference
-  if (settings.nearest) {
+  // 6. Nearest point along wall (always on for wall tool), sketch line, rect edge, or circle circumference
+  if (settings.nearest || preferWallEdges) {
     for (const seg of segments) {
-      const proj = projectPointOnSegment(worldPt, seg.a, seg.b);
-      if (proj.t > 0.02 && proj.t < 0.98) {
-        consider(proj.point, 'nearest', 0.3);
+      if (isWallExcluded(seg.wallId)) continue;
+      if (!settings.nearest && !seg.isWall) continue;
+      if (
+        wx < seg.minX - radius ||
+        wx > seg.maxX + radius ||
+        wy < seg.minY - radius ||
+        wy > seg.maxY + radius
+      ) {
+        continue;
+      }
+      const dx = seg.b.x - seg.a.x;
+      const dy = seg.b.y - seg.a.y;
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq < 1e-10) continue;
+      const t = ((wx - seg.a.x) * dx + (wy - seg.a.y) * dy) / lenSq;
+      if (t > 0.015 && t < 0.985) {
+        considerXY(seg.a.x + t * dx, seg.a.y + t * dy, 'nearest', seg.isWall ? 0.22 : 0.3);
       }
     }
-    for (const c of circles) {
-      const dc = Math.hypot(worldPt.x - c.cx, worldPt.y - c.cy);
-      if (dc > 1e-5 && c.radius > 1e-4) {
-        consider(
-          {
-            x: c.cx + ((worldPt.x - c.cx) * c.radius) / dc,
-            y: c.cy + ((worldPt.y - c.cy) * c.radius) / dc,
-          },
-          'nearest',
-          0.28
-        );
+    if (settings.nearest) {
+      for (const c of circles) {
+        const boundR = c.radius + radius;
+        if (Math.abs(wx - c.cx) > boundR || Math.abs(wy - c.cy) > boundR) continue;
+        const dc = Math.hypot(wx - c.cx, wy - c.cy);
+        if (dc > 1e-5 && c.radius > 1e-4) {
+          considerXY(
+            c.cx + ((wx - c.cx) * c.radius) / dc,
+            c.cy + ((wy - c.cy) * c.radius) / dc,
+            'nearest',
+            0.28
+          );
+        }
       }
     }
   }
@@ -506,34 +879,6 @@ export function findSnapPoint(
   // 7. Object Snap Tracking (OTRACK) — horizontal/vertical alignment guides
   if (settings.tracking) {
     const trackTol = Math.max(0.08, Math.min(0.45, 12 / Math.max(12, zoomPxPerM)));
-    const anchors: CadPoint[] = [];
-    for (const w of plan.walls) {
-      if (w.id === excludeWallId) continue;
-      anchors.push(
-        { x: w.x1, y: w.y1 },
-        { x: w.x2, y: w.y2 },
-        { x: (w.x1 + w.x2) / 2, y: (w.y1 + w.y2) / 2 }
-      );
-    }
-    for (const sl of plan.sketchLines) {
-      anchors.push({ x: sl.x1, y: sl.y1 }, { x: sl.x2, y: sl.y2 });
-    }
-    for (const col of plan.columns) {
-      anchors.push({ x: col.x, y: col.y });
-    }
-    for (const r of rects) {
-      anchors.push(
-        { x: r.x, y: r.y },
-        { x: r.x + r.width, y: r.y },
-        { x: r.x + r.width, y: r.y + r.height },
-        { x: r.x, y: r.y + r.height },
-        { x: r.x + r.width / 2, y: r.y + r.height / 2 }
-      );
-    }
-    for (const c of circles) {
-      anchors.push({ x: c.cx, y: c.cy });
-    }
-
     let bestX: CadPoint | null = null;
     let bestXErr = Infinity;
     let bestXDist = Infinity;
@@ -541,10 +886,11 @@ export function findSnapPoint(
     let bestYErr = Infinity;
     let bestYDist = Infinity;
 
-    for (const a of anchors) {
-      if (fromPoint && dist(a, fromPoint) < 0.015) continue;
-      const adx = Math.abs(a.x - worldPt.x);
-      const ady = Math.abs(a.y - worldPt.y);
+    for (const a of index.anchors) {
+      if (isWallExcluded(a.wallId)) continue;
+      if (fromPoint && Math.hypot(a.x - fromPoint.x, a.y - fromPoint.y) < 0.015) continue;
+      const adx = Math.abs(a.x - wx);
+      const ady = Math.abs(a.y - wy);
       if (adx <= trackTol && ady >= 0.04) {
         if (adx < bestXErr - 1e-4 || (Math.abs(adx - bestXErr) <= 1e-4 && ady < bestXDist)) {
           bestX = a;
@@ -574,7 +920,7 @@ export function findSnapPoint(
       };
     }
     if (bestX) {
-      const pt = { x: roundCad(bestX.x), y: roundCad(worldPt.y) };
+      const pt = { x: roundCad(bestX.x), y: roundCad(wy) };
       return {
         point: pt,
         kind: 'tracking',
@@ -583,7 +929,7 @@ export function findSnapPoint(
       };
     }
     if (bestY) {
-      const pt = { x: roundCad(worldPt.x), y: roundCad(bestY.y) };
+      const pt = { x: roundCad(wx), y: roundCad(bestY.y) };
       return {
         point: pt,
         kind: 'tracking',
@@ -705,17 +1051,39 @@ export interface DetectedRoomCandidate {
  * Finds all bounded interior regions enclosed by wall centerlines using a planar graph face walk.
  */
 export function detectAllClosedRooms(walls: CadWall[]): DetectedRoomCandidate[] {
-  const validWalls = walls.filter((w) => wallLength(w) >= 0.15);
-  if (validWalls.length < 3) return [];
+  if (!Array.isArray(walls)) return [];
+  const validWalls = walls.filter(
+    (w) =>
+      w &&
+      Number.isFinite(w.x1) &&
+      Number.isFinite(w.y1) &&
+      Number.isFinite(w.x2) &&
+      Number.isFinite(w.y2) &&
+      wallLength(w) >= 0.15
+  );
+  if (validWalls.length < 3 || validWalls.length > 180) return [];
 
   const MERGE_EPS = 0.04; // 4 cm tolerance so almost-touching corners still close cleanly
   const splitParams: number[][] = validWalls.map(() => [0, 1]);
 
+  const pad = MERGE_EPS + 0.06;
+  const bboxes = validWalls.map((w) => ({
+    minX: Math.min(w.x1, w.x2) - pad,
+    maxX: Math.max(w.x1, w.x2) + pad,
+    minY: Math.min(w.y1, w.y2) - pad,
+    maxY: Math.max(w.y1, w.y2) + pad,
+  }));
+
   for (let i = 0; i < validWalls.length; i++) {
     const a = validWalls[i];
+    const ba = bboxes[i];
     const a1 = { x: a.x1, y: a.y1 };
     const a2 = { x: a.x2, y: a.y2 };
     for (let j = i + 1; j < validWalls.length; j++) {
+      const bb = bboxes[j];
+      if (ba.maxX < bb.minX || bb.maxX < ba.minX || ba.maxY < bb.minY || bb.maxY < ba.minY) {
+        continue;
+      }
       const b = validWalls[j];
       const b1 = { x: b.x1, y: b.y1 };
       const b2 = { x: b.x2, y: b.y2 };
@@ -799,7 +1167,7 @@ export function detectAllClosedRooms(walls: CadWall[]): DetectedRoomCandidate[] 
           tStart: t0,
           tEnd: t1,
           wallLen: wLen,
-          openings: w.openings,
+          openings: Array.isArray(w.openings) ? w.openings : [],
         });
       }
     }
@@ -822,7 +1190,7 @@ export function detectAllClosedRooms(walls: CadWall[]): DetectedRoomCandidate[] 
     }
   }
 
-  if (edgeMap.size < 3) return [];
+  if (edgeMap.size < 3 || edgeMap.size > 600) return [];
 
   interface HalfEdge {
     id: string;
@@ -964,8 +1332,8 @@ export function detectEnclosedRoomAtPoint(
 
 export function nextRoomCode(existingRooms: CadRoom[]): string {
   let maxNum = 0;
-  for (const r of existingRooms) {
-    const m = r.code.match(/(\d+)/);
+  for (const r of existingRooms ?? []) {
+    const m = (r?.code || '').match(/(\d+)/);
     if (m) {
       const n = parseInt(m[1], 10);
       if (n > maxNum) maxNum = n;
@@ -994,14 +1362,17 @@ export function computePlanBounds(plan: CadFloorPlan): {
     if (y > maxY) maxY = y;
   };
 
-  for (const w of plan.walls) {
-    const pad = w.thickness / 2;
+  if (!plan || typeof plan !== 'object') return null;
+
+  for (const w of plan.walls ?? []) {
+    if (!w) continue;
+    const pad = (w.thickness || 0.2) / 2;
     include(w.x1 - pad, w.y1 - pad);
     include(w.x1 + pad, w.y1 + pad);
     include(w.x2 - pad, w.y2 - pad);
     include(w.x2 + pad, w.y2 + pad);
-    for (const op of w.openings) {
-      if (op.kind === 'door') {
+    for (const op of w.openings ?? []) {
+      if (op && op.kind === 'door') {
         const len = wallLength(w);
         if (len > 0) {
           const cx = w.x1 + ((w.x2 - w.x1) * op.offsetFromStart) / len;
@@ -1012,13 +1383,16 @@ export function computePlanBounds(plan: CadFloorPlan): {
       }
     }
   }
-  for (const c of plan.columns) {
+  for (const c of plan.columns ?? []) {
+    if (!c) continue;
     for (const pt of getColumnCorners(c)) include(pt.x, pt.y);
   }
-  for (const r of plan.rooms) {
-    for (const pt of r.polygon) include(pt.x, pt.y);
+  for (const r of plan.rooms ?? []) {
+    if (!r) continue;
+    for (const pt of r.polygon ?? []) if (pt) include(pt.x, pt.y);
   }
-  for (const d of plan.dimensions) {
+  for (const d of plan.dimensions ?? []) {
+    if (!d) continue;
     const len = Math.hypot(d.x2 - d.x1, d.y2 - d.y1) || 1;
     const nx = -(d.y2 - d.y1) / len;
     const ny = (d.x2 - d.x1) / len;
@@ -1027,15 +1401,18 @@ export function computePlanBounds(plan: CadFloorPlan): {
     include(d.x1 + nx * d.offset, d.y1 + ny * d.offset);
     include(d.x2 + nx * d.offset, d.y2 + ny * d.offset);
   }
-  for (const s of plan.sketchLines) {
+  for (const s of plan.sketchLines ?? []) {
+    if (!s) continue;
     include(s.x1, s.y1);
     include(s.x2, s.y2);
   }
   for (const r of plan.rectangles ?? []) {
+    if (!r) continue;
     include(r.x, r.y);
     include(r.x + r.width, r.y + r.height);
   }
   for (const c of plan.circles ?? []) {
+    if (!c) continue;
     include(c.cx - c.radius, c.cy - c.radius);
     include(c.cx + c.radius, c.cy + c.radius);
   }
@@ -1044,7 +1421,8 @@ export function computePlanBounds(plan: CadFloorPlan): {
   return { minX, minY, maxX, maxY };
 }
 
-export function cloneCadFloorPlanWithNewIds(plan: CadFloorPlan): CadFloorPlan {
+export function cloneCadFloorPlanWithNewIds(rawPlan: CadFloorPlan): CadFloorPlan {
+  const plan = sanitizeCadFloorPlan(rawPlan);
   const wallIdMap = new Map<string, string>();
   const openingIdMap = new Map<string, string>();
 
@@ -1107,7 +1485,7 @@ export function cloneCadFloorPlanWithNewIds(plan: CadFloorPlan): CadFloorPlan {
 
 export function formatFloorMatchLabel(floor: Pick<Floor, 'matchInfo'>): string {
   if (!floor.matchInfo) return '';
-  const src = floor.matchInfo.sourceFloorName.trim() || 'الطابق المرجعي';
+  const src = (floor.matchInfo.sourceFloorName || '').trim() || 'الطابق المرجعي';
   return floor.matchInfo.isModified
     ? `مطابق لـ ${src} مع تعديلات`
     : `مطابق لـ ${src}`;
@@ -1137,25 +1515,45 @@ export function cloneFloorToTarget(
   const { copySpaces = true, copyCad = true } = options;
   const nextCad =
     copyCad && source.cadPlan ? cloneCadFloorPlanWithNewIds(source.cadPlan) : target.cadPlan;
+  const spaceIdMap = new Map<string, string>();
+  const entryIdMap = new Map<string, string>();
   const nextSpaces = copySpaces
-    ? source.spaces.map((sp) => ({
-        ...sp,
-        id: createCadId('sp'),
-        subRooms: sp.subRooms.map((sr) => ({ ...sr, id: createCadId('sr') })),
-        doors: sp.doors.map((d) => ({ ...d, id: createCadId('dr') })),
-        windows: sp.windows.map((w) => ({ ...w, id: createCadId('wn') })),
-        customItems: sp.customItems.map((ci) => ({ ...ci, id: createCadId('ci') })),
-        prefabSelections: sp.prefabSelections
-          ? sp.prefabSelections.map((ps) => ({ ...ps }))
-          : undefined,
-        photos: [],
-      }))
+    ? (source.spaces ?? []).map((sp) => {
+        const newSpaceId = createCadId('sp');
+        spaceIdMap.set(sp.id, newSpaceId);
+        return {
+          ...sp,
+          id: newSpaceId,
+          subRooms: (sp.subRooms ?? []).map((sr) => ({ ...sr, id: createCadId('sr') })),
+          doors: (sp.doors ?? []).map((d) => {
+            const newId = createCadId('dr');
+            entryIdMap.set(d.id, newId);
+            return { ...d, id: newId };
+          }),
+          windows: (sp.windows ?? []).map((w) => {
+            const newId = createCadId('wn');
+            entryIdMap.set(w.id, newId);
+            return { ...w, id: newId };
+          }),
+          customItems: (sp.customItems ?? []).map((ci) => ({ ...ci, id: createCadId('ci') })),
+          prefabSelections: sp.prefabSelections
+            ? sp.prefabSelections.map((ps) => ({ ...ps }))
+            : undefined,
+          photos: [],
+        };
+      })
     : target.spaces;
+
+  const nextAutoLayout =
+    copyCad && copySpaces && source.autoLayout
+      ? cloneAutoLayoutWithIdMap(source.autoLayout, spaceIdMap, entryIdMap)
+      : target.autoLayout;
 
   return {
     ...target,
     height: getFloorHeight(source),
     cadPlan: nextCad,
+    autoLayout: nextAutoLayout,
     spaces: nextSpaces,
     matchInfo: {
       sourceFloorId: source.id,
@@ -1164,4 +1562,917 @@ export function cloneFloorToTarget(
       matchedAt: new Date().toISOString(),
     },
   };
+}
+
+// =============================================================================
+// Smart Wall Joining, Auto-Healing, Splitting, Room Sync & Miter Join Geometry
+// =============================================================================
+
+export interface WallJoinHint {
+  point: CadPoint;
+  kind: 'corner' | 'tee' | 'merge';
+  label: string;
+}
+
+const JOIN_HINT_LABELS: Record<WallJoinHint['kind'], string> = {
+  corner: 'دمج زاوية',
+  tee: 'دمج تقاطع T',
+  merge: 'دمج امتداد',
+};
+
+/**
+ * Inspects whether placing a wall endpoint at `pt` will auto-join or merge with an existing wall.
+ */
+export function detectWallJoinHint(
+  pt: CadPoint,
+  walls: CadWall[],
+  options?: { fromPoint?: CadPoint | null; thickness?: number; excludeWallIds?: Set<string> }
+): WallJoinHint | null {
+  if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y) || !Array.isArray(walls)) return null;
+  const from = options?.fromPoint ?? null;
+  const thickness = options?.thickness;
+  const exclude = options?.excludeWallIds;
+  const dirLen = from ? Math.hypot(pt.x - from.x, pt.y - from.y) : 0;
+  const dux = dirLen > 1e-4 ? (pt.x - from!.x) / dirLen : 0;
+  const duy = dirLen > 1e-4 ? (pt.y - from!.y) / dirLen : 0;
+
+  // 1. Endpoint match (corner or collinear merge)
+  for (const w of walls) {
+    if (exclude?.has(w.id)) continue;
+    const tol = Math.max(0.06, ((thickness ?? w.thickness) + w.thickness) * 0.3);
+    const d1 = Math.hypot(pt.x - w.x1, pt.y - w.y1);
+    const d2 = Math.hypot(pt.x - w.x2, pt.y - w.y2);
+    if (d1 <= tol || d2 <= tol) {
+      const anchor = d1 <= d2 ? { x: w.x1, y: w.y1 } : { x: w.x2, y: w.y2 };
+      const wLen = wallLength(w);
+      if (
+        dirLen > 0.05 &&
+        wLen > 0.04 &&
+        (thickness === undefined || Math.abs(thickness - w.thickness) <= 0.002)
+      ) {
+        const wux = (w.x2 - w.x1) / wLen;
+        const wuy = (w.y2 - w.y1) / wLen;
+        if (Math.abs(dux * wuy - duy * wux) <= 0.052) {
+          return { point: anchor, kind: 'merge', label: JOIN_HINT_LABELS.merge };
+        }
+      }
+      return { point: anchor, kind: 'corner', label: JOIN_HINT_LABELS.corner };
+    }
+  }
+
+  // 2. Interior T-junction match
+  for (const w of walls) {
+    if (exclude?.has(w.id)) continue;
+    const wLen = wallLength(w);
+    if (wLen < 0.08) continue;
+    const tol = Math.max(0.06, w.thickness * 0.55);
+    const proj = projectPointOnSegment(pt, { x: w.x1, y: w.y1 }, { x: w.x2, y: w.y2 });
+    if (proj.distance <= tol && proj.t * wLen >= 0.04 && (1 - proj.t) * wLen >= 0.04) {
+      return {
+        point: { x: roundCad(proj.point.x), y: roundCad(proj.point.y) },
+        kind: 'tee',
+        label: JOIN_HINT_LABELS.tee,
+      };
+    }
+  }
+
+  return null;
+}
+
+export interface MergeWallsOptions {
+  /** Only actively weld endpoints of these walls (prevents nudging untouched walls) */
+  activeWallIds?: Set<string> | string[];
+  weldTol?: number;
+  collinearTol?: number;
+  trimOvershootTol?: number;
+}
+
+export interface MergeWallsResult {
+  walls: CadWall[];
+  mergedCount: number;
+  weldedCount: number;
+  removedCount: number;
+  idMap: Map<string, string>;
+}
+
+function shiftAndClampWallOpenings(
+  wall: CadWall,
+  oldX1: number,
+  oldY1: number,
+  oldUx: number,
+  oldUy: number
+): CadOpening[] {
+  const openings = Array.isArray(wall.openings) ? wall.openings : [];
+  const newLen = wallLength(wall);
+  if (!Number.isFinite(newLen) || newLen < 0.04 || openings.length === 0) {
+    return openings.map((o) => ({ ...o }));
+  }
+  const nux = (wall.x2 - wall.x1) / newLen;
+  const nuy = (wall.y2 - wall.y1) / newLen;
+  return openings
+    .filter((op) => Number.isFinite(op.width) && Number.isFinite(op.offsetFromStart) && op.width > 0)
+    .map((op) => {
+      const cx = oldX1 + oldUx * op.offsetFromStart;
+      const cy = oldY1 + oldUy * op.offsetFromStart;
+      const proj = (cx - wall.x1) * nux + (cy - wall.y1) * nuy;
+      const safeW = Math.min(op.width, Math.max(0.25, newLen - 0.04));
+      const minOff = safeW / 2 + 0.02;
+      const maxOff = Math.max(minOff, newLen - safeW / 2 - 0.02);
+      const off = Math.max(minOff, Math.min(maxOff, proj));
+      return { ...op, width: roundCad2(safeW), offsetFromStart: roundCad(off) };
+    })
+    .filter((op) => op.width >= 0.25 && newLen >= op.width + 0.04);
+}
+
+/**
+ * Automatically heals near-touching L-corners and T-junctions, trims tiny overshoots,
+ * and merges collinear touching/overlapping walls of matching thickness/height/color
+ * while faithfully remapping (and flipping if anti-parallel) all doors and windows.
+ */
+export function mergeAndHealWalls(
+  inputWalls: CadWall[],
+  options?: MergeWallsOptions
+): MergeWallsResult {
+  const activeSet =
+    options?.activeWallIds instanceof Set
+      ? options.activeWallIds
+      : Array.isArray(options?.activeWallIds)
+        ? new Set(options.activeWallIds)
+        : null;
+  const hasActiveFilter = activeSet !== null && activeSet.size > 0;
+  const weldTol = options?.weldTol ?? (hasActiveFilter ? 0.08 : 0.035);
+  const collinearTol = options?.collinearTol ?? 0.045;
+  const trimOvershootTol = options?.trimOvershootTol ?? (hasActiveFilter ? 0.08 : 0.03);
+
+  const idMap = new Map<string, string>();
+  const recordRedirect = (fromId: string, toId: string) => {
+    idMap.set(fromId, toId);
+    for (const [k, v] of idMap.entries()) {
+      if (v === fromId) idMap.set(k, toId);
+    }
+  };
+
+  const safeInput = Array.isArray(inputWalls) ? inputWalls : [];
+  let list: CadWall[] = safeInput
+    .filter(
+      (w) =>
+        w &&
+        Number.isFinite(w.x1) &&
+        Number.isFinite(w.y1) &&
+        Number.isFinite(w.x2) &&
+        Number.isFinite(w.y2) &&
+        wallLength(w) >= 0.04
+    )
+    .map((w) => ({
+      ...w,
+      x1: roundCad(w.x1),
+      y1: roundCad(w.y1),
+      x2: roundCad(w.x2),
+      y2: roundCad(w.y2),
+      thickness: safeWallThickness(w.thickness),
+      height: Math.max(0.2, Math.min(50, safeNum(w.height, DEFAULT_FLOOR_HEIGHT_M))),
+      openings: Array.isArray(w.openings) ? w.openings.map((o) => ({ ...o })) : [],
+    }));
+  const initialCount = safeInput.length;
+  let removedCount = initialCount - list.length;
+  let weldedCount = 0;
+  let mergedCount = 0;
+
+  // Helper to weld one wall's endpoint against all other walls
+  const weldEndpoint = (idx: number, isStart: boolean, tolOverride?: number) => {
+    const w = list[idx];
+    const wLen = wallLength(w);
+    if (wLen < 0.04) return;
+    const oldX1 = w.x1;
+    const oldY1 = w.y1;
+    const oldUx = (w.x2 - w.x1) / wLen;
+    const oldUy = (w.y2 - w.y1) / wLen;
+    const px = isStart ? w.x1 : w.x2;
+    const py = isStart ? w.y1 : w.y2;
+    const ox = isStart ? w.x2 : w.x1;
+    const oy = isStart ? w.y2 : w.y1;
+    const baseTol = tolOverride ?? weldTol;
+
+    // 1. Prefer snapping to an existing wall endpoint
+    let bestPt: CadPoint | null = null;
+    let bestD = Infinity;
+    for (let j = 0; j < list.length; j++) {
+      if (j === idx) continue;
+      const o = list[j];
+      const epTol = Math.max(baseTol, (w.thickness + o.thickness) * 0.35);
+      const d1 = Math.hypot(px - o.x1, py - o.y1);
+      if (d1 <= epTol && d1 < bestD && Math.hypot(o.x1 - ox, o.y1 - oy) >= 0.05) {
+        bestD = d1;
+        bestPt = { x: o.x1, y: o.y1 };
+      }
+      const d2 = Math.hypot(px - o.x2, py - o.y2);
+      if (d2 <= epTol && d2 < bestD && Math.hypot(o.x2 - ox, o.y2 - oy) >= 0.05) {
+        bestD = d2;
+        bestPt = { x: o.x2, y: o.y2 };
+      }
+    }
+
+    // 2. Otherwise snap onto a non-parallel wall's interior (T-junction)
+    if (!bestPt) {
+      for (let j = 0; j < list.length; j++) {
+        if (j === idx) continue;
+        const o = list[j];
+        const oLen = wallLength(o);
+        if (oLen < 0.08) continue;
+        const oux = (o.x2 - o.x1) / oLen;
+        const ouy = (o.y2 - o.y1) / oLen;
+        if (Math.abs(oldUx * ouy - oldUy * oux) < 0.14) continue; // nearly parallel -> handled by collinear merge
+        const tTol = Math.max(baseTol, o.thickness * 0.52);
+        const proj = projectPointOnSegment({ x: px, y: py }, { x: o.x1, y: o.y1 }, { x: o.x2, y: o.y2 });
+        if (
+          proj.distance <= tTol &&
+          proj.distance < bestD &&
+          proj.t * oLen >= 0.03 &&
+          (1 - proj.t) * oLen >= 0.03 &&
+          Math.hypot(proj.point.x - ox, proj.point.y - oy) >= 0.05
+        ) {
+          bestD = proj.distance;
+          bestPt = { x: roundCad(proj.point.x), y: roundCad(proj.point.y) };
+        }
+      }
+    }
+
+    if (bestPt && bestD > 1e-4) {
+      if (isStart) {
+        w.x1 = bestPt.x;
+        w.y1 = bestPt.y;
+      } else {
+        w.x2 = bestPt.x;
+        w.y2 = bestPt.y;
+      }
+      if (w.openings.length > 0) {
+        w.openings = shiftAndClampWallOpenings(w, oldX1, oldY1, oldUx, oldUy);
+      }
+      weldedCount++;
+    }
+  };
+
+  // Phase 1: Weld active walls (or all walls in conservative full-plan pass)
+  for (let i = 0; i < list.length; i++) {
+    if (hasActiveFilter && !activeSet!.has(list[i].id)) continue;
+    weldEndpoint(i, true);
+    weldEndpoint(i, false);
+  }
+
+  // Phase 1b: If an active wall passes right past an existing free wall endpoint, snap that endpoint onto it
+  if (hasActiveFilter) {
+    for (let i = 0; i < list.length; i++) {
+      if (activeSet!.has(list[i].id)) continue;
+      const o = list[i];
+      const oLen = wallLength(o);
+      if (oLen < 0.05) continue;
+      const oux = (o.x2 - o.x1) / oLen;
+      const ouy = (o.y2 - o.y1) / oLen;
+      for (const isStart of [true, false]) {
+        const px = isStart ? o.x1 : o.x2;
+        const py = isStart ? o.y1 : o.y2;
+        const ox = isStart ? o.x2 : o.x1;
+        const oy = isStart ? o.y2 : o.y1;
+        // Skip if already touching another existing wall
+        const alreadyJoined = list.some((other, k) => {
+          if (k === i || activeSet!.has(other.id)) return false;
+          return (
+            Math.hypot(px - other.x1, py - other.y1) <= 0.02 ||
+            Math.hypot(px - other.x2, py - other.y2) <= 0.02
+          );
+        });
+        if (alreadyJoined) continue;
+        for (const aw of list) {
+          if (!activeSet!.has(aw.id)) continue;
+          const aLen = wallLength(aw);
+          if (aLen < 0.06) continue;
+          const aux = (aw.x2 - aw.x1) / aLen;
+          const auy = (aw.y2 - aw.y1) / aLen;
+          if (Math.abs(oux * auy - ouy * aux) < 0.14) continue;
+          const proj = projectPointOnSegment({ x: px, y: py }, { x: aw.x1, y: aw.y1 }, { x: aw.x2, y: aw.y2 });
+          const tol = Math.max(0.05, aw.thickness * 0.45);
+          if (proj.distance <= tol && proj.distance > 1e-4 && Math.hypot(proj.point.x - ox, proj.point.y - oy) >= 0.05) {
+            const oldX1 = o.x1;
+            const oldY1 = o.y1;
+            if (isStart) {
+              o.x1 = roundCad(proj.point.x);
+              o.y1 = roundCad(proj.point.y);
+            } else {
+              o.x2 = roundCad(proj.point.x);
+              o.y2 = roundCad(proj.point.y);
+            }
+            if (o.openings.length > 0) {
+              o.openings = shiftAndClampWallOpenings(o, oldX1, oldY1, oux, ouy);
+            }
+            weldedCount++;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // Phase 2: Trim tiny stub overshoots past an intersecting wall
+  if (trimOvershootTol > 0) {
+    for (let i = 0; i < list.length; i++) {
+      const w = list[i];
+      if (hasActiveFilter && !activeSet!.has(w.id)) continue;
+      if (w.openings.length > 0) continue;
+      const wLen = wallLength(w);
+      if (wLen < trimOvershootTol * 2 + 0.1) continue;
+      for (let j = 0; j < list.length; j++) {
+        if (j === i) continue;
+        const o = list[j];
+        const hit = segmentIntersection(
+          { x: w.x1, y: w.y1 },
+          { x: w.x2, y: w.y2 },
+          { x: o.x1, y: o.y1 },
+          { x: o.x2, y: o.y2 },
+          1e-5
+        );
+        if (!hit) continue;
+        const dStart = hit.t * wLen;
+        const dEnd = (1 - hit.t) * wLen;
+        if (dStart > 1e-3 && dStart <= trimOvershootTol) {
+          w.x1 = roundCad(hit.point.x);
+          w.y1 = roundCad(hit.point.y);
+          weldedCount++;
+        } else if (dEnd > 1e-3 && dEnd <= trimOvershootTol) {
+          w.x2 = roundCad(hit.point.x);
+          w.y2 = roundCad(hit.point.y);
+          weldedCount++;
+        }
+      }
+    }
+  }
+
+  // Phase 3: Iteratively merge collinear touching or overlapping walls
+  const sinAngleTol = 0.032; // ~1.83 degrees
+  let mergedAny = true;
+  let guard = 0;
+  const maxGuard = Math.max(10, list.length * 3);
+
+  while (mergedAny && guard < maxGuard) {
+    mergedAny = false;
+    guard++;
+
+    outer: for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      const lenA = wallLength(a);
+      if (lenA < 0.04) continue;
+      const uxA = (a.x2 - a.x1) / lenA;
+      const uyA = (a.y2 - a.y1) / lenA;
+      const colorA = (a.color || '#e2e8f0').toLowerCase();
+
+      for (let j = i + 1; j < list.length; j++) {
+        const b = list[j];
+        if (Math.abs(a.thickness - b.thickness) > 0.002) continue;
+        if (Math.abs((a.height || 0) - (b.height || 0)) > 0.03) continue;
+        if ((b.color || '#e2e8f0').toLowerCase() !== colorA) continue;
+        if ((a.includePlaster ?? true) !== (b.includePlaster ?? true)) continue;
+        if ((a.includePaint ?? true) !== (b.includePaint ?? true)) continue;
+
+        const lenB = wallLength(b);
+        if (lenB < 0.04) continue;
+        const uxB = (b.x2 - b.x1) / lenB;
+        const uyB = (b.y2 - b.y1) / lenB;
+        if (Math.abs(uxA * uyB - uyA * uxB) > sinAngleTol) continue;
+
+        // Use longer wall as stable reference axis
+        const ref = lenA >= lenB ? a : b;
+        const ux = lenA >= lenB ? uxA : uxB;
+        const uy = lenA >= lenB ? uyA : uyB;
+        const nx = -uy;
+        const ny = ux;
+        const ox = ref.x1;
+        const oy = ref.y1;
+
+        const perpA1 = Math.abs((a.x1 - ox) * nx + (a.y1 - oy) * ny);
+        const perpA2 = Math.abs((a.x2 - ox) * nx + (a.y2 - oy) * ny);
+        const perpB1 = Math.abs((b.x1 - ox) * nx + (b.y1 - oy) * ny);
+        const perpB2 = Math.abs((b.x2 - ox) * nx + (b.y2 - oy) * ny);
+        if (Math.max(perpA1, perpA2, perpB1, perpB2) > collinearTol) continue;
+
+        const tA1 = (a.x1 - ox) * ux + (a.y1 - oy) * uy;
+        const tA2 = (a.x2 - ox) * ux + (a.y2 - oy) * uy;
+        const tB1 = (b.x1 - ox) * ux + (b.y1 - oy) * uy;
+        const tB2 = (b.x2 - ox) * ux + (b.y2 - oy) * uy;
+        const aMin = Math.min(tA1, tA2);
+        const aMax = Math.max(tA1, tA2);
+        const bMin = Math.min(tB1, tB2);
+        const bMax = Math.max(tB1, tB2);
+        const gap = Math.max(aMin, bMin) - Math.min(aMax, bMax);
+        if (gap > collinearTol) continue;
+
+        const uMin = Math.min(aMin, bMin);
+        const uMax = Math.max(aMax, bMax);
+        const newLen = uMax - uMin;
+        if (newLen < 0.04) continue;
+
+        const nx1 = roundCad(ox + ux * uMin);
+        const ny1 = roundCad(oy + uy * uMin);
+        const nx2 = roundCad(ox + ux * uMax);
+        const ny2 = roundCad(oy + uy * uMax);
+
+        // Prefer keeping the older (non-active) wall's ID as survivor
+        const aIsActive = Boolean(activeSet?.has(a.id));
+        const bIsActive = Boolean(activeSet?.has(b.id));
+        const survivor = aIsActive && !bIsActive ? b : a;
+        const dropped = survivor === a ? b : a;
+
+        const remapOpenings = (src: CadWall, sux: number, suy: number): CadOpening[] => {
+          const flipped = sux * ux + suy * uy < 0;
+          return (src.openings ?? [])
+            .filter((op) => Number.isFinite(op.width) && Number.isFinite(op.offsetFromStart) && op.width > 0)
+            .map((op) => {
+              const cx = src.x1 + sux * op.offsetFromStart;
+              const cy = src.y1 + suy * op.offsetFromStart;
+              const off = (cx - nx1) * ux + (cy - ny1) * uy;
+              const minOff = op.width / 2 + 0.02;
+              const maxOff = Math.max(minOff, newLen - op.width / 2 - 0.02);
+              const clampedOff = Math.max(minOff, Math.min(maxOff, off));
+              return {
+                ...op,
+                offsetFromStart: roundCad(clampedOff),
+                swingDir: flipped ? ((op.swingDir === -1 ? 1 : -1) as 1 | -1) : op.swingDir,
+                hingeSide: flipped ? ((op.hingeSide === -1 ? 1 : -1) as 1 | -1) : op.hingeSide,
+              };
+            });
+        };
+
+        const combinedOps = [
+          ...remapOpenings(survivor, survivor === a ? uxA : uxB, survivor === a ? uyA : uyB),
+          ...remapOpenings(dropped, dropped === a ? uxA : uxB, dropped === a ? uyA : uyB),
+        ].sort((o1, o2) => o1.offsetFromStart - o2.offsetFromStart);
+
+        const dedupedOps: CadOpening[] = [];
+        for (const op of combinedOps) {
+          const overlaps = dedupedOps.some(
+            (ex) =>
+              Math.abs(ex.offsetFromStart - op.offsetFromStart) <
+              Math.min(ex.width, op.width) * 0.45
+          );
+          if (!overlaps) dedupedOps.push(op);
+        }
+
+        const noteA = survivor.note?.trim() || '';
+        const noteB = dropped.note?.trim() || '';
+        const mergedNote =
+          noteA && noteB && noteA !== noteB ? `${noteA} | ${noteB}` : noteA || noteB || undefined;
+
+        list[i] = {
+          ...survivor,
+          x1: nx1,
+          y1: ny1,
+          x2: nx2,
+          y2: ny2,
+          lineWeight: Math.max(survivor.lineWeight || 2, dropped.lineWeight || 2),
+          openings: dedupedOps,
+          note: mergedNote,
+        };
+        list.splice(j, 1);
+        recordRedirect(dropped.id, survivor.id);
+        mergedCount++;
+        mergedAny = true;
+        break outer;
+      }
+    }
+  }
+
+  const beforeFilter = list.length;
+  list = list.filter((w) => wallLength(w) >= 0.04);
+  removedCount += beforeFilter - list.length;
+
+  return { walls: list, mergedCount, weldedCount, removedCount, idMap };
+}
+
+/**
+ * Splits a wall at every intersecting wall T/X junction (or at its midpoint if none),
+ * distributing all openings cleanly to the resulting segments.
+ */
+export function splitWallAtIntersectionsOrMidpoint(
+  wallId: string,
+  walls: CadWall[]
+): CadWall[] | null {
+  if (!Array.isArray(walls)) return null;
+  const idx = walls.findIndex((w) => w && w.id === wallId);
+  if (idx < 0) return null;
+  const target = walls[idx];
+  const len = wallLength(target);
+  if (!Number.isFinite(len) || len < 0.25) return null;
+
+  const ts: number[] = [];
+  const margin = Math.max(0.08, target.thickness * 0.5);
+  const a1 = { x: target.x1, y: target.y1 };
+  const a2 = { x: target.x2, y: target.y2 };
+
+  for (let i = 0; i < walls.length; i++) {
+    if (i === idx) continue;
+    const o = walls[i];
+    const hit = segmentIntersection(a1, a2, { x: o.x1, y: o.y1 }, { x: o.x2, y: o.y2 }, 0.01);
+    if (hit && hit.t * len > margin && (1 - hit.t) * len > margin) {
+      ts.push(hit.t);
+    }
+    for (const ep of [
+      { x: o.x1, y: o.y1 },
+      { x: o.x2, y: o.y2 },
+    ]) {
+      const proj = projectPointOnSegment(ep, a1, a2);
+      if (proj.distance <= 0.06 && proj.t * len > margin && (1 - proj.t) * len > margin) {
+        ts.push(proj.t);
+      }
+    }
+  }
+
+  ts.sort((x, y) => x - y);
+  const uniqueSplits: number[] = [];
+  for (const t of ts) {
+    if (uniqueSplits.length === 0 || (t - uniqueSplits[uniqueSplits.length - 1]) * len >= 0.1) {
+      uniqueSplits.push(t);
+    }
+  }
+  if (uniqueSplits.length === 0) uniqueSplits.push(0.5);
+
+  const knots = [0, ...uniqueSplits, 1];
+  const pieces: CadWall[] = [];
+  for (let k = 0; k < knots.length - 1; k++) {
+    const t0 = knots[k];
+    const t1 = knots[k + 1];
+    const startM = t0 * len;
+    const endM = t1 * len;
+    const pieceLen = endM - startM;
+    if (pieceLen < 0.05) continue;
+    const pieceOps = target.openings
+      .filter((op) =>
+        k === knots.length - 2
+          ? op.offsetFromStart >= startM - 1e-4 && op.offsetFromStart <= endM + 1e-4
+          : op.offsetFromStart >= startM - 1e-4 && op.offsetFromStart < endM - 1e-4
+      )
+      .map((op) => {
+        const localOff = op.offsetFromStart - startM;
+        const safeW = Math.min(op.width, Math.max(0.25, pieceLen - 0.04));
+        return {
+          ...op,
+          width: roundCad2(safeW),
+          offsetFromStart: roundCad(
+            Math.max(safeW / 2 + 0.02, Math.min(pieceLen - safeW / 2 - 0.02, localOff))
+          ),
+        };
+      })
+      .filter((op) => pieceLen >= op.width + 0.04);
+
+    pieces.push({
+      ...target,
+      id: k === 0 ? target.id : createCadId('wall'),
+      x1: roundCad(target.x1 + (target.x2 - target.x1) * t0),
+      y1: roundCad(target.y1 + (target.y2 - target.y1) * t0),
+      x2: roundCad(target.x1 + (target.x2 - target.x1) * t1),
+      y2: roundCad(target.y1 + (target.y2 - target.y1) * t1),
+      openings: pieceOps,
+    });
+  }
+
+  if (pieces.length < 2) return null;
+  const next = [...walls];
+  next.splice(idx, 1, ...pieces);
+  return next;
+}
+
+/**
+ * Keeps tagged rooms' polygons, areas, perimeters, and wall references in sync after
+ * walls are stretched, moved, merged, or split. Never deletes a room if temporarily opened.
+ */
+export function syncRoomsToWalls(
+  rooms: CadRoom[],
+  walls: CadWall[],
+  idMap?: Map<string, string>
+): { rooms: CadRoom[]; candidates: DetectedRoomCandidate[] } {
+  const safeRooms = Array.isArray(rooms) ? rooms : [];
+  const safeWalls = Array.isArray(walls) ? walls : [];
+  const candidates = detectAllClosedRooms(safeWalls);
+  if (safeRooms.length === 0) return { rooms: safeRooms, candidates };
+
+  const used = new Set<number>();
+  const nextRooms = safeRooms.map((room) => {
+    const remappedWallIds = idMap
+      ? Array.from(new Set((room.wallIds ?? []).map((id) => idMap.get(id) ?? id)))
+      : room.wallIds ?? [];
+
+    // 1. Match smallest unused candidate containing the room's label point
+    let matchIdx = -1;
+    const lp = { x: room.labelX, y: room.labelY };
+    for (let i = 0; i < candidates.length; i++) {
+      if (used.has(i)) continue;
+      if (pointInPolygon(lp, candidates[i].polygon)) {
+        matchIdx = i;
+        break;
+      }
+    }
+
+    // 2. Fallback: nearest candidate centroid within 1.0m sharing >= 2 wallIds
+    if (matchIdx < 0) {
+      const wSet = new Set(remappedWallIds);
+      let bestDist = 1.0;
+      for (let i = 0; i < candidates.length; i++) {
+        if (used.has(i)) continue;
+        const c = candidates[i];
+        const shared = c.wallIds.reduce((acc, id) => acc + (wSet.has(id) ? 1 : 0), 0);
+        if (shared < 2) continue;
+        const d = Math.hypot(c.labelX - room.labelX, c.labelY - room.labelY);
+        if (d < bestDist) {
+          bestDist = d;
+          matchIdx = i;
+        }
+      }
+    }
+
+    if (matchIdx < 0) {
+      return idMap ? { ...room, wallIds: remappedWallIds } : room;
+    }
+
+    used.add(matchIdx);
+    const cand = candidates[matchIdx];
+    return {
+      ...room,
+      polygon: cand.polygon,
+      area: cand.area,
+      perimeter: cand.perimeter,
+      wallIds: cand.wallIds,
+      openingIds: cand.openingIds,
+      labelX: cand.labelX,
+      labelY: cand.labelY,
+    };
+  });
+
+  return { rooms: nextRooms, candidates };
+}
+
+export interface WallEndJoin {
+  /** Corner point on the +n (left of x1->x2) face of the wall */
+  left: CadPoint;
+  /** Corner point on the -n (right of x1->x2) face of the wall */
+  right: CadPoint;
+  /** Whether to draw an exterior butt cap stroke across left->right */
+  cap: boolean;
+  /** True when joined to another wall (omit butt cap & include anchor P in core fill) */
+  joined: boolean;
+}
+
+export interface WallJoinGeometry {
+  ends: Map<string, { start: WallEndJoin; end: WallEndJoin }>;
+  /** Small closed miter-cap polygons around each multi-wall vertex to seal any hairline AA seam */
+  hubPolygons: Array<{ points: CadPoint[]; color: string }>;
+}
+
+function intersectInfiniteLines(
+  p1x: number,
+  p1y: number,
+  d1x: number,
+  d1y: number,
+  p2x: number,
+  p2y: number,
+  d2x: number,
+  d2y: number
+): CadPoint | null {
+  const denom = d1x * d2y - d1y * d2x;
+  if (Math.abs(denom) < 0.03) return null;
+  const rx = p2x - p1x;
+  const ry = p2y - p1y;
+  const t = (rx * d2y - ry * d2x) / denom;
+  return { x: p1x + t * d1x, y: p1y + t * d1y };
+}
+
+const wallJoinCache = new WeakMap<CadWall[], WallJoinGeometry>();
+
+/**
+ * Computes exact architectural miter/L/T-junction corner points for every wall endpoint.
+ * Cached per `walls` array reference so pan/zoom/draft renders incur zero recomputation.
+ */
+export function computeWallJoinGeometry(walls: CadWall[]): WallJoinGeometry {
+  if (!Array.isArray(walls)) return { ends: new Map(), hubPolygons: [] };
+  const cached = wallJoinCache.get(walls);
+  if (cached) return cached;
+
+  const ends = new Map<string, { start: WallEndJoin; end: WallEndJoin }>();
+  const hubPolygons: Array<{ points: CadPoint[]; color: string }> = [];
+  const JOIN_EPS = 0.055;
+
+  const meta = walls
+    .filter(
+      (w) =>
+        w &&
+        Number.isFinite(w.x1) &&
+        Number.isFinite(w.y1) &&
+        Number.isFinite(w.x2) &&
+        Number.isFinite(w.y2)
+    )
+    .map((w) => {
+      const len = wallLength(w);
+      const ux = len > 1e-5 ? (w.x2 - w.x1) / len : 1;
+      const uy = len > 1e-5 ? (w.y2 - w.y1) / len : 0;
+      return { w, len, ux, uy, nx: -uy, ny: ux, ht: (w.thickness || 0.2) * 0.5 };
+    });
+
+  // Group coincident wall endpoints into junction hubs for clean miter seam sealing
+  const visitedHubs: Array<{ x: number; y: number }> = [];
+
+  const solveEnd = (
+    idx: number,
+    isStart: boolean
+  ): { join: WallEndJoin; miterPair?: [CadPoint, CadPoint]; hubPt?: CadPoint } => {
+    const m = meta[idx];
+    const px = isStart ? m.w.x1 : m.w.x2;
+    const py = isStart ? m.w.y1 : m.w.y2;
+    // Direction pointing INTO wall `m` away from endpoint P
+    const inX = isStart ? m.ux : -m.ux;
+    const inY = isStart ? m.uy : -m.uy;
+    // CCW and CW normals relative to inDir
+    const lnX = -inY;
+    const lnY = inX;
+    const rnX = inY;
+    const rnY = -inX;
+
+    const toWallLeftRight = (ccwPt: CadPoint, cwPt: CadPoint) =>
+      isStart ? { left: ccwPt, right: cwPt } : { left: cwPt, right: ccwPt };
+
+    const defaultCcw = { x: px + lnX * m.ht, y: py + lnY * m.ht };
+    const defaultCw = { x: px + rnX * m.ht, y: py + rnY * m.ht };
+
+    if (m.len < 0.01) {
+      return { join: { ...toWallLeftRight(defaultCcw, defaultCw), cap: true, joined: false } };
+    }
+
+    interface Ray {
+      dirX: number;
+      dirY: number;
+      ht: number;
+      angle: number;
+      isSelf: boolean;
+      color: string;
+    }
+
+    const rays: Ray[] = [
+      {
+        dirX: inX,
+        dirY: inY,
+        ht: m.ht,
+        angle: Math.atan2(inY, inX),
+        isSelf: true,
+        color: m.w.color,
+      },
+    ];
+
+    let teeHost: (typeof meta)[number] | null = null;
+
+    for (let j = 0; j < meta.length; j++) {
+      if (j === idx) continue;
+      const o = meta[j];
+      if (o.len < 0.01) continue;
+      const d1 = Math.hypot(px - o.w.x1, py - o.w.y1);
+      const d2 = Math.hypot(px - o.w.x2, py - o.w.y2);
+      const epTol = Math.max(JOIN_EPS, (m.ht + o.ht) * 0.45);
+      if (d1 <= epTol || d2 <= epTol) {
+        const dx = d1 <= d2 ? o.ux : -o.ux;
+        const dy = d1 <= d2 ? o.uy : -o.uy;
+        rays.push({ dirX: dx, dirY: dy, ht: o.ht, angle: Math.atan2(dy, dx), isSelf: false, color: o.w.color });
+        continue;
+      }
+      // Interior T-junction check
+      const tTol = Math.max(JOIN_EPS, o.ht * 1.05);
+      const proj = projectPointOnSegment({ x: px, y: py }, { x: o.w.x1, y: o.w.y1 }, { x: o.w.x2, y: o.w.y2 });
+      if (proj.distance <= tTol && proj.t * o.len >= 0.025 && (1 - proj.t) * o.len >= 0.025) {
+        if (!teeHost) teeHost = o;
+        rays.push(
+          { dirX: o.ux, dirY: o.uy, ht: o.ht, angle: Math.atan2(o.uy, o.ux), isSelf: false, color: o.w.color },
+          { dirX: -o.ux, dirY: -o.uy, ht: o.ht, angle: Math.atan2(-o.uy, -o.ux), isSelf: false, color: o.w.color }
+        );
+      }
+    }
+
+    if (rays.length === 1) {
+      return { join: { ...toWallLeftRight(defaultCcw, defaultCw), cap: true, joined: false } };
+    }
+
+    // Pure interior T-junction (no shared endpoint, hits middle of a continuous wall)
+    if (teeHost && rays.length === 3) {
+      const maxShift = Math.max(m.ht, teeHost.ht) * 1.25;
+      const clipToHostCenter = (sideX: number, sideY: number): CadPoint => {
+        const hit = intersectInfiniteLines(
+          px + sideX * m.ht,
+          py + sideY * m.ht,
+          inX,
+          inY,
+          teeHost!.w.x1,
+          teeHost!.w.y1,
+          teeHost!.ux,
+          teeHost!.uy
+        );
+        if (!hit) return { x: px + sideX * m.ht, y: py + sideY * m.ht };
+        const alongIn = (hit.x - px) * inX + (hit.y - py) * inY;
+        if (alongIn < -maxShift || alongIn > Math.min(m.len * 0.45, maxShift)) {
+          return { x: px + sideX * m.ht, y: py + sideY * m.ht };
+        }
+        return hit;
+      };
+      const ccwPt = clipToHostCenter(lnX, lnY);
+      const cwPt = clipToHostCenter(rnX, rnY);
+      return { join: { ...toWallLeftRight(ccwPt, cwPt), cap: false, joined: true } };
+    }
+
+    // Sort incident rays CCW around P
+    rays.sort((a, b) => a.angle - b.angle);
+    const selfIdx = rays.findIndex((r) => r.isSelf);
+    const nbL = rays[(selfIdx + 1) % rays.length];
+    const nbR = rays[(selfIdx - 1 + rays.length) % rays.length];
+
+    const miterWith = (
+      selfSideX: number,
+      selfSideY: number,
+      nb: Ray,
+      nbSideX: number,
+      nbSideY: number
+    ): CadPoint => {
+      const hit = intersectInfiniteLines(
+        px + selfSideX * m.ht,
+        py + selfSideY * m.ht,
+        inX,
+        inY,
+        px + nbSideX * nb.ht,
+        py + nbSideY * nb.ht,
+        nb.dirX,
+        nb.dirY
+      );
+      if (!hit) return { x: px + selfSideX * m.ht, y: py + selfSideY * m.ht };
+      const limit = Math.max(m.ht, nb.ht) * 2.2;
+      const d = Math.hypot(hit.x - px, hit.y - py);
+      if (d > limit) {
+        const s = limit / d;
+        return { x: px + (hit.x - px) * s, y: py + (hit.y - py) * s };
+      }
+      const alongIn = (hit.x - px) * inX + (hit.y - py) * inY;
+      if (alongIn > m.len * 0.48) {
+        return { x: px + selfSideX * m.ht + inX * (m.len * 0.48), y: py + selfSideY * m.ht + inY * (m.len * 0.48) };
+      }
+      return hit;
+    };
+
+    // nbL's facing edge is its CW normal; nbR's facing edge is its CCW normal
+    const ccwPt = miterWith(lnX, lnY, nbL, nbL.dirY, -nbL.dirX);
+    const cwPt = miterWith(rnX, rnY, nbR, -nbR.dirY, nbR.dirX);
+
+    // Emit one miter hub polygon per unique multi-wall vertex (eliminates sub-pixel seams & center gaps)
+    if (!visitedHubs.some((h) => Math.hypot(h.x - px, h.y - py) <= 0.03)) {
+      visitedHubs.push({ x: px, y: py });
+      const hubPts: CadPoint[] = [];
+      for (let k = 0; k < rays.length; k++) {
+        const rA = rays[k];
+        const rB = rays[(k + 1) % rays.length];
+        const aLnX = -rA.dirY;
+        const aLnY = rA.dirX;
+        const bRnX = rB.dirY;
+        const bRnY = -rB.dirX;
+        const hit = intersectInfiniteLines(
+          px + aLnX * rA.ht,
+          py + aLnY * rA.ht,
+          rA.dirX,
+          rA.dirY,
+          px + bRnX * rB.ht,
+          py + bRnY * rB.ht,
+          rB.dirX,
+          rB.dirY
+        );
+        if (hit) {
+          const lim = Math.max(rA.ht, rB.ht) * 2.2;
+          const d = Math.hypot(hit.x - px, hit.y - py);
+          hubPts.push(d > lim ? { x: px + ((hit.x - px) * lim) / d, y: py + ((hit.y - py) * lim) / d } : hit);
+        } else {
+          hubPts.push({ x: px + aLnX * Math.max(rA.ht, rB.ht), y: py + aLnY * Math.max(rA.ht, rB.ht) });
+        }
+      }
+      if (hubPts.length >= 3) {
+        hubPolygons.push({ points: hubPts, color: m.w.color });
+      }
+    }
+
+    // If two walls are collinear with different thickness, cap the exposed step on the thicker wall
+    const maxNbHt = rays.reduce((acc, r) => (r.isSelf ? acc : Math.max(acc, r.ht)), 0);
+    const allCollinear = rays.every(
+      (r) => r.isSelf || Math.abs(inX * r.dirY - inY * r.dirX) <= 0.035
+    );
+    const needStepCap = allCollinear && m.ht > maxNbHt + 0.002;
+
+    return {
+      join: { ...toWallLeftRight(ccwPt, cwPt), cap: needStepCap, joined: true },
+    };
+  };
+
+  for (let i = 0; i < meta.length; i++) {
+    const start = solveEnd(i, true).join;
+    const end = solveEnd(i, false).join;
+    ends.set(meta[i].w.id, { start, end });
+  }
+
+  const result: WallJoinGeometry = { ends, hubPolygons };
+  wallJoinCache.set(walls, result);
+  return result;
 }

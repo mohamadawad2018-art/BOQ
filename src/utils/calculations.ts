@@ -24,6 +24,28 @@ import {
   computeCadFloorQuantities,
   isCadPlanActiveInBoq,
 } from './cadBoq';
+import {
+  computeAutoLayoutBoqDetails,
+  getPlacedSpaceRatioMap,
+  isAutoLayoutActiveInBoq,
+} from './wallMergeEngine';
+import {
+  DEFAULT_FALSE_CEILING_DROP_M,
+  DEFAULT_SUB_WALL_HEIGHT_M,
+  getRoomMetrics,
+  parseSidesExpression,
+  resolveOpeningWallZone,
+  type RoomMetrics,
+} from './roomMetrics';
+
+export {
+  DEFAULT_FALSE_CEILING_DROP_M,
+  DEFAULT_SUB_WALL_HEIGHT_M,
+  getRoomMetrics,
+  parseSidesExpression,
+  resolveOpeningWallZone,
+  type RoomMetrics,
+};
 
 export interface RoofWaterproofingOption {
   type: Exclude<RoofWaterproofingType, 'general'>;
@@ -791,6 +813,9 @@ export function resolveDefaultSkirtingEnabled(type: SpaceType): boolean {
 }
 
 export function calcAutoSkirtingLength(space: Space): number {
+  if (space.measurementMode === 'area_perimeter') {
+    return getRoomMetrics(space).mainPerimeterM;
+  }
   return 2 * (safeNum(space.length) + safeNum(space.width));
 }
 
@@ -1059,6 +1084,7 @@ export function calculateSpace(space: Space): SpaceCalculationResult {
   }
 
   // 1. Floor & Gross Wall Area
+  const metrics = getRoomMetrics(space);
   const mainL = safeNum(space.length);
   const mainW = safeNum(space.width);
   const mainH = safeNum(space.height);
@@ -1067,7 +1093,11 @@ export function calculateSpace(space: Space): SpaceCalculationResult {
   let singleMainWallArea = 2 * (mainL + mainW) * mainH;
   let singleSubRoomsWallArea = 0;
 
-  if (isPrefabSupply && activePrefabSelections.length > 0) {
+  if (metrics.isAreaPerimeter && !isPrefabSupply) {
+    singleFloorArea = metrics.areaM2;
+    singleMainWallArea = metrics.mainWallGross;
+    singleSubRoomsWallArea = metrics.subWallGross;
+  } else if (isPrefabSupply && activePrefabSelections.length > 0) {
     const singleSelCount = safeNum(activePrefabSelections[0].count);
     if (activePrefabSelections.length === 1 && singleSelCount === 1 && mainL > 0 && mainW > 0) {
       singleFloorArea = mainL * mainW;
@@ -1079,9 +1109,7 @@ export function calculateSpace(space: Space): SpaceCalculationResult {
         return sum + (opt ? opt.length * opt.width * safeNum(sel.count) : 0);
       }, 0);
     }
-  }
-
-  if (isBathroomSpaceType(space.spaceType)) {
+  } else if (isBathroomSpaceType(space.spaceType)) {
     const resolvedSubs = resolveEffectiveSubRooms(space.subRooms);
     let subFloorSum = 0;
     for (const sub of resolvedSubs) {
@@ -1167,8 +1195,12 @@ export function calculateSpace(space: Space): SpaceCalculationResult {
     }
   }
 
-  const singleOpeningsArea = singleDoorsArea + singleWindowsArea;
-  const singleNetWallArea = Math.max(0, singleGrossWallArea - singleOpeningsArea);
+  const singleOpeningsArea = metrics.isAreaPerimeter
+    ? metrics.totalWallDeduction
+    : singleDoorsArea + singleWindowsArea;
+  const singleNetWallArea = metrics.isAreaPerimeter
+    ? metrics.totalWallNet
+    : Math.max(0, singleGrossWallArea - singleOpeningsArea);
 
   // 3. Floor Finishes, Skirting (نعلات), and Marble Thresholds (براطيش رخام)
   const mandatoryCeramic = !isPrefabSupply && isCeramicFloorMandatorySpaceType(space.spaceType);
@@ -1220,22 +1252,23 @@ export function calculateSpace(space: Space): SpaceCalculationResult {
   }
 
   // 4. Ceilings
+  const singleCeilingArea = metrics.isAreaPerimeter ? metrics.ceilingAreaM2 : singleFloorArea;
   switch (space.ceilingType) {
     case 'paint':
-      boq.ceilingPaint += singleFloorArea * mult;
+      boq.ceilingPaint += singleCeilingArea * mult;
       break;
     case 'ceramic':
-      boq.ceilingCeramic += singleFloorArea * mult;
+      boq.ceilingCeramic += singleCeilingArea * mult;
       break;
     case 'tiles_60x60':
-      boq.ceilingTiles60 += singleFloorArea * mult;
+      boq.ceilingTiles60 += singleCeilingArea * mult;
       break;
     case 'gypsum':
-      boq.ceilingGypsum += singleFloorArea * mult;
+      boq.ceilingGypsum += singleCeilingArea * mult;
       break;
     case 'gypsum_and_paint':
-      boq.ceilingGypsum += singleFloorArea * mult;
-      boq.ceilingPaint += singleFloorArea * mult;
+      boq.ceilingGypsum += singleCeilingArea * mult;
+      boq.ceilingPaint += singleCeilingArea * mult;
       break;
   }
 
@@ -1267,9 +1300,11 @@ export function calculateSpace(space: Space): SpaceCalculationResult {
   const b10 = calcMasonryArea(space.block10);
   const demo = calcMasonryArea(space.demolition);
 
+  const subMasonry10 = metrics.isAreaPerimeter ? metrics.subMasonryAreaM2 : 0;
+
   boq.block20 += b20 * mult;
   boq.block15 += b15 * mult;
-  boq.block10 += b10 * mult;
+  boq.block10 += (b10 + subMasonry10) * mult;
   boq.demolition += demo * mult;
 
   let blockToPlaster = 0;
@@ -1285,13 +1320,21 @@ export function calculateSpace(space: Space): SpaceCalculationResult {
   else blockToPlaster += b10;
 
   // 8. Walls & Plaster
-  if (space.wallPaint) {
-    boq.wallPaint += singleNetWallArea * mult;
+  const subAbovePaint = metrics.isAreaPerimeter ? metrics.subAboveNet : 0;
+  const wallPaintSingle = (space.wallPaint ? singleNetWallArea : 0) + subAbovePaint;
+  if (wallPaintSingle > 0) {
+    boq.wallPaint += wallPaintSingle * mult;
   }
   const ceramicFromRoom = space.wallCeramic ? singleNetWallArea : 0;
   boq.wallCeramic += (ceramicFromRoom + blockToCeramic * 2) * mult;
 
   const plasterFromRoom = space.wallFullPlaster ? singleNetWallArea : 0;
+  const subAbovePlaster =
+    metrics.isAreaPerimeter && space.wallFullPlaster ? metrics.subAboveNet : 0;
+  const aboveCeilPlaster =
+    metrics.isAreaPerimeter && metrics.plasterAboveFalseCeiling
+      ? metrics.aboveCeilingPlasterNet
+      : 0;
   let plasterRepairSingle = 0;
   if (space.plasterRepairEnabled) {
     const mode = space.plasterRepairMode || 'percent';
@@ -1306,7 +1349,13 @@ export function calculateSpace(space: Space): SpaceCalculationResult {
   }
   const plasterExtra = safeNum(space.extraPlaster);
   boq.plaster +=
-    (blockToPlaster * 2 + plasterFromRoom + plasterRepairSingle + plasterExtra) * mult;
+    (blockToPlaster * 2 +
+      plasterFromRoom +
+      subAbovePlaster +
+      aboveCeilPlaster +
+      plasterRepairSingle +
+      plasterExtra) *
+    mult;
 
   // 9. Custom Contingency Items
   for (const item of space.customItems) {
@@ -1328,9 +1377,10 @@ export function calculateSpace(space: Space): SpaceCalculationResult {
     singleDoorsArea,
     singleWindowsArea,
     singleNetWallArea,
-    singleNewBlockArea: b20 + b15 + b10,
+    singleNewBlockArea: b20 + b15 + b10 + subMasonry10,
     multiplier: mult,
     boq,
+    metrics,
   };
 }
 
@@ -1462,15 +1512,42 @@ export function calculateBlockSummary(block: Block): BlockSummary {
   let totalFloorArea = 0;
 
   for (const floor of block.floors) {
+    const autoActive = isAutoLayoutActiveInBoq(floor);
+    const autoDetails = autoActive ? computeAutoLayoutBoqDetails(block.name, floor) : null;
+    const placedRatios = autoDetails ? getPlacedSpaceRatioMap(autoDetails.solved) : null;
+
     for (const sp of floor.spaces) {
       totalSpacesCount += 1;
       const calc = calculateSpace(sp);
       totalEffectiveRooms += calc.multiplier;
       totalFloorArea += calc.singleFloorArea * calc.multiplier;
-      spaceBOQs.push(calc.boq);
+
+      const placedRatio = placedRatios?.get(sp.id) ?? 0;
+      if (placedRatio > 0 && (calc.boq.block10 > 0 || calc.boq.block15 > 0 || calc.boq.block20 > 0)) {
+        const keepRatio = Math.max(0, 1 - placedRatio);
+        spaceBOQs.push({
+          ...calc.boq,
+          block10: calc.boq.block10 * keepRatio,
+          block15: calc.boq.block15 * keepRatio,
+          block20: calc.boq.block20 * keepRatio,
+        });
+      } else {
+        spaceBOQs.push(calc.boq);
+      }
     }
 
-    if (isCadPlanActiveInBoq(floor)) {
+    if (autoDetails) {
+      const autoBoq = createEmptyBOQ();
+      autoBoq.block10 = autoDetails.block10;
+      autoBoq.block15 = autoDetails.block15;
+      autoBoq.block20 = autoDetails.block20;
+      for (const cb of autoDetails.customBlocks) {
+        if (cb.qty > 0) {
+          autoBoq.custom[cb.key] = (autoBoq.custom[cb.key] || 0) + cb.qty;
+        }
+      }
+      spaceBOQs.push(autoBoq);
+    } else if (isCadPlanActiveInBoq(floor)) {
       const cad = computeCadFloorQuantities(block.name, floor);
       const cadBoq = createEmptyBOQ();
       cadBoq.block10 = cad.block10;
@@ -1622,7 +1699,18 @@ export function collectProjectCustomColumns(project: Project): CustomColumnMeta[
       for (const sp of floor.spaces) {
         register(sp.customItems);
       }
-      if (isCadPlanActiveInBoq(floor) && (floor.cadPlan?.columns.length || 0) > 0) {
+      if (isAutoLayoutActiveInBoq(floor)) {
+        const autoDetails = computeAutoLayoutBoqDetails(block.name, floor);
+        for (const cb of autoDetails.customBlocks) {
+          if (cb.qty > 0 && !map.has(cb.key)) {
+            map.set(cb.key, {
+              key: cb.key,
+              name: cb.name,
+              unit: 'م²',
+            });
+          }
+        }
+      } else if (isCadPlanActiveInBoq(floor) && (floor.cadPlan?.columns.length || 0) > 0) {
         if (!map.has(CAD_CONCRETE_COLUMNS_KEY)) {
           map.set(CAD_CONCRETE_COLUMNS_KEY, {
             key: CAD_CONCRETE_COLUMNS_KEY,

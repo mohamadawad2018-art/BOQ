@@ -35,24 +35,81 @@ function openShadowDb(): Promise<IDBDatabase> {
   });
 }
 
-async function writeShadowWorkspace(state: AppWorkspaceState, savedAt: number): Promise<void> {
+let shadowWriteTimer: ReturnType<typeof setTimeout> | null = null;
+let shadowWriteInFlight = false;
+let pendingShadowPayload: { state: AppWorkspaceState; savedAt: number } | null = null;
+
+async function writeShadowWorkspaceNow(state: AppWorkspaceState, savedAt: number): Promise<void> {
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openShadowDb();
+    db = await openShadowDb();
+    const openedDb = db;
     await new Promise<void>((resolve) => {
-      const tx = db.transaction(SHADOW_STORE_NAME, 'readwrite');
-      tx.objectStore(SHADOW_STORE_NAME).put({ state, savedAt }, SHADOW_RECORD_KEY);
-      tx.oncomplete = () => {
-        db.close();
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        try {
+          openedDb.close();
+        } catch {
+          // ignore close errors
+        }
         resolve();
       };
-      tx.onerror = () => {
-        db.close();
-        resolve();
-      };
+      try {
+        const tx = openedDb.transaction(SHADOW_STORE_NAME, 'readwrite');
+        tx.objectStore(SHADOW_STORE_NAME).put({ state, savedAt }, SHADOW_RECORD_KEY);
+        tx.oncomplete = done;
+        tx.onerror = done;
+        tx.onabort = done;
+      } catch {
+        done();
+      }
     });
   } catch {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // ignore close errors
+      }
+    }
     // Ignore IndexedDB unavailability in restricted modes
   }
+}
+
+async function drainPendingShadowWrite(): Promise<void> {
+  if (shadowWriteInFlight) return;
+  shadowWriteInFlight = true;
+  try {
+    while (pendingShadowPayload) {
+      const next = pendingShadowPayload;
+      pendingShadowPayload = null;
+      await writeShadowWorkspaceNow(next.state, next.savedAt);
+    }
+  } finally {
+    shadowWriteInFlight = false;
+  }
+}
+
+function scheduleShadowWorkspaceWrite(
+  state: AppWorkspaceState,
+  savedAt: number,
+  immediate = false
+): void {
+  pendingShadowPayload = { state, savedAt };
+  if (shadowWriteTimer !== null) {
+    clearTimeout(shadowWriteTimer);
+    shadowWriteTimer = null;
+  }
+  if (immediate) {
+    void drainPendingShadowWrite();
+    return;
+  }
+  shadowWriteTimer = setTimeout(() => {
+    shadowWriteTimer = null;
+    void drainPendingShadowWrite();
+  }, 850);
 }
 
 async function readShadowWorkspace(): Promise<{ state: AppWorkspaceState; savedAt: number } | null> {
@@ -99,7 +156,7 @@ function getLocalSavedAt(): number {
  */
 export interface StorageAdapter {
   loadWorkspace(): AppWorkspaceState | null;
-  saveWorkspace(state: AppWorkspaceState): void;
+  saveWorkspace(state: AppWorkspaceState, options?: { immediate?: boolean }): void;
   clearWorkspace(): void;
 }
 
@@ -118,15 +175,15 @@ class LocalStorageAdapter implements StorageAdapter {
     }
   }
 
-  saveWorkspace(state: AppWorkspaceState): void {
+  saveWorkspace(state: AppWorkspaceState, options?: { immediate?: boolean }): void {
+    const savedAt = Date.now();
     try {
-      const savedAt = Date.now();
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       window.localStorage.setItem(STORAGE_SAVED_AT_KEY, String(savedAt));
-      void writeShadowWorkspace(state, savedAt);
+      scheduleShadowWorkspaceWrite(state, savedAt, Boolean(options?.immediate));
     } catch (err) {
       console.error('Failed to persist BOQ workspace to localStorage:', err);
-      void writeShadowWorkspace(state, Date.now());
+      scheduleShadowWorkspaceWrite(state, savedAt, true);
     }
   }
 
@@ -352,7 +409,17 @@ class StorageService {
       version: raw.version || 1,
       projects: raw.projects.map((p) => ({
         ...p,
-        blocks: Array.isArray(p.blocks) ? p.blocks : [],
+        blocks: Array.isArray(p.blocks)
+          ? p.blocks.map((b) => ({
+              ...b,
+              floors: Array.isArray(b.floors)
+                ? b.floors.map((f) => ({
+                    ...f,
+                    spaces: Array.isArray(f.spaces) ? f.spaces : [],
+                  }))
+                : [],
+            }))
+          : [],
         unitPrices: p.unitPrices && typeof p.unitPrices === 'object' ? p.unitPrices : {},
         quickMeasureItems: Array.isArray(p.quickMeasureItems) ? p.quickMeasureItems : [],
         quickMeasureBuildingName:
@@ -400,8 +467,8 @@ class StorageService {
     return null;
   }
 
-  save(state: AppWorkspaceState): void {
-    this.adapter.saveWorkspace(state);
+  save(state: AppWorkspaceState, options?: { immediate?: boolean }): void {
+    this.adapter.saveWorkspace(state, options);
   }
 
   async exportJSONBackup(

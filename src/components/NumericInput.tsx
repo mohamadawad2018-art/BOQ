@@ -9,6 +9,7 @@ interface NumericInputProps {
   unit?: string;
   placeholder?: string;
   min?: number;
+  max?: number;
   step?: string;
   className?: string;
   accent?: 'emerald' | 'cyan';
@@ -23,6 +24,7 @@ export const NumericInput: React.FC<NumericInputProps> = ({
   unit,
   placeholder = '0',
   min = 0,
+  max,
   className = '',
   accent = 'emerald',
   disabled = false,
@@ -37,16 +39,19 @@ export const NumericInput: React.FC<NumericInputProps> = ({
   }, [value, focused]);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const raw = e.target.value.replace(/،/g, '.').replace(/,/g, '.');
-    // Allow Arabic-Indic digits conversion
-    const normalized = raw.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+    const raw = e.target.value.replace(/[\u060C\u066B,]/g, '.');
+    // Allow Arabic-Indic and Persian digits conversion
+    const normalized = raw
+      .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+      .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
     if (normalized === '' || /^\d*\.?\d*$/.test(normalized)) {
       setText(normalized);
       const parsed = parseFloat(normalized);
       if (normalized === '' || isNaN(parsed)) {
         onChange(0);
       } else {
-        onChange(Math.max(min, parsed));
+        const clampedMin = Math.max(min, parsed);
+        onChange(max !== undefined ? Math.min(max, clampedMin) : clampedMin);
       }
     }
   };

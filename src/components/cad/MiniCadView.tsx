@@ -16,9 +16,12 @@ import {
   FlipHorizontal2,
   Grid3X3,
   Hand,
+  Keyboard,
+  LayoutGrid,
   Link2,
   Magnet,
   Maximize2,
+  Merge,
   MousePointer2,
   Pencil,
   Plus,
@@ -26,16 +29,19 @@ import {
   Redo2,
   RotateCw,
   Ruler,
+  Scissors,
   SlidersHorizontal,
   Sparkles,
   Square,
   Tag,
   Trash2,
   Undo2,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { Block, Floor, Project } from '../../types/boq';
+import type { Block, Floor, ParametricFloorLayout, Project, Space } from '../../types/boq';
+import { parseDecimalInput, sanitizeDecimalDraft } from '../../utils/wallMergeEngine';
 import {
   CAD_COLOR_SWATCHES,
   CAD_DOOR_SIZE_PRESETS,
@@ -71,35 +77,52 @@ import {
   type PolarAngleStep,
 } from '../../types/cad';
 import { computeCadFloorQuantities } from '../../utils/cadBoq';
-import { exportCadFloorToDxf, type DxfUnit } from '../../utils/cadDxfExport';
+import {
+  exportArchitecturalSheetToPdf,
+  exportArchitecturalSheetToPng,
+  exportArchitecturalSheetToSvg,
+} from '../../utils/architecturalExport';
+import {
+  exportAutoLayoutFloorToDxf,
+  exportCadFloorToDxf,
+  exportCombinedFloorToDxf,
+} from '../../utils/cadDxfExport';
 import {
   applyPolarLock,
+  buildSnapIndex,
   cloneFloorToTarget,
   createCadId,
   createEmptyCadFloorPlan,
   detectAllClosedRooms,
   detectEnclosedRoomAtPoint,
+  detectWallJoinHint,
   dist,
   findSnapPoint,
   formatFloorMatchLabel,
   getFloorHeight,
   isPointInColumn,
   markFloorModified,
+  mergeAndHealWalls,
   nextRoomCode,
   pointInPolygon,
   pointToSegmentDist,
   projectPointOnSegment,
   roundCad,
   roundCad2,
+  sanitizeCadFloorPlan,
+  splitWallAtIntersectionsOrMidpoint,
+  syncRoomsToWalls,
   wallLength,
   type DetectedRoomCandidate,
   type SnapResult,
+  type WallJoinHint,
 } from '../../utils/cadGeometry';
 import {
-  exportCadFloorToPng,
   fitViewportToPlan,
   renderCadPlan,
   screenToWorld,
+  worldToScreen,
+  type CadColumnPreview,
   type CadDraftOverlay,
   type CadOpeningPreview,
   type CadSelection,
@@ -113,8 +136,12 @@ import {
   CadQuantitiesDrawer,
   CadRoomPickerModal,
   OpeningStyleIcon,
+  type DxfExportRequest,
+  type SheetExportFormat,
+  type SheetExportRequest,
 } from './MiniCadModals';
 import { MiniCadQuickLengthModal } from './MiniCadQuickLengthModal';
+import { AutoLayoutView } from './AutoLayoutView';
 
 export interface MiniCadViewProps {
   project: Project;
@@ -228,7 +255,241 @@ interface PendingLengthCommit {
   dirX: number;
   dirY: number;
   initialLength: number;
+  /** When set, resizes an existing wall instead of creating a new segment */
+  editWallId?: string;
 }
+
+type DragHandleKind =
+  | 'wall-start'
+  | 'wall-end'
+  | 'wall-mid'
+  | 'wall-body'
+  | 'sketch-start'
+  | 'sketch-end'
+  | 'sketch-body'
+  | 'rect-nw'
+  | 'rect-ne'
+  | 'rect-se'
+  | 'rect-sw'
+  | 'rect-body'
+  | 'circle-r'
+  | 'circle-body'
+  | 'column-body'
+  | 'opening-body'
+  | 'dim-mid';
+
+interface LinkedEndpoint {
+  wallId: string;
+  end: 'start' | 'end';
+}
+
+interface ActiveDragSession {
+  selection: NonNullable<CadSelection>;
+  handle: DragHandleKind;
+  startLocal: { x: number; y: number };
+  startWorld: CadPoint;
+  basePlan: CadFloorPlan;
+  activated: boolean;
+  dirty: boolean;
+  linkedStart: LinkedEndpoint[];
+  linkedEnd: LinkedEndpoint[];
+  excludeWallIds: Set<string>;
+}
+
+function findLinkedWallEndpoints(
+  walls: CadWall[],
+  pt: CadPoint,
+  excludeWallId: string,
+  tol = 0.045
+): LinkedEndpoint[] {
+  const out: LinkedEndpoint[] = [];
+  for (const w of walls) {
+    if (w.id === excludeWallId) continue;
+    if (Math.hypot(w.x1 - pt.x, w.y1 - pt.y) <= tol) {
+      out.push({ wallId: w.id, end: 'start' });
+    } else if (Math.hypot(w.x2 - pt.x, w.y2 - pt.y) <= tol) {
+      out.push({ wallId: w.id, end: 'end' });
+    }
+  }
+  return out;
+}
+
+function hitTestSelectionHandle(
+  local: { x: number; y: number },
+  targetPlan: CadFloorPlan,
+  sel: CadSelection,
+  vp: CadViewport,
+  tolPx = 22
+): DragHandleKind | null {
+  if (!sel) return null;
+  const check = (wx: number, wy: number) => {
+    const s = worldToScreen({ x: wx, y: wy }, vp);
+    return Math.hypot(local.x - s.x, local.y - s.y) <= tolPx;
+  };
+  if (sel.kind === 'wall') {
+    const w = targetPlan.walls.find((i) => i.id === sel.id);
+    if (!w) return null;
+    if (check(w.x1, w.y1)) return 'wall-start';
+    if (check(w.x2, w.y2)) return 'wall-end';
+    if (check((w.x1 + w.x2) * 0.5, (w.y1 + w.y2) * 0.5)) return 'wall-mid';
+  } else if (sel.kind === 'sketch') {
+    const sl = targetPlan.sketchLines.find((i) => i.id === sel.id);
+    if (!sl) return null;
+    if (check(sl.x1, sl.y1)) return 'sketch-start';
+    if (check(sl.x2, sl.y2)) return 'sketch-end';
+  } else if (sel.kind === 'rect') {
+    const r = (targetPlan.rectangles ?? []).find((i) => i.id === sel.id);
+    if (!r) return null;
+    if (check(r.x, r.y + r.height)) return 'rect-nw';
+    if (check(r.x + r.width, r.y + r.height)) return 'rect-ne';
+    if (check(r.x + r.width, r.y)) return 'rect-se';
+    if (check(r.x, r.y)) return 'rect-sw';
+  } else if (sel.kind === 'circle') {
+    const c = (targetPlan.circles ?? []).find((i) => i.id === sel.id);
+    if (!c) return null;
+    if (check(c.cx + c.radius, c.cy)) return 'circle-r';
+    if (check(c.cx, c.cy)) return 'circle-body';
+  } else if (sel.kind === 'column') {
+    const col = targetPlan.columns.find((i) => i.id === sel.id);
+    if (!col) return null;
+    if (check(col.x, col.y)) return 'column-body';
+  } else if (sel.kind === 'opening') {
+    const w = targetPlan.walls.find((i) => i.id === sel.wallId);
+    const op = w?.openings.find((i) => i.id === sel.id);
+    if (!w || !op) return null;
+    const len = wallLength(w);
+    if (len < 0.05) return null;
+    const px = w.x1 + ((w.x2 - w.x1) * op.offsetFromStart) / len;
+    const py = w.y1 + ((w.y2 - w.y1) * op.offsetFromStart) / len;
+    if (check(px, py)) return 'opening-body';
+  } else if (sel.kind === 'dimension') {
+    const d = targetPlan.dimensions.find((i) => i.id === sel.id);
+    if (!d) return null;
+    const len = Math.hypot(d.x2 - d.x1, d.y2 - d.y1) || 1;
+    const nx = -(d.y2 - d.y1) / len;
+    const ny = (d.x2 - d.x1) / len;
+    const off = d.offset || 0.45;
+    if (check((d.x1 + d.x2) * 0.5 + nx * off, (d.y1 + d.y2) * 0.5 + ny * off)) return 'dim-mid';
+  }
+  return null;
+}
+
+function defaultBodyHandle(sel: NonNullable<CadSelection>): DragHandleKind | null {
+  switch (sel.kind) {
+    case 'wall':
+      return 'wall-body';
+    case 'sketch':
+      return 'sketch-body';
+    case 'rect':
+      return 'rect-body';
+    case 'circle':
+      return 'circle-body';
+    case 'column':
+      return 'column-body';
+    case 'opening':
+      return 'opening-body';
+    case 'dimension':
+      return 'dim-mid';
+    default:
+      return null;
+  }
+}
+
+function remapWallOpeningsAfterMove(origWall: CadWall, nextWall: CadWall): CadOpening[] {
+  if (origWall.openings.length === 0) return [];
+  const oldLen = wallLength(origWall);
+  const newLen = wallLength(nextWall);
+  if (oldLen < 0.04 || newLen < 0.04) return [];
+  const oux = (origWall.x2 - origWall.x1) / oldLen;
+  const ouy = (origWall.y2 - origWall.y1) / oldLen;
+  const nux = (nextWall.x2 - nextWall.x1) / newLen;
+  const nuy = (nextWall.y2 - nextWall.y1) / newLen;
+  return origWall.openings
+    .map((op) => {
+      const cx = origWall.x1 + oux * op.offsetFromStart;
+      const cy = origWall.y1 + ouy * op.offsetFromStart;
+      const proj = (cx - nextWall.x1) * nux + (cy - nextWall.y1) * nuy;
+      const safeW = Math.min(op.width, Math.max(0.25, newLen - 0.04));
+      const off = Math.max(safeW / 2 + 0.02, Math.min(newLen - safeW / 2 - 0.02, proj));
+      return { ...op, width: roundCad2(safeW), offsetFromStart: roundCad(off) };
+    })
+    .filter((op) => newLen >= op.width + 0.04);
+}
+
+/**
+ * Decimal-safe inline numeric input that avoids stripping trailing dots (e.g. "3.")
+ * or spamming Undo history while typing; commits cleanly on Enter or blur.
+ */
+const NumericInlineInput: React.FC<{
+  value: number;
+  min?: number;
+  max?: number;
+  ariaLabel?: string;
+  className?: string;
+  onCommit: (next: number) => void;
+}> = ({ value, min = 0.05, max = 500, ariaLabel, className, onCommit }) => {
+  const formatVal = (n: number) =>
+    Number.isFinite(n) ? (Math.round(n * 100) / 100).toFixed(2).replace(/\.?0+$/, '') : '0';
+  const [focused, setFocused] = useState(false);
+  const [text, setText] = useState(() => formatVal(value));
+  const skipNextBlurRef = useRef(false);
+
+  useEffect(() => {
+    if (!focused) setText(formatVal(value));
+  }, [value, focused]);
+
+  const commit = (raw = text) => {
+    const parsed = parseDecimalInput(raw);
+    if (Number.isFinite(parsed)) {
+      const safeMax = Math.max(min, max);
+      const clamped = Math.min(safeMax, Math.max(min, parsed));
+      if (Math.abs(clamped - value) > 1e-4) onCommit(clamped);
+      setText(formatVal(clamped));
+    } else {
+      setText(formatVal(value));
+    }
+  };
+
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      dir="ltr"
+      aria-label={ariaLabel}
+      value={text}
+      onFocus={(e) => {
+        skipNextBlurRef.current = false;
+        setFocused(true);
+        e.currentTarget.select();
+      }}
+      onChange={(e) => {
+        setText(sanitizeDecimalDraft(e.target.value));
+      }}
+      onBlur={() => {
+        setFocused(false);
+        if (skipNextBlurRef.current) {
+          skipNextBlurRef.current = false;
+          return;
+        }
+        commit();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          skipNextBlurRef.current = true;
+          commit(e.currentTarget.value);
+          e.currentTarget.blur();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          skipNextBlurRef.current = true;
+          setText(formatVal(value));
+          e.currentTarget.blur();
+        }
+      }}
+      className={className}
+    />
+  );
+};
 
 export const MiniCadView: React.FC<MiniCadViewProps> = ({
   project,
@@ -255,10 +516,30 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
     [activeBlock, selectedFloorId]
   );
 
+  const hasActiveFloor = Boolean(activeBlock && activeFloor);
+
   const plan: CadFloorPlan = useMemo(
-    () => activeFloor?.cadPlan ?? createEmptyCadFloorPlan(true),
+    () => sanitizeCadFloorPlan(activeFloor?.cadPlan),
     [activeFloor?.cadPlan]
   );
+
+  const onUpdateBlockRef = useRef(onUpdateBlock);
+  onUpdateBlockRef.current = onUpdateBlock;
+  const onNotifyRef = useRef(onNotify);
+  onNotifyRef.current = onNotify;
+
+  // Drawing mode: Parametric Auto-Layout vs Manual 2D CAD
+  const [cadMode, setCadMode] = useState<'auto' | 'manual'>(() => {
+    const firstFloor = project.blocks[0]?.floors[0];
+    if (!firstFloor) return 'manual';
+    if ((firstFloor.autoLayout?.roomPlacements?.length ?? 0) > 0) return 'auto';
+    const hasManual =
+      (firstFloor.cadPlan?.walls?.length ?? 0) > 0 ||
+      (firstFloor.cadPlan?.columns?.length ?? 0) > 0 ||
+      (firstFloor.cadPlan?.sketchLines?.length ?? 0) > 0;
+    if (!hasManual && (firstFloor.spaces?.length ?? 0) > 0) return 'auto';
+    return 'manual';
+  });
 
   // Building rename state
   const [editingBuilding, setEditingBuilding] = useState(false);
@@ -271,10 +552,11 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
   }));
   const [osnapOpen, setOsnapOpen] = useState(false);
   const [polarStep, setPolarStep] = useState<PolarAngleStep>(90);
-  const [chainMode, setChainMode] = useState(false);
+  const [chainMode, setChainMode] = useState(true);
+  const [autoMergeWalls, setAutoMergeWalls] = useState(true);
   const [chainAnchor, setChainAnchor] = useState<CadPoint | null>(null);
   const [showGrid, setShowGrid] = useState(true);
-  const [autoNumericInput, setAutoNumericInput] = useState(true);
+  const [autoNumericInput, setAutoNumericInput] = useState(false);
   const [showToolOptions, setShowToolOptions] = useState(true);
 
   // Active style defaults
@@ -290,22 +572,21 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
   const [openingWidth, setOpeningWidth] = useState<number>(1.2);
   const [openingHeight, setOpeningHeight] = useState<number>(1.2);
   const [openingSill, setOpeningSill] = useState<number>(1.0);
-  const [openingPreview, setOpeningPreview] = useState<CadOpeningPreview | null>(null);
 
   const [shapeFilled, setShapeFilled] = useState(false);
   const [rectAsWalls, setRectAsWalls] = useState(false);
 
-  // Eraser state & synchronous drag-sweep refs
+  // Eraser state & synchronous drag-sweep refs (batched into 1 commit on pointerup)
   const [eraseFilter, setEraseFilter] = useState<CadEraseFilter>('all');
   const [eraserSizePx, setEraserSizePx] = useState<number>(24);
-  const [eraserCursor, setEraserCursor] = useState<{ x: number; y: number } | null>(null);
-  const [eraseHover, setEraseHover] = useState<CadSelection>(null);
   const [confirmClearFloor, setConfirmClearFloor] = useState(false);
   const eraseDraggingRef = useRef(false);
-  const eraseBatchPushedRef = useRef(false);
+  const eraseSnapshotRef = useRef<CadFloorPlan | null>(null);
+  const eraseLastWorldRef = useRef<CadPoint | null>(null);
   const eraseCountRef = useRef(0);
+  const eraseTouchedWallsRef = useRef(false);
 
-  // Synchronous refs so fast drag-sweep erases never lose prior deletions
+  // Synchronous plan & block/floor refs so commits and 60fps renders never read stale closures
   const planRef = useRef<CadFloorPlan>(plan);
   planRef.current = plan;
   const activeBlockRef = useRef<Block | undefined>(activeBlock);
@@ -317,8 +598,12 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
   const [selection, setSelection] = useState<CadSelection>(null);
   const [past, setPast] = useState<CadFloorPlan[]>([]);
   const [future, setFuture] = useState<CadFloorPlan[]>([]);
+  const pastRef = useRef<CadFloorPlan[]>(past);
+  pastRef.current = past;
+  const futureRef = useRef<CadFloorPlan[]>(future);
+  futureRef.current = future;
 
-  // Modals & Drawers
+  // Modals, Drawers & non-blocking newly-closed room suggestion banner
   const [exportOpen, setExportOpen] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
   const [matchOpen, setMatchOpen] = useState(false);
@@ -329,14 +614,54 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
     candidate: DetectedRoomCandidate;
     code: string;
   } | null>(null);
+  const [suggestedRoom, setSuggestedRoom] = useState<{
+    candidate: DetectedRoomCandidate;
+    code: string;
+  } | null>(null);
 
-  // Canvas & Viewport refs
+  // =========================================================================
+  // 60fps Ref-Driven Canvas State (zero React re-renders during pointer moves)
+  // =========================================================================
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [canvasSize, setCanvasSize] = useState({ width: 800, height: 500 });
-  const [viewport, setViewport] = useState<CadViewport>({ offsetX: 400, offsetY: 250, zoom: 56 });
-  const [draft, setDraft] = useState<CadDraftOverlay | null>(null);
-  const [snap, setSnap] = useState<SnapResult | null>(null);
+  const canvasSizeRef = useRef({ width: 800, height: 500 });
+  const canvasPixelSizeRef = useRef({ w: 0, h: 0 });
+  const canvasRectRef = useRef({ left: 0, top: 0 });
+  const viewportRef = useRef<CadViewport>({ offsetX: 400, offsetY: 250, zoom: 56 });
+  const fittedFloorKeyRef = useRef<string>('');
+
+  const livePlanRef = useRef<CadFloorPlan | null>(null);
+  const draftRef = useRef<CadDraftOverlay | null>(null);
+  const draftSnapKindRef = useRef<SnapResult['kind'] | null>(null);
+  const snapRef = useRef<SnapResult | null>(null);
+  const joinHintRef = useRef<WallJoinHint | null>(null);
+  const eraserCursorRef = useRef<{ x: number; y: number } | null>(null);
+  const eraseHoverRef = useRef<CadSelection>(null);
+  const openingPreviewRef = useRef<CadOpeningPreview | null>(null);
+  const columnPreviewRef = useRef<CadColumnPreview | null>(null);
+  const typedLengthRef = useRef<string>('');
+  const hoverHandleRef = useRef<string | null>(null);
+  const activeDragRef = useRef<ActiveDragSession | null>(null);
+  const chainLoopStartRef = useRef<CadPoint | null>(null);
+  const pointerDownLocalRef = useRef<{ x: number; y: number } | null>(null);
+  const pointerMovedEnoughRef = useRef(false);
+  const rafIdRef = useRef<number | null>(null);
+
+  // Read-only synced refs for rAF renderer & native listeners
+  const toolRef = useRef(tool);
+  toolRef.current = tool;
+  const showGridRef = useRef(showGrid);
+  showGridRef.current = showGrid;
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  const chainAnchorRef = useRef(chainAnchor);
+  chainAnchorRef.current = chainAnchor;
+  const eraserSizePxRef = useRef(eraserSizePx);
+  eraserSizePxRef.current = eraserSizePx;
+  const suggestedRoomRef = useRef(suggestedRoom);
+  suggestedRoomRef.current = suggestedRoom;
+  const autoMergeWallsRef = useRef(autoMergeWalls);
+  autoMergeWallsRef.current = autoMergeWalls;
 
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const panOriginRef = useRef<{
@@ -354,18 +679,131 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
   } | null>(null);
   const draftStartRef = useRef<CadPoint | null>(null);
 
-  const selectTool = useCallback((next: CadTool) => {
-    setTool(next);
-    if (next !== 'select') setSelection(null);
-    if (next !== 'wall' && next !== 'sketch') setChainAnchor(null);
-    setEraseHover(null);
-    setEraserCursor(null);
-    setOpeningPreview(null);
-    setConfirmClearFloor(false);
-    setDraft(null);
-    setSnap(null);
-    draftStartRef.current = null;
+  const renderNow = useCallback(() => {
+    rafIdRef.current = null;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const { width, height } = canvasSizeRef.current;
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+
+    // Clamp pixel backing store to safe mobile GPU/WebView limits (<= 4096px edge, <= 8M pixels)
+    const rawDpr = Math.min(window.devicePixelRatio || 1, 2);
+    const maxDimScale = Math.min(4096 / width, 4096 / height);
+    const areaScale = Math.sqrt(8_000_000 / Math.max(1, width * height));
+    const dpr = Math.max(0.5, Math.min(rawDpr, maxDimScale, areaScale));
+    const targetW = Math.max(1, Math.floor(width * dpr));
+    const targetH = Math.max(1, Math.floor(height * dpr));
+    // Avoid reallocating the GPU/CPU backing store on every frame!
+    if (canvasPixelSizeRef.current.w !== targetW || canvasPixelSizeRef.current.h !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+      canvasPixelSizeRef.current.w = targetW;
+      canvasPixelSizeRef.current.h = targetH;
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    // Self-heal viewport if it ever became NaN/Infinity after an interrupted gesture
+    const vp = viewportRef.current;
+    if (
+      !Number.isFinite(vp.zoom) ||
+      vp.zoom < 4 ||
+      vp.zoom > 1000 ||
+      !Number.isFinite(vp.offsetX) ||
+      !Number.isFinite(vp.offsetY)
+    ) {
+      viewportRef.current = fitViewportToPlan(planRef.current, width, height, 76);
+    }
+
+    const activeTool = toolRef.current;
+    const ec = eraserCursorRef.current;
+    try {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.save();
+      renderCadPlan(
+        ctx,
+        width,
+        height,
+        livePlanRef.current ?? planRef.current,
+        viewportRef.current,
+        {
+          theme: 'dark',
+          showGrid: showGridRef.current,
+          selection: selectionRef.current,
+          showHandles: activeTool === 'select' && !panOriginRef.current,
+          activeHandle: activeDragRef.current?.handle ?? hoverHandleRef.current,
+          eraseHover: eraseHoverRef.current,
+          openingPreview: openingPreviewRef.current,
+          columnPreview: columnPreviewRef.current,
+          closedRoomPreview: suggestedRoomRef.current?.candidate.polygon ?? null,
+          chainAnchor: chainAnchorRef.current,
+          eraserCursor: activeTool === 'erase' && ec ? { x: ec.x, y: ec.y, radiusPx: eraserSizePxRef.current } : null,
+          draft: draftRef.current,
+          snap: snapRef.current,
+          joinHint: joinHintRef.current,
+          typedLength: typedLengthRef.current || null,
+        }
+      );
+    } catch (err) {
+      console.error('CAD render frame skipped:', err);
+    } finally {
+      try {
+        ctx.restore();
+      } catch {
+        // ignore restore error
+      }
+    }
   }, []);
+
+  const scheduleRender = useCallback(() => {
+    if (rafIdRef.current !== null) return;
+    rafIdRef.current = window.requestAnimationFrame(renderNow);
+  }, [renderNow]);
+
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+      }
+    };
+  }, []);
+
+  // Re-paint once whenever discrete committed state changes
+  useEffect(() => {
+    scheduleRender();
+  }, [plan, showGrid, selection, tool, chainAnchor, eraserSizePx, suggestedRoom, scheduleRender]);
+
+  const clearTransientOverlays = useCallback(() => {
+    draftRef.current = null;
+    draftSnapKindRef.current = null;
+    snapRef.current = null;
+    joinHintRef.current = null;
+    eraseHoverRef.current = null;
+    eraserCursorRef.current = null;
+    openingPreviewRef.current = null;
+    columnPreviewRef.current = null;
+    typedLengthRef.current = '';
+    hoverHandleRef.current = null;
+    draftStartRef.current = null;
+    activeDragRef.current = null;
+    livePlanRef.current = null;
+  }, []);
+
+  const selectTool = useCallback(
+    (next: CadTool) => {
+      setTool(next);
+      if (next !== 'select') setSelection(null);
+      if (next !== 'wall' && next !== 'sketch') {
+        setChainAnchor(null);
+        chainLoopStartRef.current = null;
+      }
+      setConfirmClearFloor(false);
+      clearTransientOverlays();
+      scheduleRender();
+    },
+    [clearTransientOverlays, scheduleRender]
+  );
 
   // Reset history & fit viewport when switching floor
   const floorKey = `${activeBlock?.id ?? ''}:${activeFloor?.id ?? ''}`;
@@ -373,97 +811,136 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
   useEffect(() => {
     if (!activeFloor || floorKey === prevFloorKeyRef.current) return;
     prevFloorKeyRef.current = floorKey;
+    pastRef.current = [];
+    futureRef.current = [];
     setPast([]);
     setFuture([]);
     setSelection(null);
-    setDraft(null);
-    setSnap(null);
     setChainAnchor(null);
-    setEraseHover(null);
-    setEraserCursor(null);
-    setOpeningPreview(null);
+    chainLoopStartRef.current = null;
     setConfirmClearFloor(false);
     setPendingLength(null);
     setPendingRoom(null);
-    if (canvasSize.width > 100 && canvasSize.height > 100) {
-      setViewport(fitViewportToPlan(plan, canvasSize.width, canvasSize.height, 76));
+    setSuggestedRoom(null);
+    clearTransientOverlays();
+    const { width, height } = canvasSizeRef.current;
+    if (width > 100 && height > 100) {
+      viewportRef.current = fitViewportToPlan(planRef.current, width, height, 76);
+      fittedFloorKeyRef.current = floorKey;
+    } else {
+      fittedFloorKeyRef.current = '';
     }
-  }, [floorKey, activeFloor, canvasSize.width, canvasSize.height, plan]);
+    scheduleRender();
+  }, [floorKey, activeFloor, clearTransientOverlays, scheduleRender]);
 
-  // Observe container resize
+  // Observe container resize & cache canvas bounding rect (avoids layout reflow during pointermove)
   useEffect(() => {
+    if (!hasActiveFloor || cadMode !== 'manual') return;
     const el = containerRef.current;
     if (!el) return;
-    const update = () => {
+    canvasPixelSizeRef.current = { w: 0, h: 0 };
+    let scrollRaf: number | null = null;
+    const updateSize = (forceRender: boolean) => {
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
-        setCanvasSize({ width: Math.floor(rect.width), height: Math.floor(rect.height) });
+        const w = Math.floor(rect.width);
+        const h = Math.floor(rect.height);
+        const sizeChanged = canvasSizeRef.current.width !== w || canvasSizeRef.current.height !== h;
+        canvasSizeRef.current = { width: w, height: h };
+        canvasRectRef.current = { left: rect.left, top: rect.top };
+        let fitted = false;
+        if (fittedFloorKeyRef.current !== prevFloorKeyRef.current && prevFloorKeyRef.current) {
+          viewportRef.current = fitViewportToPlan(planRef.current, w, h, 76);
+          fittedFloorKeyRef.current = prevFloorKeyRef.current;
+          fitted = true;
+        }
+        if (forceRender || sizeChanged || fitted) {
+          scheduleRender();
+        }
       }
     };
-    update();
-    const ro = new ResizeObserver(update);
+    const updateRectOnScroll = () => {
+      if (scrollRaf !== null) return;
+      scrollRaf = window.requestAnimationFrame(() => {
+        scrollRaf = null;
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          canvasRectRef.current = { left: rect.left, top: rect.top };
+        }
+      });
+    };
+    updateSize(true);
+    const ro = new ResizeObserver(() => updateSize(false));
     ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+    window.addEventListener('scroll', updateRectOnScroll, { capture: true, passive: true });
+    return () => {
+      if (scrollRaf !== null) window.cancelAnimationFrame(scrollRaf);
+      ro.disconnect();
+      window.removeEventListener('scroll', updateRectOnScroll, true);
+    };
+  }, [hasActiveFloor, cadMode, scheduleRender]);
 
-  // Render canvas
+  // Native non-passive wheel zoom (prevents passive event listener warnings & page scroll)
   useEffect(() => {
+    if (!hasActiveFloor || cadMode !== 'manual') return;
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-    canvas.width = Math.max(1, Math.floor(canvasSize.width * dpr));
-    canvas.height = Math.max(1, Math.floor(canvasSize.height * dpr));
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    renderCadPlan(ctx, canvasSize.width, canvasSize.height, plan, viewport, {
-      theme: 'dark',
-      showGrid,
-      selection,
-      eraseHover,
-      openingPreview,
-      chainAnchor,
-      eraserCursor: tool === 'erase' && eraserCursor ? { ...eraserCursor, radiusPx: eraserSizePx } : null,
-      draft,
-      snap,
-    });
-  }, [
-    canvasSize,
-    plan,
-    viewport,
-    showGrid,
-    selection,
-    eraseHover,
-    openingPreview,
-    chainAnchor,
-    eraserCursor,
-    eraserSizePx,
-    tool,
-    draft,
-    snap,
-  ]);
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      canvasRectRef.current = { left: rect.left, top: rect.top };
+      const lx = e.clientX - rect.left;
+      const ly = e.clientY - rect.top;
+      const vp = viewportRef.current;
+      const before = screenToWorld(lx, ly, vp);
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      const nextZoom = Math.max(14, Math.min(260, vp.zoom * factor));
+      const nextOffsetX = lx - before.x * nextZoom;
+      const nextOffsetY = ly + before.y * nextZoom;
+      if (Number.isFinite(nextZoom) && Number.isFinite(nextOffsetX) && Number.isFinite(nextOffsetY)) {
+        viewportRef.current = { zoom: nextZoom, offsetX: nextOffsetX, offsetY: nextOffsetY };
+        scheduleRender();
+      }
+    };
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    return () => canvas.removeEventListener('wheel', onWheel);
+  }, [hasActiveFloor, cadMode, scheduleRender]);
 
-  // Mutate active floor helper
-  const updateActiveFloor = useCallback(
-    (updater: (floor: Floor) => Floor) => {
-      if (!activeBlock || !activeFloor) return;
-      const nextFloors = activeBlock.floors.map((f) =>
-        f.id === activeFloor.id ? updater(f) : f
-      );
-      onUpdateBlock({
-        ...activeBlock,
-        floors: nextFloors,
-        updatedAt: new Date().toISOString(),
+  // Mutate active floor helper (reads latest refs so rapid commits never clobber)
+  const updateActiveFloor = useCallback((updater: (floor: Floor) => Floor) => {
+    const blk = activeBlockRef.current;
+    const fl = activeFloorRef.current;
+    if (!blk || !fl) return;
+    const nextFloor = updater(fl);
+    const nextBlock: Block = {
+      ...blk,
+      floors: blk.floors.map((f) => (f.id === fl.id ? nextFloor : f)),
+      updatedAt: new Date().toISOString(),
+    };
+    activeFloorRef.current = nextFloor;
+    activeBlockRef.current = nextBlock;
+    onUpdateBlockRef.current(nextBlock);
+  }, []);
+
+  const handleCommitAutoLayoutFloor = useCallback(
+    (nextSpaces: Space[], nextLayout: ParametricFloorLayout, markModified = true) => {
+      updateActiveFloor((fl) => {
+        const updated: Floor = { ...fl, spaces: nextSpaces, autoLayout: nextLayout };
+        return markModified ? markFloorModified(updated) : updated;
       });
     },
-    [activeBlock, activeFloor, onUpdateBlock]
+    [updateActiveFloor]
   );
 
   // Commit CAD plan with Undo history + mark matched floor modified
   const commitPlan = useCallback(
     (nextPlan: CadFloorPlan, pushHistory = true) => {
+      const prevPlan = planRef.current;
       if (pushHistory) {
-        setPast((prev) => [...prev.slice(-39), plan]);
+        const nextPast = [...pastRef.current.slice(-39), prevPlan];
+        pastRef.current = nextPast;
+        futureRef.current = [];
+        setPast(nextPast);
         setFuture([]);
       }
       const stamped: CadFloorPlan = {
@@ -471,39 +948,227 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
         includeInBoq: nextPlan.includeInBoq ?? true,
         updatedAt: new Date().toISOString(),
       };
+      planRef.current = stamped;
+      livePlanRef.current = null;
       updateActiveFloor((f) => markFloorModified({ ...f, cadPlan: stamped }));
     },
-    [plan, updateActiveFloor]
+    [updateActiveFloor]
+  );
+
+  // Smart wall pipeline: merge/heal walls + keep tagged rooms synced + detect newly closed untagged room
+  const applyWallsAndSync = useCallback(
+    (
+      basePlan: CadFloorPlan,
+      candidateWalls: CadWall[],
+      activeWallIds?: string[],
+      options?: { forceMerge?: boolean; checkNewRoom?: boolean; selectedWallId?: string }
+    ) => {
+      let finalWalls = candidateWalls;
+      let mergedCount = 0;
+      let weldedCount = 0;
+      let idMap: Map<string, string> | undefined;
+
+      if (autoMergeWallsRef.current || options?.forceMerge) {
+        try {
+          const res = mergeAndHealWalls(
+            candidateWalls,
+            activeWallIds && activeWallIds.length > 0 ? { activeWallIds } : undefined
+          );
+          finalWalls = res.walls;
+          mergedCount = res.mergedCount;
+          weldedCount = res.weldedCount;
+          idMap = res.idMap;
+        } catch (err) {
+          console.error('Wall auto-merge fallback:', err);
+          finalWalls = candidateWalls;
+        }
+      }
+
+      let syncedRooms = basePlan.rooms;
+      let candidates: DetectedRoomCandidate[] = [];
+      try {
+        const synced = syncRoomsToWalls(basePlan.rooms, finalWalls, idMap);
+        syncedRooms = synced.rooms;
+        candidates = synced.candidates;
+      } catch (err) {
+        console.error('Room sync fallback:', err);
+      }
+      const nextPlan: CadFloorPlan = {
+        ...basePlan,
+        walls: finalWalls,
+        rooms: syncedRooms,
+      };
+
+      let closedNewRoom = false;
+      if (options?.checkNewRoom) {
+        const untagged = candidates.find((cand) => {
+          const center = { x: cand.labelX, y: cand.labelY };
+          return !syncedRooms.some((r) => pointInPolygon(center, r.polygon));
+        });
+        if (untagged) {
+          closedNewRoom = true;
+          setSuggestedRoom({
+            candidate: untagged,
+            code: nextRoomCode(syncedRooms),
+          });
+        }
+      }
+
+      const selId = options?.selectedWallId;
+      const resolvedWallId = selId ? (idMap?.get(selId) ?? selId) : undefined;
+      return { nextPlan, mergedCount, weldedCount, resolvedWallId, closedNewRoom };
+    },
+    []
   );
 
   const handleUndo = useCallback(() => {
-    if (past.length === 0) return;
-    const previous = past[past.length - 1];
-    setPast((p) => p.slice(0, -1));
-    setFuture((f) => [plan, ...f.slice(0, 39)]);
+    const prev = pastRef.current;
+    if (prev.length === 0) return;
+    const previous = prev[prev.length - 1];
+    const current = planRef.current;
+    const nextPast = prev.slice(0, -1);
+    const nextFuture = [current, ...futureRef.current.slice(0, 39)];
+    pastRef.current = nextPast;
+    futureRef.current = nextFuture;
+    setPast(nextPast);
+    setFuture(nextFuture);
     setSelection(null);
+    setSuggestedRoom(null);
+    clearTransientOverlays();
+    planRef.current = previous;
     updateActiveFloor((fl) => markFloorModified({ ...fl, cadPlan: previous }));
-  }, [past, plan, updateActiveFloor]);
+  }, [clearTransientOverlays, updateActiveFloor]);
 
   const handleRedo = useCallback(() => {
-    if (future.length === 0) return;
-    const next = future[0];
-    setFuture((f) => f.slice(1));
-    setPast((p) => [...p.slice(-39), plan]);
+    const prev = futureRef.current;
+    if (prev.length === 0) return;
+    const next = prev[0];
+    const current = planRef.current;
+    const nextPast = [...pastRef.current.slice(-39), current];
+    const nextFuture = prev.slice(1);
+    pastRef.current = nextPast;
+    futureRef.current = nextFuture;
+    setPast(nextPast);
+    setFuture(nextFuture);
     setSelection(null);
+    setSuggestedRoom(null);
+    clearTransientOverlays();
+    planRef.current = next;
     updateActiveFloor((fl) => markFloorModified({ ...fl, cadPlan: next }));
-  }, [future, plan, updateActiveFloor]);
+  }, [clearTransientOverlays, updateActiveFloor]);
 
   // Delete currently selected element
   const deleteSelection = useCallback(() => {
-    if (!selection) return;
-    const { nextPlan, removed } = removeTargetFromPlan(plan, selection);
-    if (removed) commitPlan(nextPlan);
+    const sel = selectionRef.current;
+    if (!sel) return;
+    const { nextPlan, removed } = removeTargetFromPlan(planRef.current, sel);
+    if (removed) {
+      if (sel.kind === 'wall') {
+        const { rooms } = syncRoomsToWalls(nextPlan.rooms, nextPlan.walls);
+        commitPlan({ ...nextPlan, rooms });
+      } else {
+        commitPlan(nextPlan);
+      }
+    }
     setSelection(null);
-  }, [commitPlan, plan, selection]);
+    setSuggestedRoom(null);
+  }, [commitPlan]);
 
-  // Keyboard shortcuts on tablet/desktop
+  // Fast local coordinate lookup using cached rect (refresh on pointerdown/resize/scroll)
+  const getLocalPoint = (clientX: number, clientY: number) => ({
+    x: clientX - canvasRectRef.current.left,
+    y: clientY - canvasRectRef.current.top,
+  });
+
+  // Finalize wall / sketch / dimension after drag, tap-to-tap, keyboard length, or quick modal
+  const finalizeSegment = useCallback(
+    (mode: 'wall' | 'sketch' | 'dimension', start: CadPoint, end: CadPoint) => {
+      const len = dist(start, end);
+      if (len < 0.05) return;
+      const sx = roundCad(start.x);
+      const sy = roundCad(start.y);
+      const ex = roundCad(end.x);
+      const ey = roundCad(end.y);
+      const currentPlan = planRef.current;
+      const fl = activeFloorRef.current;
+
+      if (mode === 'wall') {
+        const newWall: CadWall = {
+          id: createCadId('wall'),
+          x1: sx,
+          y1: sy,
+          x2: ex,
+          y2: ey,
+          thickness: wallThickness,
+          height: getFloorHeight(fl),
+          color: strokeColor,
+          lineWeight,
+          openings: [],
+          includePlaster: true,
+          includePaint: true,
+        };
+        const { nextPlan, mergedCount, resolvedWallId, closedNewRoom } = applyWallsAndSync(
+          currentPlan,
+          [...currentPlan.walls, newWall],
+          [newWall.id],
+          { checkNewRoom: true, selectedWallId: newWall.id }
+        );
+        commitPlan(nextPlan);
+        if (resolvedWallId && nextPlan.walls.some((w) => w.id === resolvedWallId)) {
+          setSelection({ kind: 'wall', id: resolvedWallId });
+        }
+        if (mergedCount > 0) {
+          onNotifyRef.current('تم دمج الجدار تلقائياً مع الجدار المجاور');
+        }
+        if (chainMode) {
+          const loopStart = chainLoopStartRef.current;
+          const closedLoop =
+            closedNewRoom || (loopStart !== null && Math.hypot(ex - loopStart.x, ey - loopStart.y) <= 0.08);
+          if (closedLoop) {
+            setChainAnchor(null);
+            chainLoopStartRef.current = null;
+          } else {
+            if (!loopStart) chainLoopStartRef.current = { x: sx, y: sy };
+            setChainAnchor({ x: ex, y: ey });
+          }
+        }
+      } else if (mode === 'sketch') {
+        const newLine: CadSketchLine = {
+          id: createCadId('line'),
+          x1: sx,
+          y1: sy,
+          x2: ex,
+          y2: ey,
+          color: strokeColor,
+          lineWeight,
+        };
+        commitPlan({ ...currentPlan, sketchLines: [...currentPlan.sketchLines, newLine] });
+        setSelection({ kind: 'sketch', id: newLine.id });
+        if (chainMode) {
+          if (!chainLoopStartRef.current) chainLoopStartRef.current = { x: sx, y: sy };
+          setChainAnchor({ x: ex, y: ey });
+        }
+      } else {
+        const newDim: CadDimension = {
+          id: createCadId('dim'),
+          x1: sx,
+          y1: sy,
+          x2: ex,
+          y2: ey,
+          offset: 0.45,
+          color: '#34d399',
+          lineWeight: 1.5,
+        };
+        commitPlan({ ...currentPlan, dimensions: [...currentPlan.dimensions, newDim] });
+        setSelection({ kind: 'dimension', id: newDim.id });
+      }
+    },
+    [applyWallsAndSync, chainMode, commitPlan, lineWeight, strokeColor, wallThickness]
+  );
+
+  // Keyboard shortcuts + AutoCAD-style direct numeric length entry while drawing
   useEffect(() => {
+    if (cadMode !== 'manual') return;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -516,121 +1181,91 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
         e.preventDefault();
         if (e.shiftKey) handleRedo();
         else handleUndo();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
         e.preventDefault();
         handleRedo();
-      } else if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (selection) {
+        return;
+      }
+
+      // Direct numeric input while a wall/sketch/dimension draft is active
+      const curDraft = draftRef.current;
+      if (
+        curDraft &&
+        (curDraft.kind === 'wall' || curDraft.kind === 'sketch' || curDraft.kind === 'dimension')
+      ) {
+        if (/^[0-9]$/.test(e.key) || e.key === '.' || e.key === ',') {
+          e.preventDefault();
+          const ch = e.key === ',' ? '.' : e.key;
+          const prev = typedLengthRef.current;
+          if (ch === '.' && prev.includes('.')) return;
+          if (prev.length >= 6) return;
+          const nextBuf = ch === '.' && prev === '' ? '0.' : prev + ch;
+          typedLengthRef.current = nextBuf;
+          const val = parseFloat(nextBuf);
+          const dx = curDraft.end.x - curDraft.start.x;
+          const dy = curDraft.end.y - curDraft.start.y;
+          const curLen = Math.hypot(dx, dy);
+          if (Number.isFinite(val) && val >= 0.05 && val <= 500 && curLen > 1e-4) {
+            draftRef.current = {
+              ...curDraft,
+              end: {
+                x: roundCad(curDraft.start.x + (dx / curLen) * val),
+                y: roundCad(curDraft.start.y + (dy / curLen) * val),
+              },
+            };
+          }
+          scheduleRender();
+          return;
+        }
+        if (e.key === 'Backspace' && typedLengthRef.current.length > 0) {
+          e.preventDefault();
+          typedLengthRef.current = typedLengthRef.current.slice(0, -1);
+          scheduleRender();
+          return;
+        }
+        if (e.key === 'Enter' && typedLengthRef.current.length > 0) {
+          e.preventDefault();
+          const val = parseFloat(typedLengthRef.current);
+          const dx = curDraft.end.x - curDraft.start.x;
+          const dy = curDraft.end.y - curDraft.start.y;
+          const curLen = Math.hypot(dx, dy);
+          if (Number.isFinite(val) && val >= 0.05 && val <= 500 && curLen > 1e-4) {
+            const end = {
+              x: curDraft.start.x + (dx / curLen) * val,
+              y: curDraft.start.y + (dy / curLen) * val,
+            };
+            const { kind, start } = curDraft;
+            typedLengthRef.current = '';
+            draftRef.current = null;
+            draftStartRef.current = null;
+            joinHintRef.current = null;
+            finalizeSegment(kind, start, end);
+            scheduleRender();
+          }
+          return;
+        }
+      }
+
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selectionRef.current) {
           e.preventDefault();
           deleteSelection();
         }
       } else if (e.key === 'Escape') {
-        setDraft(null);
+        clearTransientOverlays();
         setSelection(null);
         setChainAnchor(null);
+        chainLoopStartRef.current = null;
         setConfirmClearFloor(false);
-        draftStartRef.current = null;
+        setSuggestedRoom(null);
+        scheduleRender();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [deleteSelection, handleUndo, handleRedo, selection]);
-
-  const getLocalPoint = (clientX: number, clientY: number) => {
-    const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect) return { x: 0, y: 0 };
-    return { x: clientX - rect.left, y: clientY - rect.top };
-  };
-
-  // Detect if a newly drawn wall closed a brand-new untagged room
-  const maybePromptNewlyClosedRoom = useCallback(
-    (nextPlan: CadFloorPlan) => {
-      const candidates = detectAllClosedRooms(nextPlan.walls);
-      const untagged = candidates.find((cand) => {
-        const center = { x: cand.labelX, y: cand.labelY };
-        return !nextPlan.rooms.some((r) => pointInPolygon(center, r.polygon));
-      });
-      if (untagged) {
-        setPendingRoom({
-          candidate: untagged,
-          code: nextRoomCode(nextPlan.rooms),
-        });
-      }
-    },
-    []
-  );
-
-  // Finalize wall / sketch / dimension after drag or quick length modal
-  const finalizeSegment = useCallback(
-    (mode: 'wall' | 'sketch' | 'dimension', start: CadPoint, end: CadPoint) => {
-      const len = dist(start, end);
-      if (len < 0.05) return;
-      const sx = roundCad(start.x);
-      const sy = roundCad(start.y);
-      const ex = roundCad(end.x);
-      const ey = roundCad(end.y);
-
-      if (mode === 'wall') {
-        const newWall: CadWall = {
-          id: createCadId('wall'),
-          x1: sx,
-          y1: sy,
-          x2: ex,
-          y2: ey,
-          thickness: wallThickness,
-          height: getFloorHeight(activeFloor),
-          color: strokeColor,
-          lineWeight,
-          openings: [],
-          includePlaster: true,
-          includePaint: true,
-        };
-        const nextPlan: CadFloorPlan = { ...plan, walls: [...plan.walls, newWall] };
-        commitPlan(nextPlan);
-        setSelection({ kind: 'wall', id: newWall.id });
-        if (chainMode) setChainAnchor({ x: ex, y: ey });
-        maybePromptNewlyClosedRoom(nextPlan);
-      } else if (mode === 'sketch') {
-        const newLine: CadSketchLine = {
-          id: createCadId('line'),
-          x1: sx,
-          y1: sy,
-          x2: ex,
-          y2: ey,
-          color: strokeColor,
-          lineWeight,
-        };
-        const nextPlan: CadFloorPlan = { ...plan, sketchLines: [...plan.sketchLines, newLine] };
-        commitPlan(nextPlan);
-        setSelection({ kind: 'sketch', id: newLine.id });
-        if (chainMode) setChainAnchor({ x: ex, y: ey });
-      } else {
-        const newDim: CadDimension = {
-          id: createCadId('dim'),
-          x1: sx,
-          y1: sy,
-          x2: ex,
-          y2: ey,
-          offset: 0.45,
-          color: '#34d399',
-          lineWeight: 1.5,
-        };
-        const nextPlan: CadFloorPlan = { ...plan, dimensions: [...plan.dimensions, newDim] };
-        commitPlan(nextPlan);
-        setSelection({ kind: 'dimension', id: newDim.id });
-      }
-    },
-    [
-      activeFloor,
-      chainMode,
-      commitPlan,
-      lineWeight,
-      maybePromptNewlyClosedRoom,
-      plan,
-      strokeColor,
-      wallThickness,
-    ]
-  );
+  }, [cadMode, clearTransientOverlays, deleteSelection, finalizeSegment, handleRedo, handleUndo, scheduleRender]);
 
   // Hit-testing with optional erase filter against an arbitrary plan snapshot
   const hitTestPlan = useCallback(
@@ -640,7 +1275,7 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
       filter: CadEraseFilter = 'all',
       tolPx = 18
     ): CadSelection => {
-      const tol = Math.max(0.18, tolPx / viewport.zoom);
+      const tol = Math.max(0.18, tolPx / viewportRef.current.zoom);
       const allow = (kind: Exclude<CadEraseFilter, 'all'>) => filter === 'all' || filter === kind;
 
       // 1. Openings
@@ -761,56 +1396,53 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
 
       return null;
     },
-    [viewport.zoom]
+    []
   );
 
-  // Synchronous erase helper (batches an entire drag-sweep into 1 Undo step)
-  const eraseAtPoint = useCallback(
-    (worldPt: CadPoint) => {
-      const currentPlan = planRef.current;
-      const hit = hitTestPlan(worldPt, currentPlan, eraseFilter, eraserSizePx);
-      if (!hit) return;
-      const { nextPlan, removed } = removeTargetFromPlan(currentPlan, hit);
-      if (!removed) return;
+  // Swept eraser (interpolates between points so fast swipes never skip thin lines; commits ONCE on pointerup)
+  const eraseAlongSegment = useCallback(
+    (fromW: CadPoint, toW: CadPoint) => {
+      const tolWorld = Math.max(0.18, eraserSizePxRef.current / viewportRef.current.zoom);
+      const segLen = Math.hypot(toW.x - fromW.x, toW.y - fromW.y);
+      const steps = Math.max(1, Math.min(12, Math.ceil(segLen / (tolWorld * 0.5))));
+      let working = livePlanRef.current ?? planRef.current;
+      let changed = false;
 
-      const blk = activeBlockRef.current;
-      const fl = activeFloorRef.current;
-      if (!blk || !fl) return;
-
-      if (!eraseBatchPushedRef.current) {
-        eraseBatchPushedRef.current = true;
-        setPast((prev) => [...prev.slice(-39), currentPlan]);
-        setFuture([]);
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const pt = { x: fromW.x + (toW.x - fromW.x) * t, y: fromW.y + (toW.y - fromW.y) * t };
+        // Drain up to 3 overlapping items at this spot
+        for (let k = 0; k < 3; k++) {
+          const hit = hitTestPlan(pt, working, eraseFilter, eraserSizePxRef.current);
+          if (!hit) break;
+          const { nextPlan, removed } = removeTargetFromPlan(working, hit);
+          if (!removed) break;
+          if (hit.kind === 'wall') eraseTouchedWallsRef.current = true;
+          working = nextPlan;
+          eraseCountRef.current += 1;
+          changed = true;
+        }
       }
-      eraseCountRef.current += 1;
-      const stamped: CadFloorPlan = {
-        ...nextPlan,
-        includeInBoq: nextPlan.includeInBoq ?? true,
-        updatedAt: new Date().toISOString(),
-      };
-      planRef.current = stamped;
-      const nextBlock: Block = {
-        ...blk,
-        floors: blk.floors.map((f) =>
-          f.id === fl.id ? markFloorModified({ ...f, cadPlan: stamped }) : f
-        ),
-        updatedAt: new Date().toISOString(),
-      };
-      activeBlockRef.current = nextBlock;
-      onUpdateBlock(nextBlock);
-      setEraseHover(null);
+
+      if (changed) {
+        livePlanRef.current = working;
+        eraseHoverRef.current = null;
+        scheduleRender();
+      }
     },
-    [eraseFilter, eraserSizePx, hitTestPlan, onUpdateBlock]
+    [eraseFilter, hitTestPlan, scheduleRender]
   );
 
   // Compute snapped opening preview & live distances to both wall corners
   const computeOpeningPlacement = useCallback(
     (rawWorld: CadPoint): CadOpeningPreview | null => {
+      const vpZoom = viewportRef.current.zoom;
+      const walls = planRef.current.walls;
       let nearestWall: CadWall | null = null;
-      let nearestDist = Math.max(0.55, 36 / viewport.zoom);
+      let nearestDist = Math.max(0.55, 36 / vpZoom);
       let nearestOffset = 0;
 
-      for (const w of plan.walls) {
+      for (const w of walls) {
         const len = wallLength(w);
         if (len < 0.3) continue;
         const proj = projectPointOnSegment(rawWorld, { x: w.x1, y: w.y1 }, { x: w.x2, y: w.y2 });
@@ -828,7 +1460,7 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
       if (
         snapSettings.enabled &&
         snapSettings.midpoint &&
-        Math.abs(offset - len / 2) <= Math.max(0.08, 12 / viewport.zoom)
+        Math.abs(offset - len / 2) <= Math.max(0.08, 12 / vpZoom)
       ) {
         offset = len / 2;
       } else {
@@ -866,25 +1498,42 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
       openingStyle,
       openingSubtype,
       openingWidth,
-      plan.walls,
       snapSettings.enabled,
       snapSettings.midpoint,
-      viewport.zoom,
     ]
   );
 
-  // Resolve end point using OSNAP + Polar Angle Tracking
+  // Resolve end point using cached SnapIndex OSNAP + Polar Angle Tracking + optional magnetic wall-edge snap
   const resolveSegmentEnd = useCallback(
-    (start: CadPoint, rawWorld: CadPoint) => {
-      const directSnap = findSnapPoint(rawWorld, plan, viewport.zoom, snapSettings, {
+    (
+      start: CadPoint,
+      rawWorld: CadPoint,
+      preferWallEdges = false,
+      excludeWallIds?: Set<string>,
+      basePlanOverride?: CadFloorPlan
+    ) => {
+      const targetPlan = basePlanOverride ?? planRef.current;
+      const snapIndex = buildSnapIndex(targetPlan);
+      const vpZoom = viewportRef.current.zoom;
+      const directSnap = findSnapPoint(rawWorld, targetPlan, vpZoom, snapSettings, {
         fromPoint: start,
+        preferWallEdges,
+        excludeWallIds,
+        snapIndex,
       });
       if (directSnap && directSnap.kind !== 'grid' && directSnap.kind !== 'tracking') {
         return { endPt: directSnap.point, snapHit: directSnap };
       }
+      if (!polarStep) {
+        if (directSnap) return { endPt: directSnap.point, snapHit: directSnap };
+        return { endPt: { x: roundCad(rawWorld.x), y: roundCad(rawWorld.y) }, snapHit: null };
+      }
       const polarPt = applyPolarLock(start, rawWorld, polarStep);
-      const polarSnap = findSnapPoint(polarPt, plan, viewport.zoom, snapSettings, {
+      const polarSnap = findSnapPoint(polarPt, targetPlan, vpZoom, snapSettings, {
         fromPoint: start,
+        preferWallEdges,
+        excludeWallIds,
+        snapIndex,
       });
       if (!polarSnap) {
         return { endPt: { x: roundCad(polarPt.x), y: roundCad(polarPt.y) }, snapHit: null };
@@ -898,32 +1547,393 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
       }
       return { endPt: polarSnap.point, snapHit: polarSnap };
     },
-    [plan, polarStep, snapSettings, viewport.zoom]
+    [polarStep, snapSettings]
   );
+
+  // Compute updated live plan during direct handle/body drag (runs at 60fps with zero React re-renders)
+  const updateActiveDrag = useCallback(
+    (session: ActiveDragSession, rawWorld: CadPoint) => {
+      const base = session.basePlan;
+      const snapIndex = buildSnapIndex(base);
+      const vpZoom = viewportRef.current.zoom;
+      const { handle, selection: sel } = session;
+      let nextPlan: CadFloorPlan | null = null;
+      snapRef.current = null;
+      joinHintRef.current = null;
+
+      if (sel.kind === 'wall') {
+        const orig = base.walls.find((w) => w.id === sel.id);
+        if (!orig) return;
+
+        if (handle === 'wall-start' || handle === 'wall-end') {
+          const isStart = handle === 'wall-start';
+          const anchor = isStart ? { x: orig.x2, y: orig.y2 } : { x: orig.x1, y: orig.y1 };
+          const { endPt, snapHit } = resolveSegmentEnd(
+            anchor,
+            rawWorld,
+            true,
+            session.excludeWallIds,
+            base
+          );
+          if (dist(anchor, endPt) < 0.08) return;
+          snapRef.current = snapHit;
+          if (autoMergeWallsRef.current) {
+            joinHintRef.current = detectWallJoinHint(endPt, base.walls, {
+              fromPoint: anchor,
+              thickness: orig.thickness,
+              excludeWallIds: session.excludeWallIds,
+            });
+          }
+          const linked = isStart ? session.linkedStart : session.linkedEnd;
+          nextPlan = {
+            ...base,
+            walls: base.walls.map((w) => {
+              if (w.id === orig.id) {
+                const moved: CadWall = isStart
+                  ? { ...w, x1: endPt.x, y1: endPt.y }
+                  : { ...w, x2: endPt.x, y2: endPt.y };
+                return { ...moved, openings: remapWallOpeningsAfterMove(w, moved) };
+              }
+              const link = linked.find((l) => l.wallId === w.id);
+              if (link) {
+                const moved: CadWall =
+                  link.end === 'start'
+                    ? { ...w, x1: endPt.x, y1: endPt.y }
+                    : { ...w, x2: endPt.x, y2: endPt.y };
+                if (wallLength(moved) < 0.06) return w;
+                return { ...moved, openings: remapWallOpeningsAfterMove(w, moved) };
+              }
+              return w;
+            }),
+          };
+        } else {
+          // Slide whole wall (perpendicular if connected to side walls, free if detached)
+          let dx = rawWorld.x - session.startWorld.x;
+          let dy = rawWorld.y - session.startWorld.y;
+          const step = snapSettings.enabled && snapSettings.grid ? Math.max(0.05, snapSettings.gridStep) : 0.05;
+          const hasLinks = session.linkedStart.length > 0 || session.linkedEnd.length > 0;
+          if (hasLinks) {
+            const len = wallLength(orig) || 1;
+            const nx = -(orig.y2 - orig.y1) / len;
+            const ny = (orig.x2 - orig.x1) / len;
+            const alongN = Math.round((dx * nx + dy * ny) / step) * step;
+            dx = nx * alongN;
+            dy = ny * alongN;
+          } else {
+            dx = Math.round(dx / step) * step;
+            dy = Math.round(dy / step) * step;
+          }
+          const nx1 = roundCad(orig.x1 + dx);
+          const ny1 = roundCad(orig.y1 + dy);
+          const nx2 = roundCad(orig.x2 + dx);
+          const ny2 = roundCad(orig.y2 + dy);
+          nextPlan = {
+            ...base,
+            walls: base.walls.map((w) => {
+              if (w.id === orig.id) return { ...w, x1: nx1, y1: ny1, x2: nx2, y2: ny2 };
+              const ls = session.linkedStart.find((l) => l.wallId === w.id);
+              if (ls) {
+                const moved = ls.end === 'start' ? { ...w, x1: nx1, y1: ny1 } : { ...w, x2: nx1, y2: ny1 };
+                return wallLength(moved) >= 0.06
+                  ? { ...moved, openings: remapWallOpeningsAfterMove(w, moved) }
+                  : w;
+              }
+              const le = session.linkedEnd.find((l) => l.wallId === w.id);
+              if (le) {
+                const moved = le.end === 'start' ? { ...w, x1: nx2, y1: ny2 } : { ...w, x2: nx2, y2: ny2 };
+                return wallLength(moved) >= 0.06
+                  ? { ...moved, openings: remapWallOpeningsAfterMove(w, moved) }
+                  : w;
+              }
+              return w;
+            }),
+          };
+        }
+      } else if (sel.kind === 'opening') {
+        const wall = base.walls.find((w) => w.id === sel.wallId);
+        const origOp = wall?.openings.find((o) => o.id === sel.id);
+        if (!wall || !origOp) return;
+        const len = wallLength(wall);
+        if (len < 0.3) return;
+        const proj = projectPointOnSegment(rawWorld, { x: wall.x1, y: wall.y1 }, { x: wall.x2, y: wall.y2 });
+        let offset = proj.t * len;
+        if (
+          snapSettings.enabled &&
+          snapSettings.midpoint &&
+          Math.abs(offset - len / 2) <= Math.max(0.08, 12 / vpZoom)
+        ) {
+          offset = len / 2;
+        } else {
+          offset = Math.round(offset * 20) / 20;
+        }
+        const clamped = Math.max(origOp.width / 2 + 0.04, Math.min(len - origOp.width / 2 - 0.04, offset));
+        const nx = -(wall.y2 - wall.y1) / len;
+        const ny = (wall.x2 - wall.x1) / len;
+        const signedSide = (rawWorld.x - wall.x1) * nx + (rawWorld.y - wall.y1) * ny;
+        const flipThresh = wall.thickness * 0.6 + 0.18;
+        const nextSwing: 1 | -1 =
+          Math.abs(signedSide) > flipThresh ? (signedSide < 0 ? -1 : 1) : origOp.swingDir === -1 ? -1 : 1;
+        nextPlan = {
+          ...base,
+          walls: base.walls.map((w) =>
+            w.id === wall.id
+              ? {
+                  ...w,
+                  openings: w.openings.map((o) =>
+                    o.id === origOp.id ? { ...o, offsetFromStart: roundCad(clamped), swingDir: nextSwing } : o
+                  ),
+                }
+              : w
+          ),
+        };
+      } else if (sel.kind === 'column') {
+        const orig = base.columns.find((c) => c.id === sel.id);
+        if (!orig) return;
+        const snapHit = findSnapPoint(rawWorld, base, vpZoom, snapSettings, { snapIndex });
+        const pt = snapHit ? snapHit.point : { x: roundCad(rawWorld.x), y: roundCad(rawWorld.y) };
+        snapRef.current = snapHit;
+        nextPlan = {
+          ...base,
+          columns: base.columns.map((c) => (c.id === orig.id ? { ...c, x: pt.x, y: pt.y } : c)),
+        };
+      } else if (sel.kind === 'rect') {
+        const orig = (base.rectangles ?? []).find((r) => r.id === sel.id);
+        if (!orig) return;
+        const snapHit = findSnapPoint(rawWorld, base, vpZoom, snapSettings, { snapIndex });
+        const pt = snapHit ? snapHit.point : { x: roundCad(rawWorld.x), y: roundCad(rawWorld.y) };
+        snapRef.current = snapHit;
+        let { x, y, width, height } = orig;
+        if (handle === 'rect-body') {
+          const step = snapSettings.enabled && snapSettings.grid ? Math.max(0.05, snapSettings.gridStep) : 0.05;
+          const dx = Math.round((rawWorld.x - session.startWorld.x) / step) * step;
+          const dy = Math.round((rawWorld.y - session.startWorld.y) / step) * step;
+          x = roundCad(orig.x + dx);
+          y = roundCad(orig.y + dy);
+          snapRef.current = null;
+        } else {
+          const left = handle === 'rect-nw' || handle === 'rect-sw' ? pt.x : orig.x;
+          const right = handle === 'rect-ne' || handle === 'rect-se' ? pt.x : orig.x + orig.width;
+          const bottom = handle === 'rect-sw' || handle === 'rect-se' ? pt.y : orig.y;
+          const top = handle === 'rect-nw' || handle === 'rect-ne' ? pt.y : orig.y + orig.height;
+          x = roundCad(Math.min(left, right));
+          y = roundCad(Math.min(bottom, top));
+          width = roundCad2(Math.max(0.1, Math.abs(right - left)));
+          height = roundCad2(Math.max(0.1, Math.abs(top - bottom)));
+        }
+        nextPlan = {
+          ...base,
+          rectangles: (base.rectangles ?? []).map((r) =>
+            r.id === orig.id ? { ...r, x, y, width, height } : r
+          ),
+        };
+      } else if (sel.kind === 'circle') {
+        const orig = (base.circles ?? []).find((c) => c.id === sel.id);
+        if (!orig) return;
+        const snapHit = findSnapPoint(rawWorld, base, vpZoom, snapSettings, { snapIndex });
+        const pt = snapHit ? snapHit.point : { x: roundCad(rawWorld.x), y: roundCad(rawWorld.y) };
+        snapRef.current = snapHit;
+        nextPlan = {
+          ...base,
+          circles: (base.circles ?? []).map((c) =>
+            c.id === orig.id
+              ? handle === 'circle-r'
+                ? { ...c, radius: roundCad2(Math.max(0.1, Math.hypot(pt.x - orig.cx, pt.y - orig.cy))) }
+                : { ...c, cx: pt.x, cy: pt.y }
+              : c
+          ),
+        };
+      } else if (sel.kind === 'sketch') {
+        const orig = base.sketchLines.find((s) => s.id === sel.id);
+        if (!orig) return;
+        if (handle === 'sketch-start' || handle === 'sketch-end') {
+          const isStart = handle === 'sketch-start';
+          const anchor = isStart ? { x: orig.x2, y: orig.y2 } : { x: orig.x1, y: orig.y1 };
+          const { endPt, snapHit } = resolveSegmentEnd(anchor, rawWorld, false, undefined, base);
+          snapRef.current = snapHit;
+          nextPlan = {
+            ...base,
+            sketchLines: base.sketchLines.map((s) =>
+              s.id === orig.id
+                ? isStart
+                  ? { ...s, x1: endPt.x, y1: endPt.y }
+                  : { ...s, x2: endPt.x, y2: endPt.y }
+                : s
+            ),
+          };
+        } else {
+          const step = snapSettings.enabled && snapSettings.grid ? Math.max(0.05, snapSettings.gridStep) : 0.05;
+          const dx = Math.round((rawWorld.x - session.startWorld.x) / step) * step;
+          const dy = Math.round((rawWorld.y - session.startWorld.y) / step) * step;
+          nextPlan = {
+            ...base,
+            sketchLines: base.sketchLines.map((s) =>
+              s.id === orig.id
+                ? { ...s, x1: roundCad(orig.x1 + dx), y1: roundCad(orig.y1 + dy), x2: roundCad(orig.x2 + dx), y2: roundCad(orig.y2 + dy) }
+                : s
+            ),
+          };
+        }
+      } else if (sel.kind === 'dimension') {
+        const orig = base.dimensions.find((d) => d.id === sel.id);
+        if (!orig) return;
+        const len = Math.hypot(orig.x2 - orig.x1, orig.y2 - orig.y1) || 1;
+        const nx = -(orig.y2 - orig.y1) / len;
+        const ny = (orig.x2 - orig.x1) / len;
+        const off = roundCad2((rawWorld.x - orig.x1) * nx + (rawWorld.y - orig.y1) * ny);
+        const safeOff = Math.abs(off) < 0.15 ? (off < 0 ? -0.15 : 0.15) : off;
+        nextPlan = {
+          ...base,
+          dimensions: base.dimensions.map((d) => (d.id === orig.id ? { ...d, offset: safeOff } : d)),
+        };
+      }
+
+      if (nextPlan) {
+        session.dirty = true;
+        livePlanRef.current = nextPlan;
+        scheduleRender();
+      }
+    },
+    [resolveSegmentEnd, scheduleRender, snapSettings]
+  );
+
+  const safeSetPointerCapture = (el: HTMLCanvasElement, pointerId: number) => {
+    try {
+      if (typeof el.setPointerCapture === 'function') {
+        el.setPointerCapture(pointerId);
+      }
+    } catch {
+      // Some mobile browsers throw NotFoundError/InvalidStateError during rapid touch or palm rejection
+    }
+  };
+
+  const safeReleasePointerCapture = (el: HTMLCanvasElement, pointerId: number) => {
+    try {
+      if (typeof el.hasPointerCapture === 'function' && el.hasPointerCapture(pointerId)) {
+        el.releasePointerCapture(pointerId);
+      }
+    } catch {
+      // Ignore if pointer capture was already lost
+    }
+  };
+
+  const flushPendingErase = useCallback(
+    (hideCursor: boolean) => {
+      if (!eraseDraggingRef.current) return false;
+      eraseDraggingRef.current = false;
+      eraseLastWorldRef.current = null;
+      if (hideCursor) eraserCursorRef.current = null;
+      const count = eraseCountRef.current;
+      const touchedWalls = eraseTouchedWallsRef.current;
+      const snapshot = eraseSnapshotRef.current;
+      const finalPlan = livePlanRef.current;
+      eraseCountRef.current = 0;
+      eraseTouchedWallsRef.current = false;
+      eraseSnapshotRef.current = null;
+      livePlanRef.current = null;
+
+      if (count > 0 && snapshot && finalPlan) {
+        const nextPast = [...pastRef.current.slice(-39), snapshot];
+        pastRef.current = nextPast;
+        futureRef.current = [];
+        setPast(nextPast);
+        setFuture([]);
+        let syncedRooms = finalPlan.rooms;
+        if (touchedWalls) {
+          try {
+            syncedRooms = syncRoomsToWalls(finalPlan.rooms, finalPlan.walls).rooms;
+          } catch (err) {
+            console.error('Erase room sync fallback:', err);
+          }
+        }
+        const stamped: CadFloorPlan = {
+          ...finalPlan,
+          rooms: syncedRooms,
+          includeInBoq: finalPlan.includeInBoq ?? true,
+          updatedAt: new Date().toISOString(),
+        };
+        planRef.current = stamped;
+        updateActiveFloor((f) => markFloorModified({ ...f, cadPlan: stamped }));
+        if (count > 1) {
+          onNotifyRef.current(`تم مسح ${count} عناصر (يمكنك التراجع بنقرة واحدة)`);
+        }
+      }
+      return true;
+    },
+    [updateActiveFloor]
+  );
+
+  // Cleanly release stuck pointers/gestures if the user switches apps, locks the screen, or loses focus
+  useEffect(() => {
+    const resetGestures = () => {
+      if (
+        activePointersRef.current.size === 0 &&
+        !pinchOriginRef.current &&
+        !panOriginRef.current &&
+        !draftStartRef.current &&
+        !activeDragRef.current &&
+        !eraseDraggingRef.current
+      ) {
+        return;
+      }
+      flushPendingErase(true);
+      activePointersRef.current.clear();
+      pinchOriginRef.current = null;
+      panOriginRef.current = null;
+      pointerDownLocalRef.current = null;
+      pointerMovedEnoughRef.current = false;
+      clearTransientOverlays();
+      scheduleRender();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') resetGestures();
+    };
+    window.addEventListener('blur', resetGestures);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('blur', resetGestures);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [clearTransientOverlays, flushPendingErase, scheduleRender]);
 
   // Pointer events
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const local = getLocalPoint(e.clientX, e.clientY);
-    e.currentTarget.setPointerCapture(e.pointerId);
+    const rect = e.currentTarget.getBoundingClientRect();
+    canvasRectRef.current = { left: rect.left, top: rect.top };
+    const local = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    if (!Number.isFinite(local.x) || !Number.isFinite(local.y)) return;
+    safeSetPointerCapture(e.currentTarget, e.pointerId);
     activePointersRef.current.set(e.pointerId, local);
 
-    // Two-finger pinch zoom / pan
-    if (activePointersRef.current.size === 2) {
+    const vp = viewportRef.current;
+    const currentPlan = planRef.current;
+
+    // Two-or-more finger pinch zoom / pan (prevents a 3rd finger or palm touch from falling through to draw)
+    if (activePointersRef.current.size >= 2) {
+      flushPendingErase(true);
       const pts = Array.from(activePointersRef.current.values());
       const d = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
       const midX = (pts[0].x + pts[1].x) / 2;
       const midY = (pts[0].y + pts[1].y) / 2;
-      pinchOriginRef.current = {
-        dist: Math.max(10, d),
-        midX,
-        midY,
-        zoom: viewport.zoom,
-        worldMid: screenToWorld(midX, midY, viewport),
-      };
+      const worldMid = screenToWorld(midX, midY, vp);
+      pinchOriginRef.current =
+        Number.isFinite(worldMid.x) && Number.isFinite(worldMid.y)
+          ? {
+              dist: Math.max(10, d),
+              midX,
+              midY,
+              zoom: Number.isFinite(vp.zoom) && vp.zoom > 0 ? vp.zoom : 56,
+              worldMid,
+            }
+          : null;
       draftStartRef.current = null;
       panOriginRef.current = null;
-      eraseDraggingRef.current = false;
-      setDraft(null);
+      activeDragRef.current = null;
+      livePlanRef.current = null;
+      draftRef.current = null;
+      joinHintRef.current = null;
+      pointerDownLocalRef.current = null;
+      pointerMovedEnoughRef.current = false;
+      scheduleRender();
       return;
     }
 
@@ -931,43 +1941,113 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
       panOriginRef.current = {
         sx: local.x,
         sy: local.y,
-        offsetX: viewport.offsetX,
-        offsetY: viewport.offsetY,
+        offsetX: vp.offsetX,
+        offsetY: vp.offsetY,
       };
       return;
     }
 
-    const rawWorld = screenToWorld(local.x, local.y, viewport);
+    const rawWorld = screenToWorld(local.x, local.y, vp);
+    if (!Number.isFinite(rawWorld.x) || !Number.isFinite(rawWorld.y)) return;
 
     if (tool === 'erase') {
       eraseDraggingRef.current = true;
-      eraseBatchPushedRef.current = false;
+      eraseSnapshotRef.current = currentPlan;
+      eraseLastWorldRef.current = rawWorld;
       eraseCountRef.current = 0;
-      setEraserCursor(local);
+      eraseTouchedWallsRef.current = false;
+      livePlanRef.current = currentPlan;
+      eraserCursorRef.current = local;
       setSelection(null);
-      eraseAtPoint(rawWorld);
+      eraseAlongSegment(rawWorld, rawWorld);
+      scheduleRender();
       return;
     }
 
-    const snapHit = findSnapPoint(rawWorld, plan, viewport.zoom, snapSettings, {
-      fromPoint: chainMode ? chainAnchor : null,
-    });
-    const worldPt = snapHit ? snapHit.point : { x: roundCad(rawWorld.x), y: roundCad(rawWorld.y) };
-    setSnap(snapHit);
-
     if (tool === 'select') {
-      const hit = hitTestPlan(rawWorld, plan, 'all');
+      // 1. Check grip handles of currently selected element first
+      const curSel = selectionRef.current;
+      const hitHandle = hitTestSelectionHandle(local, currentPlan, curSel, vp, 22);
+      if (curSel && hitHandle) {
+        const isWall = curSel.kind === 'wall';
+        const origWall = isWall ? currentPlan.walls.find((w) => w.id === curSel.id) : undefined;
+        const detach = e.altKey;
+        const linkedStart =
+          origWall && !detach
+            ? findLinkedWallEndpoints(currentPlan.walls, { x: origWall.x1, y: origWall.y1 }, origWall.id)
+            : [];
+        const linkedEnd =
+          origWall && !detach
+            ? findLinkedWallEndpoints(currentPlan.walls, { x: origWall.x2, y: origWall.y2 }, origWall.id)
+            : [];
+        const excludeWallIds = new Set<string>();
+        if (origWall) excludeWallIds.add(origWall.id);
+        for (const l of [...linkedStart, ...linkedEnd]) excludeWallIds.add(l.wallId);
+        activeDragRef.current = {
+          selection: curSel,
+          handle: hitHandle,
+          startLocal: local,
+          startWorld: rawWorld,
+          basePlan: currentPlan,
+          activated: true,
+          dirty: false,
+          linkedStart,
+          linkedEnd,
+          excludeWallIds,
+        };
+        scheduleRender();
+        return;
+      }
+
+      // 2. Otherwise select hit element & arm pending body drag (activates after >4px move)
+      const hit = hitTestPlan(rawWorld, currentPlan, 'all');
       setSelection(hit);
-      if (!hit) {
+      if (hit) {
+        const bodyHandle = defaultBodyHandle(hit);
+        if (bodyHandle) {
+          const origWall = hit.kind === 'wall' ? currentPlan.walls.find((w) => w.id === hit.id) : undefined;
+          const linkedStart = origWall
+            ? findLinkedWallEndpoints(currentPlan.walls, { x: origWall.x1, y: origWall.y1 }, origWall.id)
+            : [];
+          const linkedEnd = origWall
+            ? findLinkedWallEndpoints(currentPlan.walls, { x: origWall.x2, y: origWall.y2 }, origWall.id)
+            : [];
+          const excludeWallIds = new Set<string>();
+          if (origWall) excludeWallIds.add(origWall.id);
+          for (const l of [...linkedStart, ...linkedEnd]) excludeWallIds.add(l.wallId);
+          activeDragRef.current = {
+            selection: hit,
+            handle: bodyHandle,
+            startLocal: local,
+            startWorld: rawWorld,
+            basePlan: currentPlan,
+            activated: false,
+            dirty: false,
+            linkedStart,
+            linkedEnd,
+            excludeWallIds,
+          };
+        }
+      } else {
         panOriginRef.current = {
           sx: local.x,
           sy: local.y,
-          offsetX: viewport.offsetX,
-          offsetY: viewport.offsetY,
+          offsetX: vp.offsetX,
+          offsetY: vp.offsetY,
         };
       }
+      scheduleRender();
       return;
     }
+
+    const preferWalls = tool === 'wall' || (tool === 'rect' && rectAsWalls);
+    const snapHit = findSnapPoint(rawWorld, currentPlan, vp.zoom, snapSettings, {
+      fromPoint: chainMode ? chainAnchorRef.current : null,
+      preferWallEdges: preferWalls,
+      snapIndex: buildSnapIndex(currentPlan),
+    });
+    const worldPt = snapHit ? snapHit.point : { x: roundCad(rawWorld.x), y: roundCad(rawWorld.y) };
+    snapRef.current = snapHit;
 
     if (tool === 'column') {
       const newCol: CadColumn = {
@@ -976,13 +2056,13 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
         y: worldPt.y,
         width: colWidth,
         depth: colDepth,
-        height: getFloorHeight(activeFloor),
+        height: getFloorHeight(activeFloorRef.current),
         rotationDeg: colRotation,
         color: '#f87171',
         lineWeight: 2,
-        label: `عمود C${plan.columns.length + 1}`,
+        label: `عمود C${currentPlan.columns.length + 1}`,
       };
-      commitPlan({ ...plan, columns: [...plan.columns, newCol] });
+      commitPlan({ ...currentPlan, columns: [...currentPlan.columns, newCol] });
       setSelection({ kind: 'column', id: newCol.id });
       onNotify(
         `تم وضع ${newCol.label} (${Math.round(colWidth * 100)}×${Math.round(colDepth * 100)} سم)`
@@ -1000,12 +2080,13 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
         ...placement.opening,
         id: createCadId('op'),
       };
-      const nextWalls = plan.walls.map((w) =>
+      const nextWalls = currentPlan.walls.map((w) =>
         w.id === placement.wall.id ? { ...w, openings: [...w.openings, newOp] } : w
       );
-      commitPlan({ ...plan, walls: nextWalls });
+      commitPlan({ ...currentPlan, walls: nextWalls });
       setSelection({ kind: 'opening', wallId: placement.wall.id, id: newOp.id });
-      setOpeningPreview(null);
+      openingPreviewRef.current = null;
+      scheduleRender();
       onNotify(
         `تمت إضافة ${getCadOpeningLabel(newOp.kind, newOp.subtype)} — ${getCadOpeningStyleLabel(
           newOp.kind,
@@ -1016,127 +2097,208 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
     }
 
     if (tool === 'room') {
-      const existing = plan.rooms.find((r) => pointInPolygon(rawWorld, r.polygon));
+      const existing = currentPlan.rooms.find((r) => pointInPolygon(rawWorld, r.polygon));
       if (existing) {
         setSelection({ kind: 'room', id: existing.id });
         setTool('select');
         return;
       }
-      const cand = detectEnclosedRoomAtPoint(rawWorld, plan.walls);
+      const cand = detectEnclosedRoomAtPoint(rawWorld, currentPlan.walls);
       if (!cand) {
         onNotify('يرجى إغلاق الحيز بالجدران أولاً أو التأكد من تلاقي الزوايا');
         return;
       }
-      setPendingRoom({ candidate: cand, code: nextRoomCode(plan.rooms) });
+      setSuggestedRoom(null);
+      setPendingRoom({ candidate: cand, code: nextRoomCode(currentPlan.rooms) });
       return;
     }
 
     // Wall / Sketch / Dimension / Rectangle / Circle drag start
+    pointerDownLocalRef.current = local;
+    pointerMovedEnoughRef.current = false;
+    typedLengthRef.current = '';
     draftStartRef.current = worldPt;
-    setDraft({
+    draftSnapKindRef.current = null;
+    draftRef.current = {
       kind: tool,
       start: worldPt,
       end: worldPt,
       thickness: wallThickness,
       filled: shapeFilled,
+      asWalls: tool === 'rect' && rectAsWalls,
       color: strokeColor,
       lineWeight,
-    });
+    };
+    scheduleRender();
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const local = getLocalPoint(e.clientX, e.clientY);
+    if (!Number.isFinite(local.x) || !Number.isFinite(local.y)) return;
     if (activePointersRef.current.has(e.pointerId)) {
       activePointersRef.current.set(e.pointerId, local);
     }
 
-    if (activePointersRef.current.size === 2 && pinchOriginRef.current) {
-      const pts = Array.from(activePointersRef.current.values());
-      const d = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-      const midX = (pts[0].x + pts[1].x) / 2;
-      const midY = (pts[0].y + pts[1].y) / 2;
-      const scale = d / pinchOriginRef.current.dist;
-      const nextZoom = Math.max(14, Math.min(260, pinchOriginRef.current.zoom * scale));
-      const wm = pinchOriginRef.current.worldMid;
-      setViewport({
-        zoom: nextZoom,
-        offsetX: midX - wm.x * nextZoom,
-        offsetY: midY + wm.y * nextZoom,
-      });
+    if (activePointersRef.current.size >= 2) {
+      if (pinchOriginRef.current) {
+        const pts = Array.from(activePointersRef.current.values());
+        const d = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const midX = (pts[0].x + pts[1].x) / 2;
+        const midY = (pts[0].y + pts[1].y) / 2;
+        const scale = d / Math.max(10, pinchOriginRef.current.dist);
+        const nextZoom = Math.max(14, Math.min(260, pinchOriginRef.current.zoom * scale));
+        const wm = pinchOriginRef.current.worldMid;
+        const nextOffsetX = midX - wm.x * nextZoom;
+        const nextOffsetY = midY + wm.y * nextZoom;
+        if (Number.isFinite(nextZoom) && Number.isFinite(nextOffsetX) && Number.isFinite(nextOffsetY)) {
+          viewportRef.current = { zoom: nextZoom, offsetX: nextOffsetX, offsetY: nextOffsetY };
+          scheduleRender();
+        }
+      }
       return;
     }
 
     if (panOriginRef.current) {
-      setViewport((prev) => ({
-        ...prev,
-        offsetX: panOriginRef.current!.offsetX + (local.x - panOriginRef.current!.sx),
-        offsetY: panOriginRef.current!.offsetY + (local.y - panOriginRef.current!.sy),
-      }));
+      const nextOffsetX = panOriginRef.current.offsetX + (local.x - panOriginRef.current.sx);
+      const nextOffsetY = panOriginRef.current.offsetY + (local.y - panOriginRef.current.sy);
+      if (Number.isFinite(nextOffsetX) && Number.isFinite(nextOffsetY)) {
+        viewportRef.current = { ...viewportRef.current, offsetX: nextOffsetX, offsetY: nextOffsetY };
+        scheduleRender();
+      }
       return;
     }
 
-    const rawWorld = screenToWorld(local.x, local.y, viewport);
+    const vp = viewportRef.current;
+    const rawWorld = screenToWorld(local.x, local.y, vp);
+    if (!Number.isFinite(rawWorld.x) || !Number.isFinite(rawWorld.y)) return;
+    const currentPlan = planRef.current;
 
     if (tool === 'erase') {
-      setEraserCursor(local);
+      eraserCursorRef.current = local;
       if (eraseDraggingRef.current) {
-        eraseAtPoint(rawWorld);
+        const last = eraseLastWorldRef.current ?? rawWorld;
+        eraseAlongSegment(last, rawWorld);
+        eraseLastWorldRef.current = rawWorld;
       } else {
-        setEraseHover(hitTestPlan(rawWorld, plan, eraseFilter, eraserSizePx));
+        eraseHoverRef.current = hitTestPlan(rawWorld, currentPlan, eraseFilter, eraserSizePxRef.current);
+      }
+      scheduleRender();
+      return;
+    }
+
+    // Active direct drag in select mode
+    if (tool === 'select') {
+      const session = activeDragRef.current;
+      if (session) {
+        if (!session.activated) {
+          if (Math.hypot(local.x - session.startLocal.x, local.y - session.startLocal.y) >= 5) {
+            session.activated = true;
+          } else {
+            return;
+          }
+        }
+        updateActiveDrag(session, rawWorld);
+        return;
+      }
+      if (e.pointerType === 'mouse' && selectionRef.current) {
+        const hh = hitTestSelectionHandle(local, currentPlan, selectionRef.current, vp, 20);
+        if (hh !== hoverHandleRef.current) {
+          hoverHandleRef.current = hh;
+          scheduleRender();
+        }
       }
       return;
     }
 
     if (tool === 'opening') {
-      setOpeningPreview(computeOpeningPlacement(rawWorld));
-      if (snap !== null) setSnap(null);
+      openingPreviewRef.current = computeOpeningPlacement(rawWorld);
+      snapRef.current = null;
+      joinHintRef.current = null;
+      scheduleRender();
       return;
     }
 
+    if (pointerDownLocalRef.current && !pointerMovedEnoughRef.current) {
+      if (Math.hypot(local.x - pointerDownLocalRef.current.x, local.y - pointerDownLocalRef.current.y) > 6) {
+        pointerMovedEnoughRef.current = true;
+      }
+    }
+
+    const preferWalls = tool === 'wall' || (tool === 'rect' && rectAsWalls);
+
     if (draftStartRef.current && (tool === 'rect' || tool === 'circle')) {
-      const snapHit = findSnapPoint(rawWorld, plan, viewport.zoom, snapSettings, {
+      const snapHit = findSnapPoint(rawWorld, currentPlan, vp.zoom, snapSettings, {
         fromPoint: draftStartRef.current,
+        preferWallEdges: tool === 'rect' && rectAsWalls,
+        snapIndex: buildSnapIndex(currentPlan),
       });
       const endPt = snapHit ? snapHit.point : { x: roundCad(rawWorld.x), y: roundCad(rawWorld.y) };
-      setSnap(snapHit);
-      setDraft({
+      snapRef.current = snapHit;
+      joinHintRef.current =
+        tool === 'rect' && rectAsWalls && autoMergeWallsRef.current
+          ? detectWallJoinHint(endPt, currentPlan.walls, { thickness: wallThickness })
+          : null;
+      draftRef.current = {
         kind: tool,
         start: draftStartRef.current,
         end: endPt,
+        thickness: wallThickness,
         filled: shapeFilled,
+        asWalls: tool === 'rect' && rectAsWalls,
         color: strokeColor,
         lineWeight,
-      });
+      };
+      scheduleRender();
     } else if (
       draftStartRef.current &&
       (tool === 'wall' || tool === 'sketch' || tool === 'dimension')
     ) {
-      const { endPt, snapHit } = resolveSegmentEnd(draftStartRef.current, rawWorld);
-      setSnap(snapHit);
-      setDraft({
+      const { endPt, snapHit } = resolveSegmentEnd(draftStartRef.current, rawWorld, tool === 'wall');
+      snapRef.current = snapHit;
+      draftSnapKindRef.current = snapHit?.kind ?? null;
+      joinHintRef.current =
+        tool === 'wall' && autoMergeWallsRef.current
+          ? detectWallJoinHint(endPt, currentPlan.walls, {
+              fromPoint: draftStartRef.current,
+              thickness: wallThickness,
+            })
+          : null;
+      draftRef.current = {
         kind: tool,
         start: draftStartRef.current,
         end: { x: roundCad(endPt.x), y: roundCad(endPt.y) },
         thickness: wallThickness,
         color: strokeColor,
         lineWeight,
-      });
+      };
+      typedLengthRef.current = '';
+      scheduleRender();
     } else if (
       chainMode &&
-      chainAnchor &&
-      e.pointerType === 'mouse' &&
+      chainAnchorRef.current &&
+      e.pointerType !== 'touch' &&
       (tool === 'wall' || tool === 'sketch')
     ) {
-      const { endPt, snapHit } = resolveSegmentEnd(chainAnchor, rawWorld);
-      setSnap(snapHit);
-      setDraft({
+      const anchor = chainAnchorRef.current;
+      const { endPt, snapHit } = resolveSegmentEnd(anchor, rawWorld, tool === 'wall');
+      snapRef.current = snapHit;
+      draftSnapKindRef.current = snapHit?.kind ?? null;
+      joinHintRef.current =
+        tool === 'wall' && autoMergeWallsRef.current
+          ? detectWallJoinHint(endPt, currentPlan.walls, {
+              fromPoint: anchor,
+              thickness: wallThickness,
+            })
+          : null;
+      draftRef.current = {
         kind: tool,
-        start: chainAnchor,
+        start: anchor,
         end: { x: roundCad(endPt.x), y: roundCad(endPt.y) },
         thickness: wallThickness,
         color: strokeColor,
         lineWeight,
-      });
+      };
+      scheduleRender();
     } else if (
       tool === 'wall' ||
       tool === 'column' ||
@@ -1145,44 +2307,136 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
       tool === 'circle' ||
       tool === 'dimension'
     ) {
-      const snapHit = findSnapPoint(rawWorld, plan, viewport.zoom, snapSettings, {
-        fromPoint: chainMode ? chainAnchor : null,
+      const snapHit = findSnapPoint(rawWorld, currentPlan, vp.zoom, snapSettings, {
+        fromPoint: chainMode ? chainAnchorRef.current : null,
+        preferWallEdges: preferWalls,
+        snapIndex: buildSnapIndex(currentPlan),
       });
-      setSnap(snapHit);
-    } else if (snap !== null) {
-      setSnap(null);
+      snapRef.current = snapHit;
+      const previewPt = snapHit ? snapHit.point : rawWorld;
+      columnPreviewRef.current =
+        tool === 'column'
+          ? { x: previewPt.x, y: previewPt.y, width: colWidth, depth: colDepth, rotationDeg: colRotation }
+          : null;
+      joinHintRef.current =
+        tool === 'wall' && autoMergeWallsRef.current
+          ? detectWallJoinHint(previewPt, currentPlan.walls, { thickness: wallThickness })
+          : null;
+      scheduleRender();
+    } else {
+      if (snapRef.current || columnPreviewRef.current || joinHintRef.current) {
+        snapRef.current = null;
+        columnPreviewRef.current = null;
+        joinHintRef.current = null;
+        scheduleRender();
+      }
     }
   };
 
-  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const handlePointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    safeReleasePointerCapture(e.currentTarget, e.pointerId);
     activePointersRef.current.delete(e.pointerId);
     if (activePointersRef.current.size < 2) {
       pinchOriginRef.current = null;
     }
-    if (panOriginRef.current) {
+    panOriginRef.current = null;
+    pointerDownLocalRef.current = null;
+    pointerMovedEnoughRef.current = false;
+    flushPendingErase(true);
+    clearTransientOverlays();
+    scheduleRender();
+  };
+
+  const handleLostPointerCapture = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.delete(e.pointerId);
+      if (activePointersRef.current.size < 2) {
+        pinchOriginRef.current = null;
+      }
+      if (activePointersRef.current.size === 0) {
+        panOriginRef.current = null;
+      }
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    safeReleasePointerCapture(e.currentTarget, e.pointerId);
+    const wasPinching = pinchOriginRef.current !== null || activePointersRef.current.size >= 2;
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchOriginRef.current = null;
+    }
+    if (wasPinching) {
       panOriginRef.current = null;
+      scheduleRender();
       return;
     }
-    if (eraseDraggingRef.current) {
-      eraseDraggingRef.current = false;
-      eraseBatchPushedRef.current = false;
-      if (e.pointerType === 'touch') setEraserCursor(null);
-      const count = eraseCountRef.current;
-      eraseCountRef.current = 0;
-      if (count > 1) {
-        onNotify(`تم مسح ${count} عناصر (يمكنك التراجع بنقرة واحدة)`);
-      }
+    if (panOriginRef.current) {
+      panOriginRef.current = null;
+      scheduleRender();
       return;
     }
 
-    if (draftStartRef.current && draft) {
+    // Flush batched swept erase once
+    if (flushPendingErase(e.pointerType === 'touch')) {
+      scheduleRender();
+      return;
+    }
+
+    // Commit direct drag session once (with auto-merge & room sync for walls)
+    if (activeDragRef.current) {
+      const session = activeDragRef.current;
+      activeDragRef.current = null;
+      const draggedPlan = livePlanRef.current;
+      livePlanRef.current = null;
+      snapRef.current = null;
+      joinHintRef.current = null;
+
+      if (session.dirty && draggedPlan) {
+        if (session.selection.kind === 'wall') {
+          const activeIds = [
+            session.selection.id,
+            ...session.linkedStart.map((l) => l.wallId),
+            ...session.linkedEnd.map((l) => l.wallId),
+          ];
+          const { nextPlan, mergedCount, resolvedWallId } = applyWallsAndSync(
+            draggedPlan,
+            draggedPlan.walls,
+            activeIds,
+            { checkNewRoom: true, selectedWallId: session.selection.id }
+          );
+          commitPlan(nextPlan);
+          if (resolvedWallId && nextPlan.walls.some((w) => w.id === resolvedWallId)) {
+            setSelection({ kind: 'wall', id: resolvedWallId });
+          } else {
+            setSelection(null);
+          }
+          if (mergedCount > 0) onNotify('تم دمج الجدران المتصلة تلقائياً');
+        } else {
+          commitPlan(draggedPlan);
+        }
+      }
+      scheduleRender();
+      return;
+    }
+
+    if (draftStartRef.current && draftRef.current) {
       let start = draftStartRef.current;
-      let end = draft.end;
-      const kind = draft.kind;
+      let end = draftRef.current.end;
+      const kind = draftRef.current.kind;
+      const moved = pointerMovedEnoughRef.current;
+      const snapKind = draftSnapKindRef.current;
       let len = dist(start, end);
       draftStartRef.current = null;
-      setDraft(null);
-      setSnap(null);
+      pointerDownLocalRef.current = null;
+      pointerMovedEnoughRef.current = false;
+      draftRef.current = null;
+      draftSnapKindRef.current = null;
+      snapRef.current = null;
+      joinHintRef.current = null;
+      typedLengthRef.current = '';
+
+      const currentPlan = planRef.current;
 
       if (kind === 'rect') {
         const rx = roundCad(Math.min(start.x, end.x));
@@ -1191,7 +2445,7 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
         const rh = roundCad2(Math.abs(end.y - start.y));
         if (rw >= 0.05 && rh >= 0.05) {
           if (rectAsWalls) {
-            const h = getFloorHeight(activeFloor);
+            const h = getFloorHeight(activeFloorRef.current);
             const mk = (x1: number, y1: number, x2: number, y2: number): CadWall => ({
               id: createCadId('wall'),
               x1,
@@ -1212,10 +2466,19 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
               mk(roundCad(rx + rw), roundCad(ry + rh), rx, roundCad(ry + rh)),
               mk(rx, roundCad(ry + rh), rx, ry),
             ];
-            const nextPlan: CadFloorPlan = { ...plan, walls: [...plan.walls, ...newWalls] };
+            const { nextPlan, mergedCount, resolvedWallId } = applyWallsAndSync(
+              currentPlan,
+              [...currentPlan.walls, ...newWalls],
+              newWalls.map((w) => w.id),
+              { checkNewRoom: true, selectedWallId: newWalls[0].id }
+            );
             commitPlan(nextPlan);
-            setSelection({ kind: 'wall', id: newWalls[0].id });
-            maybePromptNewlyClosedRoom(nextPlan);
+            if (resolvedWallId && nextPlan.walls.some((w) => w.id === resolvedWallId)) {
+              setSelection({ kind: 'wall', id: resolvedWallId });
+            }
+            if (mergedCount > 0) {
+              onNotify(`تم رسم الغرفة ودمج ${mergedCount} جدار مشترك تلقائياً`);
+            }
           } else {
             const newRect: CadRectangle = {
               id: createCadId('rect'),
@@ -1227,10 +2490,11 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
               lineWeight,
               filled: shapeFilled,
             };
-            commitPlan({ ...plan, rectangles: [...(plan.rectangles ?? []), newRect] });
+            commitPlan({ ...currentPlan, rectangles: [...(currentPlan.rectangles ?? []), newRect] });
             setSelection({ kind: 'rect', id: newRect.id });
           }
         }
+        scheduleRender();
         return;
       }
 
@@ -1246,24 +2510,48 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
             lineWeight,
             filled: shapeFilled,
           };
-          commitPlan({ ...plan, circles: [...(plan.circles ?? []), newCircle] });
+          commitPlan({ ...currentPlan, circles: [...(currentPlan.circles ?? []), newCircle] });
           setSelection({ kind: 'circle', id: newCircle.id });
         }
+        scheduleRender();
         return;
       }
 
-      // In chain mode, a quick tap extends directly from the active chain anchor
-      if (len < 0.15 && chainMode && chainAnchor && (kind === 'wall' || kind === 'sketch')) {
+      // Tap-to-tap support in chain mode (start chain on first tap, extend on next tap, end on tapping anchor)
+      let resolvedSnapKind = snapKind;
+      if ((!moved || len < 0.12) && chainMode && (kind === 'wall' || kind === 'sketch')) {
+        const anchor = chainAnchorRef.current;
+        if (!anchor) {
+          setChainAnchor(start);
+          chainLoopStartRef.current = start;
+          scheduleRender();
+          return;
+        }
+        if (dist(start, anchor) < 0.12) {
+          setChainAnchor(null);
+          chainLoopStartRef.current = null;
+          scheduleRender();
+          return;
+        }
         const local = getLocalPoint(e.clientX, e.clientY);
-        const rawWorld = screenToWorld(local.x, local.y, viewport);
-        const { endPt } = resolveSegmentEnd(chainAnchor, rawWorld);
-        start = chainAnchor;
+        const rawWorld = screenToWorld(local.x, local.y, viewportRef.current);
+        const { endPt, snapHit } = resolveSegmentEnd(anchor, rawWorld, kind === 'wall');
+        start = anchor;
         end = endPt;
         len = dist(start, end);
+        resolvedSnapKind = snapHit?.kind ?? null;
       }
 
-      if (len >= 0.15) {
-        if (autoNumericInput) {
+      const snappedToObject =
+        resolvedSnapKind === 'endpoint' ||
+        resolvedSnapKind === 'midpoint' ||
+        resolvedSnapKind === 'intersection' ||
+        resolvedSnapKind === 'perpendicular' ||
+        resolvedSnapKind === 'center' ||
+        resolvedSnapKind === 'nearest';
+
+      if (len >= 0.12) {
+        if (autoNumericInput && !snappedToObject) {
           setPendingLength({
             mode: kind,
             start,
@@ -1275,37 +2563,30 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
           finalizeSegment(kind, start, end);
         }
       }
+      scheduleRender();
     }
-  };
-
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
-    const local = getLocalPoint(e.clientX, e.clientY);
-    const before = screenToWorld(local.x, local.y, viewport);
-    const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    const nextZoom = Math.max(14, Math.min(260, viewport.zoom * factor));
-    setViewport({
-      zoom: nextZoom,
-      offsetX: local.x - before.x * nextZoom,
-      offsetY: local.y + before.y * nextZoom,
-    });
   };
 
   // Zoom controls
   const zoomBy = (factor: number) => {
-    const cx = canvasSize.width / 2;
-    const cy = canvasSize.height / 2;
-    const before = screenToWorld(cx, cy, viewport);
-    const nextZoom = Math.max(14, Math.min(260, viewport.zoom * factor));
-    setViewport({
+    const { width, height } = canvasSizeRef.current;
+    const cx = width / 2;
+    const cy = height / 2;
+    const vp = viewportRef.current;
+    const before = screenToWorld(cx, cy, vp);
+    const nextZoom = Math.max(14, Math.min(260, vp.zoom * factor));
+    viewportRef.current = {
       zoom: nextZoom,
       offsetX: cx - before.x * nextZoom,
       offsetY: cy + before.y * nextZoom,
-    });
+    };
+    scheduleRender();
   };
 
   const handleFit = () => {
-    setViewport(fitViewportToPlan(plan, canvasSize.width, canvasSize.height, 76));
+    const { width, height } = canvasSizeRef.current;
+    viewportRef.current = fitViewportToPlan(planRef.current, width, height, 76);
+    scheduleRender();
   };
 
   // Auto-detect all untagged rooms at once
@@ -1363,11 +2644,58 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
     onNotify('تم مسح جميع المستطيلات والدوائر');
   };
 
+  const handleMergeAllWalls = () => {
+    if (plan.walls.length < 2) return;
+    const { nextPlan, mergedCount, weldedCount, resolvedWallId } = applyWallsAndSync(
+      plan,
+      plan.walls,
+      undefined,
+      {
+        forceMerge: true,
+        checkNewRoom: true,
+        selectedWallId: selection?.kind === 'wall' ? selection.id : undefined,
+      }
+    );
+    if (mergedCount === 0 && weldedCount === 0) {
+      onNotify('جميع الجدران مدمجة والزوايا متصلة بشكل سليم');
+      return;
+    }
+    commitPlan(nextPlan);
+    if (selection?.kind === 'wall') {
+      if (resolvedWallId && nextPlan.walls.some((w) => w.id === resolvedWallId)) {
+        setSelection({ kind: 'wall', id: resolvedWallId });
+      } else {
+        setSelection(null);
+      }
+    }
+    onNotify(
+      mergedCount > 0
+        ? `تم دمج ${mergedCount} جدار${weldedCount > 0 ? ` وتلحيم ${weldedCount} زاوية` : ''}`
+        : `تم تلحيم ${weldedCount} زاوية وتقاطع`
+    );
+  };
+
+  const handleSplitSelectedWall = () => {
+    if (selection?.kind !== 'wall') return;
+    const nextWalls = splitWallAtIntersectionsOrMidpoint(selection.id, plan.walls);
+    if (!nextWalls) {
+      onNotify('الجدار قصير جداً للتقسيم');
+      return;
+    }
+    const { rooms } = syncRoomsToWalls(plan.rooms, nextWalls);
+    commitPlan({ ...plan, walls: nextWalls, rooms });
+    const added = nextWalls.length - plan.walls.length + 1;
+    onNotify(`تم تقسيم الجدار إلى ${added} أجزاء`);
+  };
+
   const handleClearFloor = () => {
     commitPlan(createEmptyCadFloorPlan(plan.includeInBoq !== false));
     setSelection(null);
     setChainAnchor(null);
+    chainLoopStartRef.current = null;
+    setSuggestedRoom(null);
     setConfirmClearFloor(false);
+    clearTransientOverlays();
     onNotify('تم تنظيف رسم الطابق بالكامل (يمكنك التراجع)');
   };
 
@@ -1404,6 +2732,8 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
         copyCad: true,
       });
       updateActiveFloor(() => matched);
+      pastRef.current = [];
+      futureRef.current = [];
       setPast([]);
       setFuture([]);
       setSelection(null);
@@ -1430,38 +2760,103 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
   };
 
   // Exporters
-  const handleExportPng = async (bg: 'dark' | 'light') => {
+  const hasExportableSource = (chosenSource: 'auto' | 'manual' | 'combined'): boolean => {
+    if (!activeFloor) return false;
+    const autoHasRooms = (activeFloor.autoLayout?.roomPlacements?.length ?? 0) > 0;
+    const manualHasGeom =
+      plan.walls.length > 0 ||
+      plan.columns.length > 0 ||
+      plan.rooms.length > 0 ||
+      plan.dimensions.length > 0 ||
+      plan.sketchLines.length > 0 ||
+      (plan.rectangles?.length ?? 0) > 0 ||
+      (plan.circles?.length ?? 0) > 0;
+
+    if (chosenSource === 'auto' && !autoHasRooms) {
+      onNotify('لا توجد غرف موضوعة في التخطيط التلقائي لهذا الطابق');
+      return false;
+    }
+    if (chosenSource === 'manual' && !manualHasGeom) {
+      onNotify('لا توجد عناصر مرسومة في الرسم اليدوي لهذا الطابق');
+      return false;
+    }
+    if (chosenSource === 'combined' && !autoHasRooms && !manualHasGeom) {
+      onNotify('لا توجد رسومات لتصديرها في هذا الطابق');
+      return false;
+    }
+    return true;
+  };
+
+  const handleExportSheet = async (format: SheetExportFormat, req: SheetExportRequest) => {
     if (!activeBlock || !activeFloor) return;
+    if (!hasExportableSource(req.source)) return;
     try {
       setExportBusy(true);
-      await exportCadFloorToPng({
+      const opts = {
         projectName: project.name,
         buildingName: activeBlock.name,
-        floor: activeFloor,
-        background: bg,
+        floor: { ...activeFloor, cadPlan: plan },
+        source: req.source,
+        plotStyle: req.plotStyle,
+        sheetSize: req.sheetSize,
+        scaleMode: req.scaleMode,
+        includePinnedMeasurements: req.includePinnedMeasurements,
+        includeSanitaryFixtures: req.includeSanitaryFixtures,
+        includeRoomSchedule: req.includeRoomSchedule,
         ownerSignature,
-      });
-      onNotify('تم حفظ صورة المخطط بدقة عالية (PNG)');
+      };
+      if (format === 'pdf') {
+        await exportArchitecturalSheetToPdf(opts);
+        onNotify(`تم تصدير اللوحة المعمارية (${req.sheetSize}) بصيغة PDF`);
+      } else if (format === 'svg') {
+        await exportArchitecturalSheetToSvg(opts);
+        onNotify(`تم تصدير المخطط المتجه (${req.sheetSize}) بصيغة SVG`);
+      } else {
+        await exportArchitecturalSheetToPng(opts);
+        onNotify(`تم حفظ اللوحة المعمارية بدقة عالية (${req.sheetSize}) بصيغة PNG`);
+      }
       setExportOpen(false);
     } catch {
-      onNotify('تعذر تصدير الصورة، حاول مرة أخرى');
+      onNotify('تعذر تصدير اللوحة المعمارية، حاول مرة أخرى');
     } finally {
       setExportBusy(false);
     }
   };
 
-  const handleExportDxf = async (unit: DxfUnit) => {
+  const handleExportDxf = async (req: DxfExportRequest) => {
     if (!activeBlock || !activeFloor) return;
+    if (!hasExportableSource(req.source)) return;
     try {
       setExportBusy(true);
-      await exportCadFloorToDxf({
+      const opts = {
         projectName: project.name,
         buildingName: activeBlock.name,
-        floor: activeFloor,
-        unit,
+        floor: { ...activeFloor, cadPlan: plan },
+        unit: req.unit,
+        version: req.version,
+        plotStyle: req.plotStyle,
+        sheetSize: req.sheetSize,
+        scaleMode: req.scaleMode,
+        reshapeArabicForLegacyViewers: req.reshapeArabicForLegacyViewers,
+        includePinnedMeasurements: req.includePinnedMeasurements,
+        includeSanitaryFixtures: req.includeSanitaryFixtures,
+        includeSheetFrame: req.includeSheetFrame,
         ownerSignature,
-      });
-      onNotify(`تم تصدير ملف AutoCAD (.dxf) بوحدة ${unit === 'cm' ? 'السنتيمتر' : 'المتر'}`);
+      };
+      if (req.source === 'auto') {
+        await exportAutoLayoutFloorToDxf(opts);
+      } else if (req.source === 'combined') {
+        await exportCombinedFloorToDxf(opts);
+      } else {
+        await exportCadFloorToDxf(opts);
+      }
+      const sourceLabel =
+        req.source === 'auto'
+          ? 'التخطيط التلقائي'
+          : req.source === 'combined'
+            ? 'المخطط المدمج'
+            : 'الرسم اليدوي';
+      onNotify(`تم تصدير ${sourceLabel} إلى AutoCAD (.dxf) بمقياس 1:1 بوحدة ${req.unit === 'cm' ? 'السنتيمتر' : 'المتر'}`);
       setExportOpen(false);
     } catch {
       onNotify('تعذر تصدير ملف DXF، حاول مرة أخرى');
@@ -1474,6 +2869,11 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
     if (!activeBlock || !activeFloor) return computeCadFloorQuantities('', { id: '', name: '', spaces: [] });
     return computeCadFloorQuantities(activeBlock.name, activeFloor, plan);
   }, [activeBlock, activeFloor, plan]);
+
+  const exportFloor = useMemo(() => {
+    if (!activeFloor) return undefined;
+    return { ...activeFloor, cadPlan: plan };
+  }, [activeFloor, plan]);
 
   // Empty project fallback (no buildings yet)
   if (!activeBlock || !activeFloor) {
@@ -1538,7 +2938,8 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
 
   return (
     <section
-      className="flex h-full min-h-0 flex-col overflow-hidden bg-[#0b0f19]"
+      data-no-edge-back
+      className="flex h-full min-h-0 flex-col overflow-hidden overscroll-none bg-[#0b0f19]"
       dir="rtl"
     >
       {/* Compact Top Building, Floor & Precision Strip */}
@@ -1617,107 +3018,156 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
             )}
           </div>
 
-          {/* Precision & Action icons */}
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={handleUndo}
-              disabled={past.length === 0}
-              aria-label="تراجع"
-              title="تراجع"
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 bg-[#0b0f19] text-slate-200 disabled:opacity-35"
+          {/* Mode Switcher + Precision & Action icons */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div
+              role="tablist"
+              aria-label="وضع الرسم"
+              className="inline-flex h-8 shrink-0 items-center rounded-lg border border-slate-700 bg-[#0b0f19] p-0.5"
             >
-              <Undo2 className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={handleRedo}
-              disabled={future.length === 0}
-              aria-label="إعادة"
-              title="إعادة"
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 bg-[#0b0f19] text-slate-200 disabled:opacity-35"
-            >
-              <Redo2 className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => selectTool(tool === 'erase' ? 'select' : 'erase')}
-              aria-label="محاية"
-              title="المحاية (مسح العناصر بالسحب)"
-              className={`flex h-8 w-8 items-center justify-center rounded-lg border ${
-                tool === 'erase'
-                  ? 'border-rose-400 bg-rose-500/25 text-rose-200'
-                  : 'border-slate-700 bg-[#0b0f19] text-rose-300/85 hover:border-rose-400/60'
-              }`}
-            >
-              <Eraser className="h-3.5 w-3.5" />
-            </button>
-            <div className="inline-flex h-8 shrink-0 items-center">
               <button
                 type="button"
-                onClick={() => setSnapSettings((s) => ({ ...s, enabled: !s.enabled }))}
-                title="تفعيل / إيقاف الالتقاط الذكي (OSNAP)"
-                className={`inline-flex h-8 items-center gap-1 rounded-s-lg border border-e-0 px-2 text-[11px] font-bold ${
-                  snapSettings.enabled
-                    ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
-                    : 'border-slate-700 bg-[#0b0f19] text-slate-400'
+                role="tab"
+                aria-selected={cadMode === 'auto'}
+                onClick={() => setCadMode('auto')}
+                className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                  cadMode === 'auto'
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                <Magnet className="h-3.5 w-3.5" />
-                <span className="font-num text-[10px]">SNAP</span>
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span>التخطيط التلقائي</span>
               </button>
               <button
                 type="button"
-                onClick={() => setOsnapOpen(true)}
-                aria-label="إعدادات OSNAP"
-                title="خيارات الالتقاط الذكي (OSNAP)"
-                className={`inline-flex h-8 w-6 items-center justify-center rounded-e-lg border text-[11px] font-bold ${
-                  snapSettings.enabled
-                    ? 'border-emerald-400/70 bg-emerald-500/12 text-emerald-200 hover:bg-emerald-500/25'
-                    : 'border-slate-700 bg-[#0b0f19] text-slate-400 hover:text-slate-200'
+                role="tab"
+                aria-selected={cadMode === 'manual'}
+                onClick={() => setCadMode('manual')}
+                className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                  cadMode === 'manual'
+                    ? 'bg-cyan-600 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                <ChevronDown className="h-3 w-3" />
+                <Pencil className="h-3 w-3" />
+                <span>الرسم اليدوي</span>
               </button>
             </div>
-            <button
-              type="button"
-              onClick={() =>
-                setPolarStep((cur) => POLAR_CYCLE[(POLAR_CYCLE.indexOf(cur) + 1) % POLAR_CYCLE.length])
-              }
-              title="قفل الزوايا القطبية (Polar: 90° / 45° / 30° / حر)"
-              className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[11px] font-bold ${
-                polarStep > 0
-                  ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-200'
-                  : 'border-slate-700 bg-[#0b0f19] text-slate-400'
-              }`}
-            >
-              <Crosshair className="h-3.5 w-3.5" />
-              <span className="font-num">{polarStep > 0 ? `${polarStep}°` : 'حر'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setBoqOpen(true)}
-              title="كميات الرسم"
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 text-[11px] font-bold text-amber-200"
-            >
-              <ClipboardList className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">الكميات</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setExportOpen(true)}
-              title="تصدير PNG / DXF"
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-400/60 bg-emerald-600 px-2.5 text-[11px] font-bold text-white"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>تصدير</span>
-            </button>
+
+            {cadMode === 'manual' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  disabled={past.length === 0}
+                  aria-label="تراجع"
+                  title="تراجع"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 bg-[#0b0f19] text-slate-200 disabled:opacity-35"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRedo}
+                  disabled={future.length === 0}
+                  aria-label="إعادة"
+                  title="إعادة"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 bg-[#0b0f19] text-slate-200 disabled:opacity-35"
+                >
+                  <Redo2 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selectTool(tool === 'erase' ? 'select' : 'erase')}
+                  aria-label="محاية"
+                  title="المحاية (مسح العناصر بالسحب)"
+                  className={`flex h-8 w-8 items-center justify-center rounded-lg border ${
+                    tool === 'erase'
+                      ? 'border-rose-400 bg-rose-500/25 text-rose-200'
+                      : 'border-slate-700 bg-[#0b0f19] text-rose-300/85 hover:border-rose-400/60'
+                  }`}
+                >
+                  <Eraser className="h-3.5 w-3.5" />
+                </button>
+                <div className="inline-flex h-8 shrink-0 items-center">
+                  <button
+                    type="button"
+                    onClick={() => setSnapSettings((s) => ({ ...s, enabled: !s.enabled }))}
+                    title="تفعيل / إيقاف الالتقاط الذكي (OSNAP)"
+                    className={`inline-flex h-8 items-center gap-1 rounded-s-lg border border-e-0 px-2 text-[11px] font-bold ${
+                      snapSettings.enabled
+                        ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                        : 'border-slate-700 bg-[#0b0f19] text-slate-400'
+                    }`}
+                  >
+                    <Magnet className="h-3.5 w-3.5" />
+                    <span className="font-num text-[10px]">SNAP</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOsnapOpen(true)}
+                    aria-label="إعدادات OSNAP"
+                    title="خيارات الالتقاط الذكي (OSNAP)"
+                    className={`inline-flex h-8 w-6 items-center justify-center rounded-e-lg border text-[11px] font-bold ${
+                      snapSettings.enabled
+                        ? 'border-emerald-400/70 bg-emerald-500/12 text-emerald-200 hover:bg-emerald-500/25'
+                        : 'border-slate-700 bg-[#0b0f19] text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <ChevronDown className="h-3 w-3" />
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPolarStep((cur) => POLAR_CYCLE[(POLAR_CYCLE.indexOf(cur) + 1) % POLAR_CYCLE.length])
+                  }
+                  title="قفل الزوايا القطبية (Polar: 90° / 45° / 30° / حر)"
+                  className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[11px] font-bold ${
+                    polarStep > 0
+                      ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-200'
+                      : 'border-slate-700 bg-[#0b0f19] text-slate-400'
+                  }`}
+                >
+                  <Crosshair className="h-3.5 w-3.5" />
+                  <span className="font-num">{polarStep > 0 ? `${polarStep}°` : 'حر'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBoqOpen(true)}
+                  title="كميات الرسم"
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 text-[11px] font-bold text-amber-200"
+                >
+                  <ClipboardList className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">الكميات</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExportOpen(true)}
+                  title="تصدير PNG / DXF"
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-400/60 bg-emerald-600 px-2.5 text-[11px] font-bold text-white"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>تصدير</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setExportOpen(true)}
+                title="تصدير AutoCAD DXF / Excel"
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-400/60 bg-emerald-600 px-2.5 text-[11px] font-bold text-white whitespace-nowrap"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>تصدير</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenQuickMeasure}
               title="القياس الحر"
-              className="hidden sm:inline-flex h-8 items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 text-[11px] font-bold text-cyan-200"
+              className="hidden sm:inline-flex h-8 items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 text-[11px] font-bold text-cyan-200 whitespace-nowrap"
             >
               <Ruler className="h-3.5 w-3.5" />
               <span>القياس الحر</span>
@@ -1770,18 +3220,14 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
           </button>
           <label className="ms-auto inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-slate-800 bg-[#0b0f19] px-2 text-[11px] font-semibold text-slate-300">
             <span>ع:</span>
-            <input
-              type="text"
-              inputMode="decimal"
-              dir="ltr"
-              aria-label="ارتفاع الطابق بالمتر"
-              value={String(getFloorHeight(activeFloor))}
-              onChange={(e) => {
-                const v = parseFloat(e.target.value.replace(/[^0-9.,]/g, '').replace(',', '.'));
-                if (Number.isFinite(v) && v >= 0.5 && v <= 25) {
-                  updateActiveFloor((fl) => markFloorModified({ ...fl, height: roundCad2(v) }));
-                }
-              }}
+            <NumericInlineInput
+              ariaLabel="ارتفاع الطابق بالمتر"
+              value={getFloorHeight(activeFloor)}
+              min={0.5}
+              max={25}
+              onCommit={(v) =>
+                updateActiveFloor((fl) => markFloorModified({ ...fl, height: roundCad2(v) }))
+              }
               className="font-num w-10 bg-transparent text-center font-bold text-emerald-300 tabular-nums outline-none"
             />
             <span className="text-slate-500">م</span>
@@ -1793,33 +3239,50 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
             <span className={activeFloor.matchInfo?.isModified ? 'text-amber-300' : 'text-emerald-300'}>
               {matchLabel}
             </span>
-            <span className="font-num text-slate-400 tabular-nums">
-              {boqSummary.wallCount} جدار · {boqSummary.columnCount} عمود · {boqSummary.openingCount} فتحة · {boqSummary.roomCount} فراغ
-            </span>
+            {cadMode === 'manual' && (
+              <span className="font-num text-slate-400 tabular-nums">
+                {boqSummary.wallCount} جدار · {boqSummary.columnCount} عمود · {boqSummary.openingCount} فتحة · {boqSummary.roomCount} فراغ
+              </span>
+            )}
           </div>
         )}
       </div>
 
-      {/* Main Interactive Canvas */}
-      <div ref={containerRef} className="relative flex-1 min-h-[260px] overflow-hidden">
+      {cadMode === 'auto' ? (
+        <AutoLayoutView
+          blockName={activeBlock.name}
+          floor={activeFloor}
+          onCommitFloorState={handleCommitAutoLayoutFloor}
+          onExportExcel={onExportExcel}
+          onOpenExport={() => setExportOpen(true)}
+          onNotify={onNotify}
+        />
+      ) : (
+        <>
+          {/* Main Interactive Canvas */}
+          <div ref={containerRef} className="relative flex-1 min-h-0 overflow-hidden overscroll-none">
         <canvas
           ref={canvasRef}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
+          onLostPointerCapture={handleLostPointerCapture}
           onPointerLeave={() => {
             if (!eraseDraggingRef.current) {
-              setEraseHover(null);
-              setEraserCursor(null);
+              eraseHoverRef.current = null;
+              eraserCursorRef.current = null;
             }
-            setOpeningPreview(null);
-            if (!draftStartRef.current) {
-              setSnap(null);
-              if (chainMode && chainAnchor) setDraft(null);
+            openingPreviewRef.current = null;
+            columnPreviewRef.current = null;
+            hoverHandleRef.current = null;
+            if (!draftStartRef.current && !activeDragRef.current) {
+              snapRef.current = null;
+              joinHintRef.current = null;
+              if (chainMode && chainAnchorRef.current) draftRef.current = null;
             }
+            scheduleRender();
           }}
-          onWheel={handleWheel}
           onContextMenu={(e) => e.preventDefault()}
           className={`block h-full w-full touch-none select-none ${
             tool === 'pan'
@@ -1834,7 +3297,7 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
         {!hasAnyGeometry && (
           <div className="pointer-events-none absolute inset-x-4 top-1/2 -translate-y-1/2 flex justify-center">
             <div className="rounded-2xl border border-slate-800 bg-[#111827]/85 px-4 py-3 text-center text-xs font-semibold text-slate-300 backdrop-blur-xs">
-              اسحب بإصبعك لتحديد اتجاه أول جدار — ستظهر نافذة إدخال الطول الدقيق فوراً
+              اسحب أو انقر نقطتين لرسم جدار متّصل — تندمج الزوايا والتقاطعات تلقائياً
             </div>
           </div>
         )}
@@ -1869,6 +3332,30 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                         {Math.round(t * 100)}
                       </button>
                     ))}
+                    <div className="mx-0.5 h-5 w-px bg-slate-700 shrink-0" />
+                    <button
+                      type="button"
+                      onClick={() => setAutoMergeWalls((v) => !v)}
+                      title="دمج الجدران المتصلة وتلحيم الزوايا والتقاطعات تلقائياً"
+                      className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2 text-[10px] font-bold whitespace-nowrap ${
+                        autoMergeWalls
+                          ? 'border-emerald-400/75 bg-emerald-500/20 text-emerald-200'
+                          : 'border-slate-700 bg-[#0b0f19] text-slate-400'
+                      }`}
+                    >
+                      <Merge className="h-3 w-3" />
+                      <span>دمج تلقائي</span>
+                    </button>
+                    {plan.walls.length >= 2 && (
+                      <button
+                        type="button"
+                        onClick={handleMergeAllWalls}
+                        title="تنظيف ودمج جميع الجدران المتصلة في الطابق"
+                        className="h-7 shrink-0 rounded-lg border border-cyan-500/40 bg-cyan-500/12 px-2 text-[10px] font-bold text-cyan-200 whitespace-nowrap"
+                      >
+                        دمج الكل
+                      </button>
+                    )}
                   </>
                 )}
 
@@ -2008,44 +3495,35 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                       </select>
                       <label className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-1.5 text-[10px] text-slate-300">
                         <span>عرض</span>
-                        <input
-                          type="number"
-                          step="0.05"
-                          min="0.3"
-                          max="6"
+                        <NumericInlineInput
                           value={openingWidth}
-                          onChange={(e) =>
-                            setOpeningWidth(Math.max(0.3, parseFloat(e.target.value) || 0.9))
-                          }
+                          min={0.3}
+                          max={6}
+                          ariaLabel="عرض الفتحة الجديدة"
+                          onCommit={(v) => setOpeningWidth(roundCad2(v))}
                           className="font-num w-11 bg-transparent text-center font-bold text-cyan-300 outline-none"
                         />
                       </label>
                       <label className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-1.5 text-[10px] text-slate-300">
                         <span>ارتفاع</span>
-                        <input
-                          type="number"
-                          step="0.05"
-                          min="0.3"
-                          max="4"
+                        <NumericInlineInput
                           value={openingHeight}
-                          onChange={(e) =>
-                            setOpeningHeight(Math.max(0.3, parseFloat(e.target.value) || 1.2))
-                          }
+                          min={0.3}
+                          max={4}
+                          ariaLabel="ارتفاع الفتحة الجديدة"
+                          onCommit={(v) => setOpeningHeight(roundCad2(v))}
                           className="font-num w-11 bg-transparent text-center font-bold text-cyan-300 outline-none"
                         />
                       </label>
                       {openingKind === 'window' && (
                         <label className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-1.5 text-[10px] text-slate-300">
                           <span>جلسة</span>
-                          <input
-                            type="number"
-                            step="0.05"
-                            min="0"
-                            max="2.5"
+                          <NumericInlineInput
                             value={openingSill}
-                            onChange={(e) =>
-                              setOpeningSill(Math.max(0, parseFloat(e.target.value) || 0))
-                            }
+                            min={0}
+                            max={2.5}
+                            ariaLabel="ارتفاع جلسة النافذة"
+                            onCommit={(v) => setOpeningSill(roundCad2(v))}
                             className="font-num w-10 bg-transparent text-center font-bold text-cyan-300 outline-none"
                           />
                         </label>
@@ -2117,7 +3595,8 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                         type="button"
                         onClick={() => {
                           setEraseFilter(f.id);
-                          setEraseHover(null);
+                          eraseHoverRef.current = null;
+                          scheduleRender();
                         }}
                         className={`h-7 shrink-0 rounded-lg border px-2 text-[10.5px] font-bold whitespace-nowrap ${
                           eraseFilter === f.id
@@ -2310,7 +3789,12 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                           onClick={() => {
                             setChainMode((v) => {
                               const next = !v;
-                              if (!next) setChainAnchor(null);
+                              if (!next) {
+                                setChainAnchor(null);
+                                chainLoopStartRef.current = null;
+                                draftRef.current = null;
+                                scheduleRender();
+                              }
                               return next;
                             });
                           }}
@@ -2329,7 +3813,9 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                             type="button"
                             onClick={() => {
                               setChainAnchor(null);
-                              setDraft(null);
+                              chainLoopStartRef.current = null;
+                              draftRef.current = null;
+                              scheduleRender();
                             }}
                             className="h-7 shrink-0 rounded-lg border border-amber-400/70 bg-amber-500/20 px-2 text-[10px] font-bold text-amber-200 whitespace-nowrap"
                           >
@@ -2345,6 +3831,7 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setAutoNumericInput((v) => !v)}
+                    title="فتح لوحة الأرقام تلقائياً بعد كل جدار أو خط غير ملتقط بزاوية"
                     className={`h-7 shrink-0 rounded-lg border px-2 text-[10px] font-bold whitespace-nowrap ${
                       autoNumericInput
                         ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
@@ -2358,7 +3845,7 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                 {(tool === 'select' || tool === 'pan') && (
                   <span className="text-[11px] font-semibold text-slate-300 px-1 whitespace-nowrap">
                     {tool === 'select'
-                      ? 'انقر على أي عنصر لتعديله أو حذفه'
+                      ? 'انقر لتحديد أي عنصر — اسحب النقاط لتعديل الجدار أو حرّك الفتحات مباشرة'
                       : 'اسحب للتحريك — استخدم إصبعين للتكبير والتصغير'}
                   </span>
                 )}
@@ -2418,50 +3905,156 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
           </button>
         </div>
 
+        {/* Non-blocking Quick-Tag Banner when a newly enclosed room is detected */}
+        {suggestedRoom && (
+          <div
+            className={`absolute right-2.5 left-14 max-w-lg rounded-2xl border border-cyan-400/55 bg-[#0f172a]/95 px-2.5 py-2 shadow-2xl backdrop-blur-xs space-y-1.5 ${
+              selection ? 'bottom-[68px]' : 'bottom-3'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Sparkles className="h-3.5 w-3.5 text-cyan-300 shrink-0" />
+                <span className="font-bold text-slate-100 truncate">
+                  فراغ مغلق ({suggestedRoom.code})
+                </span>
+                <span className="font-num font-bold text-emerald-300 tabular-nums shrink-0">
+                  {suggestedRoom.candidate.area.toFixed(2)} م²
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSuggestedRoom(null)}
+                aria-label="إغلاق اقتراح الفراغ"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+              {CAD_ROOM_FUNCTIONS.slice(0, 6).map((preset) => (
+                <button
+                  key={preset.key}
+                  type="button"
+                  onClick={() => {
+                    const c = suggestedRoom.candidate;
+                    const newRoom: CadRoom = {
+                      id: createCadId('room'),
+                      code: suggestedRoom.code,
+                      label: preset.label,
+                      functionKey: preset.key,
+                      polygon: c.polygon,
+                      area: c.area,
+                      perimeter: c.perimeter,
+                      wallIds: c.wallIds,
+                      openingIds: c.openingIds,
+                      color: preset.color,
+                      labelX: c.labelX,
+                      labelY: c.labelY,
+                    };
+                    commitPlan({ ...planRef.current, rooms: [...planRef.current.rooms, newRoom] });
+                    setSuggestedRoom(null);
+                    onNotify(`تم حفظ ${newRoom.code} (${preset.label}) — ${newRoom.area.toFixed(2)} م²`);
+                  }}
+                  className="h-7 shrink-0 rounded-lg border border-cyan-500/35 bg-[#0b0f19] px-2 text-[10.5px] font-bold text-slate-200 hover:border-cyan-400 hover:bg-cyan-500/15 whitespace-nowrap"
+                >
+                  {preset.label}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingRoom(suggestedRoom);
+                  setSuggestedRoom(null);
+                }}
+                className="h-7 shrink-0 rounded-lg border border-slate-700 bg-slate-800/80 px-2 text-[10.5px] font-bold text-cyan-200 whitespace-nowrap"
+              >
+                مخصص...
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Selected Element Compact Inspector (bottom-right above toolbar) */}
         {selection && (
           <div className="absolute bottom-3 right-2.5 left-14 max-w-lg rounded-2xl border border-cyan-500/45 bg-[#111827]/95 p-2.5 shadow-2xl backdrop-blur-xs">
             {selectedWall && (
-              <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 <span className="font-bold text-cyan-300">جدار</span>
-                <label className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-2 py-1">
+                <div className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-2 py-0.5">
                   <span className="text-[10px] text-slate-400">طول</span>
-                  <input
-                    type="number"
-                    step="0.05"
-                    min="0.1"
+                  <NumericInlineInput
+                    ariaLabel="طول الجدار بالمتر"
                     value={roundCad2(wallLength(selectedWall))}
-                    onChange={(e) => {
-                      const nextL = parseFloat(e.target.value);
-                      if (!Number.isFinite(nextL) || nextL < 0.1) return;
+                    min={0.1}
+                    max={500}
+                    onCommit={(nextL) => {
                       const curL = wallLength(selectedWall) || 1;
                       const ux = (selectedWall.x2 - selectedWall.x1) / curL;
                       const uy = (selectedWall.y2 - selectedWall.y1) / curL;
-                      commitPlan({
-                        ...plan,
-                        walls: plan.walls.map((w) =>
-                          w.id === selectedWall.id
-                            ? { ...w, x2: roundCad(w.x1 + ux * nextL), y2: roundCad(w.y1 + uy * nextL) }
-                            : w
-                        ),
+                      const updatedWalls = plan.walls.map((w) => {
+                        if (w.id !== selectedWall.id) return w;
+                        const moved = {
+                          ...w,
+                          x2: roundCad(w.x1 + ux * nextL),
+                          y2: roundCad(w.y1 + uy * nextL),
+                        };
+                        return { ...moved, openings: remapWallOpeningsAfterMove(w, moved) };
                       });
+                      const { nextPlan, resolvedWallId } = applyWallsAndSync(
+                        plan,
+                        updatedWalls,
+                        [selectedWall.id],
+                        { checkNewRoom: true, selectedWallId: selectedWall.id }
+                      );
+                      commitPlan(nextPlan);
+                      if (resolvedWallId && nextPlan.walls.some((w) => w.id === resolvedWallId)) {
+                        setSelection({ kind: 'wall', id: resolvedWallId });
+                      }
                     }}
-                    className="font-num w-14 bg-transparent text-center font-bold text-emerald-300 outline-none"
+                    className="font-num h-6 w-14 bg-transparent text-center font-bold text-emerald-300 outline-none"
                   />
                   <span className="text-[10px] text-slate-400">م</span>
-                </label>
+                  <button
+                    type="button"
+                    title="فتح لوحة الأرقام السريعة"
+                    aria-label="لوحة الأرقام لطول الجدار"
+                    onClick={() => {
+                      const curL = wallLength(selectedWall) || 1;
+                      setWallThickness(selectedWall.thickness);
+                      setPendingLength({
+                        mode: 'wall',
+                        start: { x: selectedWall.x1, y: selectedWall.y1 },
+                        dirX: (selectedWall.x2 - selectedWall.x1) / curL,
+                        dirY: (selectedWall.y2 - selectedWall.y1) / curL,
+                        initialLength: roundCad2(curL),
+                        editWallId: selectedWall.id,
+                      });
+                    }}
+                    className="flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-cyan-300"
+                  >
+                    <Keyboard className="h-3 w-3" />
+                  </button>
+                </div>
                 {([0.1, 0.15, 0.2] as CadWallThickness[]).map((t) => (
                   <button
                     key={t}
                     type="button"
-                    onClick={() =>
-                      commitPlan({
-                        ...plan,
-                        walls: plan.walls.map((w) =>
-                          w.id === selectedWall.id ? { ...w, thickness: t } : w
-                        ),
-                      })
-                    }
+                    onClick={() => {
+                      const updatedWalls = plan.walls.map((w) =>
+                        w.id === selectedWall.id ? { ...w, thickness: t } : w
+                      );
+                      const { nextPlan, resolvedWallId } = applyWallsAndSync(
+                        plan,
+                        updatedWalls,
+                        [selectedWall.id],
+                        { selectedWallId: selectedWall.id }
+                      );
+                      commitPlan(nextPlan);
+                      if (resolvedWallId && nextPlan.walls.some((w) => w.id === resolvedWallId)) {
+                        setSelection({ kind: 'wall', id: resolvedWallId });
+                      }
+                    }}
                     className={`font-num h-7 rounded-lg border px-2 text-[11px] font-bold ${
                       selectedWall.thickness === t
                         ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
@@ -2471,6 +4064,15 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                     {Math.round(t * 100)}سم
                   </button>
                 ))}
+                <button
+                  type="button"
+                  onClick={handleSplitSelectedWall}
+                  title="تقسيم الجدار عند التقاطعات أو في المنتصف"
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-2 text-[10.5px] font-bold text-slate-200 hover:border-cyan-400"
+                >
+                  <Scissors className="h-3 w-3" />
+                  <span>تقسيم</span>
+                </button>
                 <button
                   type="button"
                   onClick={deleteSelection}
@@ -2485,46 +4087,40 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
             {selectedColumn && (
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="font-bold text-rose-300">{selectedColumn.label || 'عمود'}</span>
-                <label className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-2 py-1">
-                  <input
-                    type="number"
-                    min="15"
-                    max="200"
-                    step="5"
+                <div className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-2 py-0.5">
+                  <NumericInlineInput
+                    ariaLabel="عرض العمود بالسنتيمتر"
                     value={Math.round(selectedColumn.width * 100)}
-                    onChange={(e) => {
-                      const cm = parseFloat(e.target.value);
-                      if (!Number.isFinite(cm) || cm < 10) return;
+                    min={10}
+                    max={250}
+                    onCommit={(cm) =>
                       commitPlan({
                         ...plan,
                         columns: plan.columns.map((c) =>
                           c.id === selectedColumn.id ? { ...c, width: roundCad(cm / 100) } : c
                         ),
-                      });
-                    }}
-                    className="font-num w-11 bg-transparent text-center font-bold text-slate-100 outline-none"
+                      })
+                    }
+                    className="font-num h-6 w-11 bg-transparent text-center font-bold text-slate-100 outline-none"
                   />
                   <span className="text-slate-500">×</span>
-                  <input
-                    type="number"
-                    min="15"
-                    max="200"
-                    step="5"
+                  <NumericInlineInput
+                    ariaLabel="عمق العمود بالسنتيمتر"
                     value={Math.round(selectedColumn.depth * 100)}
-                    onChange={(e) => {
-                      const cm = parseFloat(e.target.value);
-                      if (!Number.isFinite(cm) || cm < 10) return;
+                    min={10}
+                    max={250}
+                    onCommit={(cm) =>
                       commitPlan({
                         ...plan,
                         columns: plan.columns.map((c) =>
                           c.id === selectedColumn.id ? { ...c, depth: roundCad(cm / 100) } : c
                         ),
-                      });
-                    }}
-                    className="font-num w-11 bg-transparent text-center font-bold text-slate-100 outline-none"
+                      })
+                    }
+                    className="font-num h-6 w-11 bg-transparent text-center font-bold text-slate-100 outline-none"
                   />
                   <span className="text-[10px] text-slate-400">سم</span>
-                </label>
+                </div>
                 <button
                   type="button"
                   onClick={() =>
@@ -2637,16 +4233,13 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                         </option>
                       ))}
                     </select>
-                    <label className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-1.5 text-[10px]">
-                      <input
-                        type="number"
-                        step="0.05"
-                        min="0.3"
-                        aria-label="عرض الفتحة"
+                    <div className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-1.5 text-[10px]">
+                      <NumericInlineInput
                         value={op.width}
-                        onChange={(e) => {
-                          const v = parseFloat(e.target.value);
-                          if (!Number.isFinite(v) || v < 0.3) return;
+                        min={0.3}
+                        max={Math.max(0.3, opWallLen - 0.04)}
+                        ariaLabel="عرض الفتحة"
+                        onCommit={(v) => {
                           const clampedW = Math.min(roundCad2(v), Math.max(0.3, opWallLen - 0.04));
                           const clampedOff = Math.max(
                             clampedW / 2 + 0.02,
@@ -2657,48 +4250,36 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                         className="font-num w-11 bg-transparent text-center font-bold text-cyan-300 outline-none"
                       />
                       <span>×</span>
-                      <input
-                        type="number"
-                        step="0.05"
-                        min="0.3"
-                        aria-label="ارتفاع الفتحة"
+                      <NumericInlineInput
                         value={op.height}
-                        onChange={(e) => {
-                          const v = parseFloat(e.target.value);
-                          if (!Number.isFinite(v) || v < 0.3) return;
-                          patchOpening({ height: roundCad2(v) });
-                        }}
+                        min={0.3}
+                        max={8}
+                        ariaLabel="ارتفاع الفتحة"
+                        onCommit={(v) => patchOpening({ height: roundCad2(v) })}
                         className="font-num w-11 bg-transparent text-center font-bold text-cyan-300 outline-none"
                       />
-                    </label>
+                    </div>
                     {op.kind === 'window' && (
                       <label className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-1.5 text-[10px] text-slate-300">
                         <span>جلسة</span>
-                        <input
-                          type="number"
-                          step="0.05"
-                          min="0"
-                          max="2.5"
+                        <NumericInlineInput
                           value={op.sillHeight}
-                          onChange={(e) => {
-                            const v = parseFloat(e.target.value);
-                            if (!Number.isFinite(v) || v < 0) return;
-                            patchOpening({ sillHeight: roundCad2(v) });
-                          }}
+                          min={0}
+                          max={2.5}
+                          ariaLabel="ارتفاع الجلسة"
+                          onCommit={(v) => patchOpening({ sillHeight: roundCad2(v) })}
                           className="font-num w-10 bg-transparent text-center font-bold text-cyan-300 outline-none"
                         />
                       </label>
                     )}
                     <label className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-1.5 text-[10px] text-slate-300">
                       <span>عن الزاوية</span>
-                      <input
-                        type="number"
-                        step="0.05"
-                        min="0.02"
+                      <NumericInlineInput
                         value={distFromStart}
-                        onChange={(e) => {
-                          const dStart = parseFloat(e.target.value);
-                          if (!Number.isFinite(dStart) || dStart < 0) return;
+                        min={0}
+                        max={Math.max(0.02, opWallLen - op.width - 0.02)}
+                        ariaLabel="المسافة عن الزاوية"
+                        onCommit={(dStart) => {
                           const nextOff = Math.max(
                             op.width / 2 + 0.02,
                             Math.min(opWallLen - op.width / 2 - 0.02, dStart + op.width / 2)
@@ -2873,45 +4454,41 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
             {selectedRect && (
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 <span className="font-bold text-sky-300">مستطيل</span>
-                <label className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-1.5 text-[10px]">
+                <div className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-1.5 text-[10px]">
                   <span className="text-slate-400">عرض</span>
-                  <input
-                    type="number"
-                    step="0.05"
-                    min="0.05"
+                  <NumericInlineInput
+                    ariaLabel="عرض المستطيل"
                     value={selectedRect.width}
-                    onChange={(e) => {
-                      const v = parseFloat(e.target.value);
-                      if (!Number.isFinite(v) || v < 0.05) return;
+                    min={0.05}
+                    max={500}
+                    onCommit={(v) =>
                       commitPlan({
                         ...plan,
                         rectangles: (plan.rectangles ?? []).map((r) =>
                           r.id === selectedRect.id ? { ...r, width: roundCad2(v) } : r
                         ),
-                      });
-                    }}
+                      })
+                    }
                     className="font-num w-12 bg-transparent text-center font-bold text-cyan-300 outline-none"
                   />
                   <span>×</span>
-                  <input
-                    type="number"
-                    step="0.05"
-                    min="0.05"
+                  <NumericInlineInput
+                    ariaLabel="ارتفاع المستطيل"
                     value={selectedRect.height}
-                    onChange={(e) => {
-                      const v = parseFloat(e.target.value);
-                      if (!Number.isFinite(v) || v < 0.05) return;
+                    min={0.05}
+                    max={500}
+                    onCommit={(v) =>
                       commitPlan({
                         ...plan,
                         rectangles: (plan.rectangles ?? []).map((r) =>
                           r.id === selectedRect.id ? { ...r, height: roundCad2(v) } : r
                         ),
-                      });
-                    }}
+                      })
+                    }
                     className="font-num w-12 bg-transparent text-center font-bold text-cyan-300 outline-none"
                   />
                   <span className="text-slate-400">م</span>
-                </label>
+                </div>
                 <span className="font-num text-[11px] font-semibold text-emerald-300 tabular-nums">
                   {(selectedRect.width * selectedRect.height).toFixed(2)} م²
                 </span>
@@ -2958,15 +4535,25 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                       mk(roundCad(rx + rw), roundCad(ry + rh), rx, roundCad(ry + rh)),
                       mk(rx, roundCad(ry + rh), rx, ry),
                     ];
-                    const nextPlan: CadFloorPlan = {
+                    const baseWithoutRect: CadFloorPlan = {
                       ...plan,
-                      walls: [...plan.walls, ...newWalls],
                       rectangles: (plan.rectangles ?? []).filter((r) => r.id !== selectedRect.id),
                     };
+                    const { nextPlan, mergedCount, resolvedWallId } = applyWallsAndSync(
+                      baseWithoutRect,
+                      [...plan.walls, ...newWalls],
+                      newWalls.map((w) => w.id),
+                      { checkNewRoom: true, selectedWallId: newWalls[0].id }
+                    );
                     commitPlan(nextPlan);
-                    setSelection({ kind: 'wall', id: newWalls[0].id });
-                    maybePromptNewlyClosedRoom(nextPlan);
-                    onNotify('تم تحويل المستطيل إلى 4 جدران');
+                    if (resolvedWallId && nextPlan.walls.some((w) => w.id === resolvedWallId)) {
+                      setSelection({ kind: 'wall', id: resolvedWallId });
+                    }
+                    onNotify(
+                      mergedCount > 0
+                        ? `تم تحويل المستطيل لجدران ودمج ${mergedCount} جدار مشترك`
+                        : 'تم تحويل المستطيل إلى 4 جدران'
+                    );
                   }}
                   className="h-7 rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-2 text-[10.5px] font-bold text-emerald-200"
                 >
@@ -2986,48 +4573,44 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
             {selectedCircle && (
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 <span className="font-bold text-sky-300">دائرة</span>
-                <label className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-1.5 text-[10px]">
+                <div className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-1.5 text-[10px]">
                   <span className="text-slate-400">نق</span>
-                  <input
-                    type="number"
-                    step="0.05"
-                    min="0.05"
+                  <NumericInlineInput
+                    ariaLabel="نصف قطر الدائرة"
                     value={selectedCircle.radius}
-                    onChange={(e) => {
-                      const v = parseFloat(e.target.value);
-                      if (!Number.isFinite(v) || v < 0.05) return;
+                    min={0.05}
+                    max={500}
+                    onCommit={(v) =>
                       commitPlan({
                         ...plan,
                         circles: (plan.circles ?? []).map((c) =>
                           c.id === selectedCircle.id ? { ...c, radius: roundCad2(v) } : c
                         ),
-                      });
-                    }}
+                      })
+                    }
                     className="font-num w-12 bg-transparent text-center font-bold text-cyan-300 outline-none"
                   />
                   <span className="text-slate-400">م</span>
-                </label>
-                <label className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-1.5 text-[10px]">
+                </div>
+                <div className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-1.5 text-[10px]">
                   <span className="text-slate-400">قطر</span>
-                  <input
-                    type="number"
-                    step="0.1"
-                    min="0.1"
+                  <NumericInlineInput
+                    ariaLabel="قطر الدائرة"
                     value={roundCad2(selectedCircle.radius * 2)}
-                    onChange={(e) => {
-                      const d = parseFloat(e.target.value);
-                      if (!Number.isFinite(d) || d < 0.1) return;
+                    min={0.1}
+                    max={1000}
+                    onCommit={(d) =>
                       commitPlan({
                         ...plan,
                         circles: (plan.circles ?? []).map((c) =>
                           c.id === selectedCircle.id ? { ...c, radius: roundCad2(d / 2) } : c
                         ),
-                      });
-                    }}
+                      })
+                    }
                     className="font-num w-12 bg-transparent text-center font-bold text-cyan-300 outline-none"
                   />
                   <span className="text-slate-400">م</span>
-                </label>
+                </div>
                 <span className="font-num text-[11px] font-semibold text-emerald-300 tabular-nums">
                   {(Math.PI * selectedCircle.radius * selectedCircle.radius).toFixed(2)} م²
                 </span>
@@ -3106,6 +4689,8 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
           })}
         </div>
       </div>
+        </>
+      )}
 
       {/* Quick Numeric Length Input Modal */}
       <MiniCadQuickLengthModal
@@ -3121,9 +4706,33 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
             x: pendingLength.start.x + pendingLength.dirX * lengthMeters,
             y: pendingLength.start.y + pendingLength.dirY * lengthMeters,
           };
-          const { mode, start } = pendingLength;
+          const { mode, start, editWallId } = pendingLength;
           setPendingLength(null);
-          finalizeSegment(mode, start, end);
+          if (editWallId) {
+            const cur = planRef.current;
+            const updatedWalls = cur.walls.map((w) => {
+              if (w.id !== editWallId) return w;
+              const moved = {
+                ...w,
+                x2: roundCad(end.x),
+                y2: roundCad(end.y),
+                thickness: wallThickness,
+              };
+              return { ...moved, openings: remapWallOpeningsAfterMove(w, moved) };
+            });
+            const { nextPlan, resolvedWallId } = applyWallsAndSync(
+              cur,
+              updatedWalls,
+              [editWallId],
+              { checkNewRoom: true, selectedWallId: editWallId }
+            );
+            commitPlan(nextPlan);
+            if (resolvedWallId && nextPlan.walls.some((w) => w.id === resolvedWallId)) {
+              setSelection({ kind: 'wall', id: resolvedWallId });
+            }
+          } else {
+            finalizeSegment(mode, start, end);
+          }
         }}
       />
 
@@ -3151,20 +4760,27 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
             labelX: c.labelX,
             labelY: c.labelY,
           };
-          commitPlan({ ...plan, rooms: [...plan.rooms, newRoom] });
+          const cur = planRef.current;
+          commitPlan({ ...cur, rooms: [...cur.rooms, newRoom] });
           setPendingRoom(null);
           onNotify(`تم حفظ ${newRoom.code} (${label}) — ${newRoom.area.toFixed(2)} م²`);
         }}
       />
 
-      {/* Export PNG & DXF Modal */}
+      {/* Export Architectural Sheets & DXF Modal */}
       <CadExportModal
         open={exportOpen}
         floorName={activeFloor.name}
         buildingName={activeBlock.name}
+        projectName={project.name}
+        floor={exportFloor}
         busy={exportBusy}
+        activeMode={cadMode}
+        hasAutoLayout={(activeFloor.autoLayout?.roomPlacements?.length ?? 0) > 0}
+        hasManualCad={hasAnyGeometry}
+        pinnedMeasureCount={(activeFloor.autoLayout?.pinnedMeasurements ?? []).filter((m) => m.pinned !== false).length}
         onClose={() => setExportOpen(false)}
-        onExportPng={handleExportPng}
+        onExportSheet={handleExportSheet}
         onExportDxf={handleExportDxf}
         onExportExcel={onExportExcel}
       />

@@ -23,6 +23,11 @@ import {
 } from './quickMeasure';
 import { computeCadFloorQuantities, isCadPlanActiveInBoq } from './cadBoq';
 import { formatFloorMatchLabel } from './cadGeometry';
+import {
+  computeAutoLayoutBoqDetails,
+  getPlacedSpaceRatioMap,
+  isAutoLayoutActiveInBoq,
+} from './wallMergeEngine';
 
 export interface DetailedSubRow {
   floorLabel: string;
@@ -69,6 +74,114 @@ function buildSurveyItemNote(
   const h = formatNum(safeNum(space.height));
   const userNote = space.note.trim() ? ` | ملاحظة الفراغ: ${space.note.trim()}` : '';
   const multText = mult > 1 ? ` × ${mult} فراغات متماثلة` : '';
+
+  const m = calc.metrics;
+  if (m?.isAreaPerimeter) {
+    const areaStr = formatNum(m.areaM2);
+    const ceilStr = formatNum(m.ceilingAreaM2);
+    const mainPStr = formatNum(m.mainPerimeterM);
+    const mainHStr = formatNum(m.mainFinishHeightM);
+    const subPStr = formatNum(m.subEffectivePerimeterM);
+    const subHStr = formatNum(m.subWallHeightM);
+    const ceilDropNote = m.hasFalseCeiling
+      ? ` (سقف مستعار 60×60 بسقوط ${formatNum(m.ceilingDropM)} م)`
+      : '';
+
+    const mainPart = `رئيسي (${mainPStr} م.ط × ${mainHStr} م${
+      m.mainWallDeduction > 0 ? ` − خصم ${formatNum(m.mainWallDeduction)}` : ''
+    }) = ${formatNum(m.mainWallNet * mult)} م²`;
+    const subPart =
+      m.subEffectivePerimeterM > 0
+        ? ` | فرعي (${subPStr} م.ط${
+            m.subFacesFactor === 2 ? ' (وجهين)' : ''
+          } × ${subHStr} م${
+            m.subWallDeduction > 0 ? ` − خصم ${formatNum(m.subWallDeduction)}` : ''
+          }) = ${formatNum(m.subWallNet * mult)} م²`
+        : '';
+
+    if (boqKey === 'wallCeramic') {
+      const extraBlock =
+        space.block20.targetFinish === 'ceramic' ||
+        space.block15.targetFinish === 'ceramic' ||
+        space.block10.targetFinish === 'ceramic'
+          ? ' + سيراميك بلوك جديد'
+          : '';
+      return `سيراميك جدران (${spaceName})${ceilDropNote}: ${mainPart}${subPart}${extraBlock}${multText} | المجموع الصافي للسيراميك = ${formatNum(qty)} م²${userNote}`;
+    }
+
+    if (boqKey === 'wallPaint') {
+      const abovePart =
+        m.subAboveNet > 0
+          ? ` | فوق الفرعي (${subPStr} م.ط × ${formatNum(m.subAboveHeightM)} م${
+              m.subAboveDeduction > 0 ? ` − خصم ${formatNum(m.subAboveDeduction)}` : ''
+            }) = ${formatNum(m.subAboveNet * mult)} م²`
+          : '';
+      const basePart = space.wallPaint ? `${mainPart}${subPart}` : 'بدون دهان للارتفاع المكسو';
+      return `دهان جدران (${spaceName})${ceilDropNote}: ${basePart}${abovePart}${multText} = ${formatNum(qty)} م²${userNote}`;
+    }
+
+    if (boqKey === 'plaster') {
+      const parts: string[] = [];
+      if (space.wallFullPlaster) {
+        parts.push(mainPart);
+        if (subPart) parts.push(subPart.replace(/^\s*\|\s*/, ''));
+      }
+      if (space.wallFullPlaster && m.subAboveNet > 0) {
+        parts.push(`فوق الفرعي = ${formatNum(m.subAboveNet * mult)} م²`);
+      }
+      if (m.plasterAboveFalseCeiling && m.aboveCeilingPlasterNet > 0) {
+        parts.push(
+          `فوق السقف المستعار (${mainPStr} م.ط × ${formatNum(m.aboveCeilingHeightM)} م) = ${formatNum(m.aboveCeilingPlasterNet * mult)} م²`
+        );
+      }
+      if (space.plasterRepairEnabled && (space.plasterRepairPercent || space.plasterRepairArea)) {
+        parts.push(
+          `إصلاح طينة${space.plasterRepairPercent ? ` ${space.plasterRepairPercent}%` : ''}`
+        );
+      }
+      const detail = parts.length > 0 ? parts.join(' | ') : `مساحة ${areaStr} م²`;
+      return `قصارة (${spaceName})${ceilDropNote}: ${detail}${multText} = ${formatNum(qty)} م²${userNote}`;
+    }
+
+    if (
+      boqKey === 'floorCeramic' ||
+      boqKey === 'floorGrinding' ||
+      boqKey === 'floorTiles' ||
+      boqKey === 'floorGranite'
+    ) {
+      const repairText =
+        boqKey === 'floorTiles' && space.floorGrinding && (space.floorTileRepairPercent ?? 100) < 100
+          ? ` (نسبة الإصلاح ${space.floorTileRepairPercent}%)`
+          : '';
+      return `تم حساب المساحة الصافية الواحدة (${areaStr} م²${multText})${repairText} = ${formatNum(qty)} م²${userNote}`;
+    }
+
+    if (boqKey.startsWith('ceiling')) {
+      const tilesHint =
+        boqKey === 'ceilingTiles60' && m.estimatedCeilingTiles60 > 0
+          ? ` | ≈ ${m.estimatedCeilingTiles60 * mult} بلاطة 60×60`
+          : '';
+      const angleHint =
+        m.hasFalseCeiling && m.ceilingPerimeterAngleM > 0
+          ? ` | زاوية محيطية ${formatNum(m.ceilingPerimeterAngleM * mult)} م.ط`
+          : '';
+      return `تم حساب مساحة السقف (${ceilStr} م²${multText})${tilesHint}${angleHint} = ${formatNum(qty)} م²${userNote}`;
+    }
+
+    if (boqKey === 'skirting') {
+      const modeText =
+        space.skirtingMode === 'manual' ? 'إدخال يدوي' : `محيط رئيسي ${mainPStr} م.ط`;
+      return `نعلات (${spaceName}) — ${modeText}${multText} = ${formatNum(qty)} م.ط${userNote}`;
+    }
+
+    if (boqKey === 'block10' && m.subMasonryAreaM2 > 0) {
+      return `بلوك 10 سم (${spaceName}) — يشمل قواطع فرعية ${formatNum(m.subMasonryLengthM)} م.ط × ${formatNum(m.subMasonryHeightM)} م = ${formatNum(m.subMasonryAreaM2 * mult)} م²${multText} | الإجمالي = ${formatNum(qty)} م²${userNote}`;
+    }
+
+    return `محسوب من فراغ (${spaceName}) — مساحة ${areaStr} م² · محيط رئيسي ${mainPStr} م.ط${
+      m.subEffectivePerimeterM > 0 ? ` · فرعي ${subPStr} م.ط` : ''
+    }${multText} = ${formatNum(qty)}${userNote}`;
+  }
 
   if (boqKey === 'wallPaint' || boqKey === 'plaster') {
     const ded = calc.singleOpeningsArea > 0 ? ` مع خصم تنزيلات فتحات ${formatNum(calc.singleOpeningsArea * mult)} م²` : '';
@@ -193,6 +306,9 @@ export function buildDetailedBOQGroups(project: Project): DetailedItemGroup[] {
     for (const floor of block.floors) {
       const matchTxt = formatFloorMatchLabel(floor);
       const surveyFloorLabel = matchTxt ? `${floor.name} (${matchTxt})` : floor.name;
+      const autoActive = isAutoLayoutActiveInBoq(floor);
+      const autoDetails = autoActive ? computeAutoLayoutBoqDetails(block.name, floor) : null;
+      const placedRatios = autoDetails ? getPlacedSpaceRatioMap(autoDetails.solved) : null;
       for (const sp of floor.spaces) {
         const calc = calculateSpace(sp);
         const mult = calc.multiplier;
@@ -349,10 +465,15 @@ export function buildDetailedBOQGroups(project: Project): DetailedItemGroup[] {
         }
 
         // 2c. All other standard BOQ columns from this space
+        const placedRatio = placedRatios?.get(sp.id) ?? 0;
         for (const col of STANDARD_BOQ_COLUMNS) {
           const key = col.key as string;
           if (OPENING_HANDLED_KEYS.has(key)) continue;
-          const val = round2(calc.boq[col.key]);
+          let rawVal = calc.boq[col.key];
+          if (placedRatio > 0 && (key === 'block10' || key === 'block15' || key === 'block20')) {
+            rawVal *= Math.max(0, 1 - placedRatio);
+          }
+          const val = round2(rawVal);
           if (val <= 0) continue;
 
           const grp = ensureGroup(key, col.label, col.unit, 'basic');
@@ -361,8 +482,13 @@ export function buildDetailedBOQGroups(project: Project): DetailedItemGroup[] {
             key.startsWith('prefab') && prefabSels.length > 0
               ? val
               : mult;
-          const dimsHint =
-            safeNum(sp.length) > 0 || safeNum(sp.width) > 0
+          const dimsHint = calc.metrics?.isAreaPerimeter
+            ? ` (مساحة ${formatNum(calc.metrics.areaM2)} م² · محيط ${formatNum(calc.metrics.mainPerimeterM)} م.ط${
+                calc.metrics.subEffectivePerimeterM > 0
+                  ? ` + فرعي ${formatNum(calc.metrics.subEffectivePerimeterM)} م.ط`
+                  : ''
+              })`
+            : safeNum(sp.length) > 0 || safeNum(sp.width) > 0
               ? ` (${formatNum(sp.length)}×${formatNum(sp.width)}×${formatNum(sp.height)}م)`
               : '';
           grp.subRows.push({
@@ -392,8 +518,25 @@ export function buildDetailedBOQGroups(project: Project): DetailedItemGroup[] {
         }
       }
 
-      // 2d-bis. Mini-CAD Floor Plan rows (walls, columns, openings)
-      if (isCadPlanActiveInBoq(floor)) {
+      // 2d-bis. Parametric Auto-Layout OR Mini-CAD Floor Plan rows
+      if (autoDetails) {
+        for (const row of autoDetails.subRows) {
+          const stdMeta = colMetaMap.get(row.boqKey);
+          const grp = ensureGroup(
+            row.boqKey,
+            stdMeta ? stdMeta.label : row.name,
+            stdMeta ? stdMeta.unit : row.unit,
+            row.itemKind
+          );
+          grp.subRows.push({
+            floorLabel: row.floorLabel,
+            itemAndDims: row.itemAndDims,
+            count: row.count,
+            qty: row.qty,
+            notes: row.notes,
+          });
+        }
+      } else if (isCadPlanActiveInBoq(floor)) {
         const cad = computeCadFloorQuantities(block.name, floor);
         for (const row of cad.subRows) {
           const stdMeta = colMetaMap.get(row.boqKey);

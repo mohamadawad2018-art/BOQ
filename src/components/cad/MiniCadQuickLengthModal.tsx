@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Delete, X } from 'lucide-react';
 import type { CadWallThickness } from '../../types/cad';
+import { parseDecimalInput, sanitizeDecimalDraft } from '../../utils/wallMergeEngine';
 
 export interface MiniCadQuickLengthModalProps {
   open: boolean;
@@ -50,7 +51,7 @@ export const MiniCadQuickLengthModal: React.FC<MiniCadQuickLengthModalProps> = (
         ? 'تأكيد طول خط البُعد (متر)'
         : 'الطول الدقيق للخط (متر)';
 
-  const parsed = parseFloat(value.replace(',', '.'));
+  const parsed = parseDecimalInput(value);
   const isValid = Number.isFinite(parsed) && parsed >= 0.05 && parsed <= 500;
 
   const handleDigit = (d: string) => {
@@ -82,6 +83,7 @@ export const MiniCadQuickLengthModal: React.FC<MiniCadQuickLengthModalProps> = (
       onClick={onCancel}
     >
       <form
+        noValidate
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-sm rounded-2xl border border-cyan-500/40 bg-[#111827] p-4 shadow-2xl shadow-cyan-950/50"
@@ -107,8 +109,7 @@ export const MiniCadQuickLengthModal: React.FC<MiniCadQuickLengthModalProps> = (
             dir="ltr"
             value={value}
             onChange={(e) => {
-              const cleaned = e.target.value.replace(/[^0-9.,]/g, '').replace(',', '.');
-              setValue(cleaned);
+              setValue(sanitizeDecimalDraft(e.target.value));
             }}
             placeholder="4.25"
             className="font-num w-full bg-transparent text-left text-2xl font-bold tracking-tight text-emerald-300 tabular-nums outline-none"

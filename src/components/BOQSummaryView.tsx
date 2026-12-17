@@ -25,6 +25,7 @@ import {
   SPACE_TYPE_META,
   STANDARD_BOQ_COLUMNS,
 } from '../utils/calculations';
+import { isAutoLayoutActiveInBoq } from '../utils/wallMergeEngine';
 
 interface BOQSummaryViewProps {
   project: Project;
@@ -544,6 +545,14 @@ export const BOQSummaryView: React.FC<BOQSummaryViewProps> = ({
                           </strong>{' '}
                           بند نشط
                         </span>
+                        {block.floors.some((fl) => isAutoLayoutActiveInBoq(fl)) && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-semibold text-emerald-300">
+                              يشمل المخطط المدمج
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -603,7 +612,9 @@ export const BOQSummaryView: React.FC<BOQSummaryViewProps> = ({
                           </div>
 
                           <div className="space-y-2.5">
-                            {spaceEntries.map(({ sp, calc, items }) => (
+                            {spaceEntries.map(({ sp, calc, items }) => {
+                              const m = calc.metrics;
+                              return (
                               <div
                                 key={sp.id}
                                 className="rounded-xl bg-[#0b0f19]/80 border border-slate-800/90 p-3.5 space-y-2.5"
@@ -624,18 +635,46 @@ export const BOQSummaryView: React.FC<BOQSummaryViewProps> = ({
                                   </div>
 
                                   <div className="flex flex-wrap items-center gap-x-2 text-xs text-slate-400 font-num">
-                                    {safeNum(sp.length) > 0 || safeNum(sp.width) > 0 ? (
-                                      <span>
-                                        {formatNum(sp.length)}×{formatNum(sp.width)}×
-                                        {formatNum(sp.height)} م
-                                      </span>
-                                    ) : null}
-                                    {isBathroomSpaceType(sp.spaceType) && sp.subRooms.length > 0 && (
+                                    {m?.isAreaPerimeter ? (
                                       <>
-                                        <span aria-hidden="true">·</span>
-                                        <span className="text-cyan-400 font-sans">
-                                          +{sp.subRooms.length} فراغات فرعية
-                                        </span>
+                                        <span>مساحة {formatNum(m.areaM2)} م²</span>
+                                        {m.mainPerimeterM > 0 && (
+                                          <>
+                                            <span aria-hidden="true">·</span>
+                                            <span>رئيسي {formatNum(m.mainPerimeterM)} م.ط</span>
+                                          </>
+                                        )}
+                                        {m.subEffectivePerimeterM > 0 && (
+                                          <>
+                                            <span aria-hidden="true">·</span>
+                                            <span className="text-cyan-400">
+                                              فرعي {formatNum(m.subEffectivePerimeterM)} م.ط
+                                            </span>
+                                          </>
+                                        )}
+                                        {m.fullHeightM > 0 && (
+                                          <>
+                                            <span aria-hidden="true">·</span>
+                                            <span>ع {formatNum(m.fullHeightM)} م</span>
+                                          </>
+                                        )}
+                                      </>
+                                    ) : (
+                                      <>
+                                        {safeNum(sp.length) > 0 || safeNum(sp.width) > 0 ? (
+                                          <span>
+                                            {formatNum(sp.length)}×{formatNum(sp.width)}×
+                                            {formatNum(sp.height)} م
+                                          </span>
+                                        ) : null}
+                                        {isBathroomSpaceType(sp.spaceType) && sp.subRooms.length > 0 && (
+                                          <>
+                                            <span aria-hidden="true">·</span>
+                                            <span className="text-cyan-400 font-sans">
+                                              +{sp.subRooms.length} فراغات فرعية
+                                            </span>
+                                          </>
+                                        )}
                                       </>
                                     )}
                                   </div>
@@ -666,6 +705,126 @@ export const BOQSummaryView: React.FC<BOQSummaryViewProps> = ({
                                   </div>
                                 )}
 
+                                {m?.isAreaPerimeter && (m.totalWallGross > 0 || m.hasFalseCeiling) && (
+                                  <div className="pt-2 border-t border-slate-800/70 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-slate-300">
+                                    {m.totalWallGross > 0 && (
+                                      <>
+                                        <span>
+                                          <span className="text-slate-400">
+                                            رئيسي (
+                                            <span className="font-num">
+                                              {formatNum(m.mainPerimeterM)}
+                                            </span>{' '}
+                                            م.ط ×{' '}
+                                            <span className="font-num">
+                                              {formatNum(m.mainFinishHeightM)}
+                                            </span>{' '}
+                                            م) ={' '}
+                                          </span>
+                                          <strong className="font-num text-slate-100">
+                                            {formatNum(m.mainWallNet * calc.multiplier)}
+                                          </strong>{' '}
+                                          <span className="text-slate-500">م²</span>
+                                        </span>
+                                        {m.subEffectivePerimeterM > 0 && (
+                                          <>
+                                            <span className="text-slate-700" aria-hidden="true">
+                                              |
+                                            </span>
+                                            <span>
+                                              <span className="text-slate-400">
+                                                فرعي (
+                                                <span className="font-num">
+                                                  {formatNum(m.subEffectivePerimeterM)}
+                                                </span>{' '}
+                                                م.ط ×{' '}
+                                                <span className="font-num">
+                                                  {formatNum(m.subWallHeightM)}
+                                                </span>{' '}
+                                                م) ={' '}
+                                              </span>
+                                              <strong className="font-num text-cyan-300">
+                                                {formatNum(m.subWallNet * calc.multiplier)}
+                                              </strong>{' '}
+                                              <span className="text-slate-500">م²</span>
+                                            </span>
+                                          </>
+                                        )}
+                                        <span className="text-slate-700" aria-hidden="true">
+                                          |
+                                        </span>
+                                        <span>
+                                          <span className="text-slate-300">
+                                            {sp.wallCeramic
+                                              ? 'المجموع الصافي للسيراميك = '
+                                              : 'المجموع الصافي للجدران = '}
+                                          </span>
+                                          <strong className="font-num text-emerald-400">
+                                            {formatNum(m.totalWallNet * calc.multiplier)}
+                                          </strong>{' '}
+                                          <span className="text-slate-500">م²</span>
+                                        </span>
+                                      </>
+                                    )}
+                                    {m.subAboveNet > 0 && (
+                                      <>
+                                        <span className="text-slate-700" aria-hidden="true">
+                                          ·
+                                        </span>
+                                        <span className="text-cyan-300">
+                                          فوق الفرعي (دهان):{' '}
+                                          <strong className="font-num">
+                                            +{formatNum(m.subAboveNet * calc.multiplier)}
+                                          </strong>{' '}
+                                          م²
+                                        </span>
+                                      </>
+                                    )}
+                                    {m.aboveCeilingPlasterNet > 0 && (
+                                      <>
+                                        <span className="text-slate-700" aria-hidden="true">
+                                          ·
+                                        </span>
+                                        <span className="text-emerald-300">
+                                          فوق السقف (قصارة):{' '}
+                                          <strong className="font-num">
+                                            +{formatNum(m.aboveCeilingPlasterNet * calc.multiplier)}
+                                          </strong>{' '}
+                                          م²
+                                        </span>
+                                      </>
+                                    )}
+                                    {m.hasFalseCeiling && m.estimatedCeilingTiles60 > 0 && (
+                                      <>
+                                        <span className="text-slate-700" aria-hidden="true">
+                                          ·
+                                        </span>
+                                        <span className="text-slate-400">
+                                          ≈{' '}
+                                          <strong className="font-num text-cyan-300">
+                                            {m.estimatedCeilingTiles60 * calc.multiplier}
+                                          </strong>{' '}
+                                          بلاطة 60×60
+                                        </span>
+                                      </>
+                                    )}
+                                    {m.hasFalseCeiling && m.ceilingPerimeterAngleM > 0 && (
+                                      <>
+                                        <span className="text-slate-700" aria-hidden="true">
+                                          ·
+                                        </span>
+                                        <span className="text-slate-400">
+                                          زاوية محيطية:{' '}
+                                          <strong className="font-num text-slate-200">
+                                            {formatNum(m.ceilingPerimeterAngleM * calc.multiplier)}
+                                          </strong>{' '}
+                                          م.ط
+                                        </span>
+                                      </>
+                                    )}
+                                  </div>
+                                )}
+
                                 {sp.note.trim() && (
                                   <div className="text-xs text-slate-400 pt-1">
                                     <span className="text-slate-500">ملاحظة: </span>
@@ -673,7 +832,8 @@ export const BOQSummaryView: React.FC<BOQSummaryViewProps> = ({
                                   </div>
                                 )}
                               </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         </div>
                       );

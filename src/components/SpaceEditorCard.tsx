@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   ChevronDown,
   ChevronUp,
@@ -7,10 +8,12 @@ import {
   DoorOpen,
   Grid2x2,
   Hammer,
+  Layers,
   Minus,
   Package,
   Plus,
   Search,
+  SlidersHorizontal,
   Trash2,
   Truck,
   X,
@@ -35,9 +38,12 @@ import {
   calculateSpace,
   CEILING_TYPE_LABELS,
   createId,
+  DEFAULT_FALSE_CEILING_DROP_M,
+  DEFAULT_SUB_WALL_HEIGHT_M,
   DOOR_TYPE_LABELS,
   formatNum,
   getPrefabSupplyOption,
+  getRoomMetrics,
   getSpacePrefabSelections,
   isBathroomSpaceType,
   isCeramicFloorMandatorySpaceType,
@@ -54,10 +60,12 @@ import {
   syncBathroomAluminumDoors,
   WINDOW_TYPE_LABELS,
 } from '../utils/calculations';
+import { isSubSpaceRoom } from '../utils/wallMergeEngine';
 import { getSpaceUiResume, updateSpaceUiResume } from '../services/sessionResumeService';
 import { CustomItemsSection } from './CustomItemsSection';
 import { FieldPhotosSection } from './FieldPhotosSection';
 import { NumericInput } from './NumericInput';
+import { SidesSumHelper } from './SidesSumHelper';
 
 interface SpaceEditorCardProps {
   space: Space;
@@ -131,6 +139,10 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
   const [openSubRoomId, setOpenSubRoomId] = useState<string | null>(null);
   const [openDoorId, setOpenDoorId] = useState<string | null>(null);
   const [openWindowId, setOpenWindowId] = useState<string | null>(null);
+  const [subPerimeterManuallyShown, setSubPerimeterManuallyShown] = useState(false);
+  const [showApAdvanced, setShowApAdvanced] = useState(() =>
+    Boolean(space.plasterAboveFalseCeiling || safeNum(space.subMasonryLengthM) > 0)
+  );
   const cardRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -146,7 +158,8 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
     calcMasonryArea(space.block15) > 0 ||
     calcMasonryArea(space.block10) > 0 ||
     calcMasonryArea(space.demolition) > 0 ||
-    safeNum(space.extraPlaster) > 0;
+    safeNum(space.extraPlaster) > 0 ||
+    safeNum(space.subMasonryLengthM) > 0;
   const openingsCount = space.doors.length + space.windows.length;
   const photosCount = space.photos?.length || 0;
   const extraCount = space.customItems.length + (space.note.trim() ? 1 : 0) + photosCount;
@@ -181,7 +194,15 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
   const totalBatchTransportGrand = totalBatchTransportSingle * mult;
   const isPrefabSupply = prefabSelections.length > 0 || totalBatchTransportSingle > 0;
   const isBath = isBathroomSpaceType(space.spaceType);
-  const resolvedSubRooms = isBath && !isPrefabSupply ? resolveEffectiveSubRooms(space.subRooms) : [];
+  const metrics = calc.metrics ?? getRoomMetrics(space);
+  const isAreaPerimeter = metrics.isAreaPerimeter && !isPrefabSupply;
+  const showSubPerimeterSection =
+    isBath ||
+    isSubSpaceRoom(space) ||
+    safeNum(space.subPerimeterM) > 0 ||
+    subPerimeterManuallyShown;
+  const resolvedSubRooms =
+    isBath && !isPrefabSupply && !isAreaPerimeter ? resolveEffectiveSubRooms(space.subRooms) : [];
 
   const getPrefabOptionPrice = (opt: PrefabSupplyOption): number => {
     const custom = unitPrices?.[opt.boqKey];
@@ -250,6 +271,65 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
 
   const update = (patch: Partial<Space>) => {
     onChange({ ...space, ...patch });
+  };
+
+  const handleMeasurementModeChange = (nextMode: 'dimensions' | 'area_perimeter') => {
+    if (nextMode === 'dimensions') {
+      if (space.measurementMode === 'area_perimeter') {
+        update({ measurementMode: 'dimensions' });
+      }
+      return;
+    }
+    if (space.measurementMode === 'area_perimeter') return;
+    const patch: Partial<Space> = { measurementMode: 'area_perimeter' };
+    const curL = safeNum(space.length);
+    const curW = safeNum(space.width);
+    if (space.areaM2 === undefined && curL > 0 && curW > 0) {
+      patch.areaM2 = round2(curL * curW);
+    }
+    if (
+      space.mainPerimeterM === undefined &&
+      space.perimeterM === undefined &&
+      (curL > 0 || curW > 0)
+    ) {
+      patch.mainPerimeterM = round2(2 * (curL + curW));
+    }
+    if (space.hasFalseCeiling === undefined) {
+      patch.hasFalseCeiling = space.ceilingType === 'tiles_60x60';
+    }
+    if (space.ceilingDropM === undefined) {
+      patch.ceilingDropM = DEFAULT_FALSE_CEILING_DROP_M;
+    }
+    if (space.subWallHeightM === undefined) {
+      patch.subWallHeightM = DEFAULT_SUB_WALL_HEIGHT_M;
+    }
+    if (
+      space.subPerimeterM === undefined &&
+      isBath &&
+      space.subRooms.some((sr) => safeNum(sr.length) > 0 || safeNum(sr.width) > 0)
+    ) {
+      const resolved = resolveEffectiveSubRooms(space.subRooms);
+      const subPerimSum = resolved.reduce((acc, sr) => acc + 2 * (sr.length + sr.width), 0);
+      if (subPerimSum > 0) {
+        patch.subPerimeterM = round2(subPerimSum);
+        patch.subPerimeterMode = 'faces';
+      }
+    }
+    update(patch);
+  };
+
+  const handleToggleFalseCeiling = () => {
+    const nextOn = !metrics.hasFalseCeiling;
+    const patch: Partial<Space> = {
+      hasFalseCeiling: nextOn,
+      ceilingDropM: space.ceilingDropM ?? DEFAULT_FALSE_CEILING_DROP_M,
+    };
+    if (nextOn && (space.ceilingType === 'none' || space.ceilingType === 'paint')) {
+      patch.ceilingType = 'tiles_60x60';
+    } else if (!nextOn && space.ceilingType === 'tiles_60x60') {
+      patch.ceilingType = 'none';
+    }
+    update(patch);
   };
 
   const isAutoGeneratedPrefabName = (currentName: string): boolean => {
@@ -687,11 +767,47 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                   </span>
                 </>
               )}
-              {isBath && !isPrefabSupply && (
+              {isAreaPerimeter ? (
                 <>
-                  <span aria-hidden="true">·</span>
-                  <span>{space.subRooms.length} فراغات فرعية</span>
+                  {metrics.mainPerimeterM > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        رئيسي:{' '}
+                        <strong className="font-num text-slate-200">
+                          {formatNum(metrics.mainPerimeterM)}
+                        </strong>{' '}
+                        م.ط
+                      </span>
+                    </>
+                  )}
+                  {metrics.subEffectivePerimeterM > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-cyan-300">
+                        فرعي:{' '}
+                        <strong className="font-num">
+                          {formatNum(metrics.subEffectivePerimeterM)}
+                        </strong>{' '}
+                        م.ط
+                      </span>
+                    </>
+                  )}
+                  {metrics.hasFalseCeiling && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-emerald-300">سقف 60×60</span>
+                    </>
+                  )}
                 </>
+              ) : (
+                isBath &&
+                !isPrefabSupply && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{space.subRooms.length} فراغات فرعية</span>
+                  </>
+                )
               )}
               {photosCount > 0 && (
                 <>
@@ -1347,54 +1463,538 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
               </div>
             )}
 
-            {/* Main Room Dimensions (ALWAYS shown first, including Bathrooms & Prefab Bathrooms) */}
-            <div className="space-y-2">
-              {isBath && (
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <span className="text-xs font-semibold text-emerald-300">
-                    أبعاد الفراغ الكامل ({SPACE_TYPE_META[space.spaceType].label})
-                  </span>
-                  <span className="text-[11px] text-slate-400">
-                    تُحسب الأرضية والسقف والجدران الخارجية على هذه الأبعاد
-                  </span>
+            {/* Main Room Dimensions (or Area & Perimeter Mode) */}
+            <div className="space-y-3">
+              {!isPrefabSupply && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-400">طريقة إدخال القياس</span>
+                  <div
+                    role="group"
+                    aria-label="طريقة إدخال قياس الفراغ"
+                    className="grid grid-cols-2 gap-1 rounded-xl bg-[#0b0f19] border border-slate-800 p-1 w-full sm:w-auto"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={!isAreaPerimeter}
+                      onClick={() => handleMeasurementModeChange('dimensions')}
+                      className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                        !isAreaPerimeter
+                          ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50'
+                          : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                      }`}
+                    >
+                      طول × عرض (L × W)
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={isAreaPerimeter}
+                      onClick={() => handleMeasurementModeChange('area_perimeter')}
+                      className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                        isAreaPerimeter
+                          ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
+                          : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                      }`}
+                    >
+                      مساحة ومحيط
+                    </button>
+                  </div>
                 </div>
               )}
-              <div className="grid grid-cols-3 gap-3">
-                <NumericInput
-                  label={
-                    space.spaceType === 'staircase'
-                      ? 'طول بيت الدرج (L)'
-                      : isBath
-                      ? 'طول الفراغ الكامل (L)'
-                      : 'الطول (L)'
-                  }
-                  value={space.length}
-                  onChange={(v) => update({ length: v })}
-                  unit="م"
-                />
-                <NumericInput
-                  label={
-                    space.spaceType === 'staircase'
-                      ? 'عرض بيت الدرج (W)'
-                      : isBath
-                      ? 'عرض الفراغ الكامل (W)'
-                      : 'العرض (W)'
-                  }
-                  value={space.width}
-                  onChange={(v) => update({ width: v })}
-                  unit="م"
-                />
-                <NumericInput
-                  label={isBath ? 'ارتفاع الفراغ الكامل (H)' : 'الارتفاع (H)'}
-                  value={space.height}
-                  onChange={(v) => update({ height: v })}
-                  unit="م"
-                />
-              </div>
+
+              {!isAreaPerimeter ? (
+                <div className="space-y-2">
+                  {isBath && (
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <span className="text-xs font-semibold text-emerald-300">
+                        أبعاد الفراغ الكامل ({SPACE_TYPE_META[space.spaceType].label})
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        تُحسب الأرضية والسقف والجدران الخارجية على هذه الأبعاد
+                      </span>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-3 gap-3">
+                    <NumericInput
+                      label={
+                        space.spaceType === 'staircase'
+                          ? 'طول بيت الدرج (L)'
+                          : isBath
+                          ? 'طول الفراغ الكامل (L)'
+                          : 'الطول (L)'
+                      }
+                      value={space.length}
+                      onChange={(v) => update({ length: v })}
+                      unit="م"
+                    />
+                    <NumericInput
+                      label={
+                        space.spaceType === 'staircase'
+                          ? 'عرض بيت الدرج (W)'
+                          : isBath
+                          ? 'عرض الفراغ الكامل (W)'
+                          : 'العرض (W)'
+                      }
+                      value={space.width}
+                      onChange={(v) => update({ width: v })}
+                      unit="م"
+                    />
+                    <NumericInput
+                      label={isBath ? 'ارتفاع الفراغ الكامل (H)' : 'الارتفاع (H)'}
+                      value={space.height}
+                      onChange={(v) => update({ height: v })}
+                      unit="م"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3.5">
+                  {/* 1. Unified Net Area & Full Structural Height */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <NumericInput
+                      label="صافي المساحة الإجمالية الواحدة"
+                      value={safeNum(space.areaM2)}
+                      onChange={(v) => update({ areaM2: v })}
+                      unit="م²"
+                      accent="emerald"
+                    />
+                    <NumericInput
+                      label="الارتفاع الكامل للفراغ (حتى السقف الإنشائي)"
+                      value={space.height}
+                      onChange={(v) => update({ height: v })}
+                      unit="م"
+                      accent="emerald"
+                    />
+                  </div>
+
+                  {/* False Ceiling 60x60 Toggle & Drop + Optional Custom Ceiling Area */}
+                  <div className="rounded-xl bg-[#0b0f19]/70 border border-slate-800/90 p-3.5 space-y-3">
+                    <button
+                      type="button"
+                      aria-pressed={metrics.hasFalseCeiling}
+                      onClick={handleToggleFalseCeiling}
+                      className={`flex w-full items-center justify-between gap-3 min-h-[44px] px-3.5 py-2 rounded-xl border text-right transition-colors ${
+                        metrics.hasFalseCeiling
+                          ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-200'
+                          : 'bg-[#111827] border-slate-700/80 text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 text-xs sm:text-sm font-semibold">
+                        <Layers
+                          className={`h-4 w-4 shrink-0 ${
+                            metrics.hasFalseCeiling ? 'text-emerald-400' : 'text-slate-400'
+                          }`}
+                        />
+                        <span>يوجد سقف مستعار (بلاطات 60×60)</span>
+                      </span>
+                      <span
+                        className={`text-xs font-bold shrink-0 ${
+                          metrics.hasFalseCeiling ? 'text-emerald-300' : 'text-slate-500'
+                        }`}
+                      >
+                        {metrics.hasFalseCeiling ? 'مفعّل' : 'غير مفعّل'}
+                      </span>
+                    </button>
+
+                    <div
+                      className={`grid gap-3 ${
+                        metrics.hasFalseCeiling ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'
+                      }`}
+                    >
+                      {metrics.hasFalseCeiling && (
+                        <NumericInput
+                          label="مقدار السقوط (افتراضي 0.30 م)"
+                          value={space.ceilingDropM ?? DEFAULT_FALSE_CEILING_DROP_M}
+                          placeholder="0"
+                          onChange={(v) => update({ ceilingDropM: v })}
+                          unit="م"
+                          accent="emerald"
+                        />
+                      )}
+                      <NumericInput
+                        label="مساحة سقف مخصصة (اختياري — افتراضياً تطابق المساحة)"
+                        value={space.ceilingAreaM2 ?? 0}
+                        placeholder={
+                          metrics.areaM2 > 0 ? String(round2(metrics.areaM2)) : 'تلقائي'
+                        }
+                        onChange={(v) => update({ ceilingAreaM2: v > 0 ? v : undefined })}
+                        unit="م²"
+                        accent="emerald"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-300">
+                      <span>
+                        {metrics.hasFalseCeiling
+                          ? 'الارتفاع الصافي تحت السقف المستعار: '
+                          : 'الارتفاع الصافي للجدران: '}
+                        <strong className="font-num text-emerald-300">
+                          {formatNum(metrics.clearMainHeightM)}
+                        </strong>{' '}
+                        م
+                      </span>
+                      {metrics.hasFalseCeiling && metrics.ceilingAreaM2 > 0 && (
+                        <>
+                          <span className="text-slate-600" aria-hidden="true">
+                            ·
+                          </span>
+                          <span>
+                            العدد التقديري لبلاطات 60×60 ≈{' '}
+                            <strong className="font-num text-cyan-300">
+                              {metrics.estimatedCeilingTiles60}
+                            </strong>{' '}
+                            بلاطة{' '}
+                            <span className="text-[11px] text-slate-500">(البند بالمتر المربع)</span>
+                          </span>
+                        </>
+                      )}
+                      {metrics.hasFalseCeiling && metrics.ceilingPerimeterAngleM > 0 && (
+                        <>
+                          <span className="text-slate-600" aria-hidden="true">
+                            ·
+                          </span>
+                          <span>
+                            زاوية محيطية:{' '}
+                            <strong className="font-num text-slate-200">
+                              {formatNum(metrics.ceilingPerimeterAngleM)}
+                            </strong>{' '}
+                            م.ط
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 2. Main Interior Wall Perimeter */}
+                  <div className="rounded-xl bg-[#0b0f19]/70 border border-slate-800/90 p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-emerald-300">
+                        محيط الجدران الداخلية الرئيسية (ما عدا الفراغات الفرعية)
+                      </span>
+                      <SidesSumHelper
+                        title="جمع أضلاع المحيط الرئيسي"
+                        accent="emerald"
+                        onApply={(sum) => update({ mainPerimeterM: sum })}
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <NumericInput
+                        label="المحيط الرئيسي"
+                        value={space.mainPerimeterM ?? safeNum(space.perimeterM)}
+                        onChange={(v) => update({ mainPerimeterM: v })}
+                        unit="م.ط"
+                        accent="emerald"
+                      />
+                      <NumericInput
+                        label="ارتفاع تشطيب/سيراميك رئيسي مخصص (اختياري)"
+                        value={space.mainCeramicHeightM ?? 0}
+                        placeholder={
+                          metrics.clearMainHeightM > 0
+                            ? String(round2(metrics.clearMainHeightM))
+                            : 'تلقائي'
+                        }
+                        onChange={(v) => update({ mainCeramicHeightM: v > 0 ? v : undefined })}
+                        unit="م"
+                        accent="emerald"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-400">
+                      <span>
+                        {metrics.hasCustomMainCeramicHeight
+                          ? `ارتفاع رئيسي مخصص: ${formatNum(metrics.mainFinishHeightM)} م`
+                          : `الارتفاع المعتمد تلقائياً: ${formatNum(metrics.clearMainHeightM)} م`}
+                      </span>
+                      <span className="text-slate-600" aria-hidden="true">
+                        ·
+                      </span>
+                      <span>
+                        قبل الخصم:{' '}
+                        <strong className="font-num text-slate-200">
+                          {formatNum(metrics.mainWallGross)}
+                        </strong>{' '}
+                        م²
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* 3. Sub-Space Interior Perimeter */}
+                  {!showSubPerimeterSection ? (
+                    <button
+                      type="button"
+                      onClick={() => setSubPerimeterManuallyShown(true)}
+                      className="w-full inline-flex items-center justify-center gap-1.5 min-h-[42px] rounded-xl border border-dashed border-cyan-500/40 bg-cyan-500/[0.04] hover:bg-cyan-500/10 text-xs font-semibold text-cyan-300 transition-colors"
+                    >
+                      <Plus className="h-4 w-4" />
+                      <span>إضافة فراغات فرعية</span>
+                    </button>
+                  ) : (
+                    <div className="rounded-xl bg-[#0b0f19]/70 border border-cyan-500/30 p-3.5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-cyan-300">
+                          محيط جدران الفراغات الفرعية (خلاءات / قواطع داخلية)
+                        </span>
+                        <SidesSumHelper
+                          title="جمع أضلاع المحيط الفرعي"
+                          accent="cyan"
+                          onApply={(sum) => update({ subPerimeterM: sum })}
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <NumericInput
+                          label={
+                            metrics.subPerimeterMode === 'centerline_both_sides'
+                              ? 'طول القواطع الفرعية (يُضرب ×2 وجهين)'
+                              : 'محيط الأوجه للفراغات الفرعية'
+                          }
+                          value={safeNum(space.subPerimeterM)}
+                          onChange={(v) => update({ subPerimeterM: v })}
+                          unit="م.ط"
+                          accent="cyan"
+                        />
+                        <NumericInput
+                          label="ارتفاع جدران الفراغات الفرعية (افتراضي 2.20 م)"
+                          value={space.subWallHeightM ?? DEFAULT_SUB_WALL_HEIGHT_M}
+                          placeholder="0"
+                          onChange={(v) => update({ subWallHeightM: v })}
+                          unit="م"
+                          accent="cyan"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="space-y-1">
+                          <span className="text-[11px] font-medium text-slate-400 block">
+                            طريقة احتساب المحيط الفرعي
+                          </span>
+                          <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#111827] border border-slate-800 p-1">
+                            <button
+                              type="button"
+                              aria-pressed={metrics.subPerimeterMode === 'faces'}
+                              onClick={() => update({ subPerimeterMode: 'faces' })}
+                              className={`min-h-[38px] px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                metrics.subPerimeterMode === 'faces'
+                                  ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
+                                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                              }`}
+                            >
+                              محيط الأوجه (×1)
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={metrics.subPerimeterMode === 'centerline_both_sides'}
+                              onClick={() =>
+                                update({ subPerimeterMode: 'centerline_both_sides' })
+                              }
+                              className={`min-h-[38px] px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                metrics.subPerimeterMode === 'centerline_both_sides'
+                                  ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
+                                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                              }`}
+                            >
+                              طول القاطع (×2 وجهين)
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <span className="text-[11px] font-medium text-slate-400 block">
+                            أعلى ارتفاع {formatNum(metrics.subWallHeightM)} م
+                          </span>
+                          <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#111827] border border-slate-800 p-1">
+                            <button
+                              type="button"
+                              aria-pressed={metrics.subAboveWallMode === 'none'}
+                              onClick={() => update({ subAboveWallMode: 'none' })}
+                              className={`min-h-[38px] px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors truncate ${
+                                metrics.subAboveWallMode === 'none'
+                                  ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
+                                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                              }`}
+                            >
+                              تنتهي عند {formatNum(metrics.subWallHeightM)} م
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={metrics.subAboveWallMode === 'paint_to_ceiling'}
+                              onClick={() => update({ subAboveWallMode: 'paint_to_ceiling' })}
+                              className={`min-h-[38px] px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors truncate ${
+                                metrics.subAboveWallMode === 'paint_to_ceiling'
+                                  ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
+                                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                              }`}
+                            >
+                              استكمال دهان/قصارة للسقف
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {metrics.subEffectivePerimeterM > 0 && (
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-400">
+                          <span>
+                            المحيط الفعلي:{' '}
+                            <strong className="font-num text-cyan-300">
+                              {formatNum(metrics.subEffectivePerimeterM)}
+                            </strong>{' '}
+                            م.ط
+                          </span>
+                          <span className="text-slate-600" aria-hidden="true">
+                            ·
+                          </span>
+                          <span>
+                            قبل الخصم:{' '}
+                            <strong className="font-num text-slate-200">
+                              {formatNum(metrics.subWallGross)}
+                            </strong>{' '}
+                            م²
+                          </span>
+                          {metrics.subAboveWallMode === 'paint_to_ceiling' &&
+                            metrics.subAboveHeightM > 0 && (
+                              <>
+                                <span className="text-slate-600" aria-hidden="true">
+                                  ·
+                                </span>
+                                <span className="text-cyan-300">
+                                  شريط فوق الفرعي ({formatNum(metrics.subAboveHeightM)} م):{' '}
+                                  <strong className="font-num">
+                                    +{formatNum(metrics.subAboveNet)}
+                                  </strong>{' '}
+                                  م² للدهان{space.wallFullPlaster ? ' والقصارة' : ''}
+                                </span>
+                              </>
+                            )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Non-blocking Isoperimetric Sanity Check */}
+                  {metrics.isoperimetric.checked && !metrics.isoperimetric.isValid && (
+                    <div
+                      role="status"
+                      className="flex items-start gap-2.5 rounded-xl bg-amber-500/10 border border-amber-500/35 px-3.5 py-2.5 text-xs leading-relaxed text-amber-200"
+                    >
+                      <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />
+                      <span>
+                        <strong>تنبيه هندسي:</strong> المحيط{' '}
+                        {metrics.isoperimetric.includesSubPerimeter
+                          ? 'الإجمالي (رئيسي + فرعي)'
+                          : 'الرئيسي'}{' '}
+                        (
+                        <span className="font-num">
+                          {formatNum(metrics.isoperimetric.checkedPerimeterM)}
+                        </span>{' '}
+                        م.ط) أقل من الحد الأدنى الممكن هندسياً لمساحة{' '}
+                        <span className="font-num">{formatNum(metrics.areaM2)}</span> م² (≈{' '}
+                        <span className="font-num">
+                          {formatNum(metrics.isoperimetric.minPossiblePerimeterM)}
+                        </span>{' '}
+                        م.ط). راجع القيم عند الحاجة (لا يمنع الحفظ).
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Collapsible Optional Settings */}
+                  <div className="rounded-xl bg-[#0b0f19]/50 border border-slate-800/80">
+                    <button
+                      type="button"
+                      onClick={() => setShowApAdvanced((prev) => !prev)}
+                      className="flex w-full items-center justify-between gap-2 min-h-[42px] px-3.5 py-2 text-xs font-semibold text-slate-300 hover:text-slate-100 transition-colors"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <SlidersHorizontal className="h-3.5 w-3.5 text-slate-400" />
+                        <span>خيارات إضافية (قصارة فوق السقف / قواطع بلوك 10 سم)</span>
+                      </span>
+                      {showApAdvanced ? (
+                        <ChevronUp className="h-4 w-4 text-slate-400" />
+                      ) : (
+                        <ChevronDown className="h-4 w-4 text-slate-400" />
+                      )}
+                    </button>
+
+                    {showApAdvanced && (
+                      <div className="border-t border-slate-800/80 p-3.5 space-y-3">
+                        {metrics.hasFalseCeiling && (
+                          <div className="space-y-1.5">
+                            <button
+                              type="button"
+                              aria-pressed={Boolean(space.plasterAboveFalseCeiling)}
+                              onClick={() =>
+                                update({
+                                  plasterAboveFalseCeiling: !space.plasterAboveFalseCeiling,
+                                })
+                              }
+                              className={`flex w-full items-center justify-between gap-3 min-h-[42px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
+                                space.plasterAboveFalseCeiling
+                                  ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-200'
+                                  : 'bg-[#111827] border-slate-800 text-slate-300 hover:border-slate-700'
+                              }`}
+                            >
+                              <span>
+                                احتساب قصارة فوق السقف المستعار ({formatNum(metrics.ceilingDropM)} م
+                                مخفية)
+                              </span>
+                              <span
+                                className={
+                                  space.plasterAboveFalseCeiling
+                                    ? 'text-emerald-300'
+                                    : 'text-slate-500'
+                                }
+                              >
+                                {space.plasterAboveFalseCeiling ? 'نعم' : 'لا'}
+                              </span>
+                            </button>
+                            {metrics.plasterAboveFalseCeiling && (
+                              <p className="text-[11px] text-slate-400">
+                                يُضاف{' '}
+                                <strong className="font-num text-emerald-300">
+                                  +{formatNum(metrics.aboveCeilingPlasterNet)}
+                                </strong>{' '}
+                                م² لبند القصارة فقط (لا يُضاف للسيراميك أو الدهان).
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="space-y-1.5">
+                          <NumericInput
+                            label="طول قواطع بلوك 10 سم للفراغات الفرعية (اختياري)"
+                            value={space.subMasonryLengthM ?? 0}
+                            placeholder="0"
+                            onChange={(v) =>
+                              update({ subMasonryLengthM: v > 0 ? v : undefined })
+                            }
+                            unit="م.ط"
+                            accent="cyan"
+                          />
+                          {metrics.subMasonryAreaM2 > 0 ? (
+                            <p className="text-[11px] text-cyan-300">
+                              يُضاف{' '}
+                              <strong className="font-num">
+                                {formatNum(metrics.subMasonryAreaM2)}
+                              </strong>{' '}
+                              م² ({formatNum(metrics.subMasonryLengthM)} م.ط ×{' '}
+                              {formatNum(metrics.subMasonryHeightM)} م) لبند بلوك 10 سم مباشرةً دون
+                              مضاعفة السيراميك.
+                            </p>
+                          ) : (
+                            <p className="text-[11px] text-slate-500">
+                              اتركه فارغاً عند احتساب البلوك من تبويب «البلوك والطينة» أو من أداة
+                              «التخطيط التلقائي».
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
-            {/* Sub-Rooms Section specifically for Bathrooms / Prefab Bathrooms (hidden during pure prefab unit supply) */}
-            {isBath && !isPrefabSupply && (
+            {/* Sub-Rooms Section specifically for Bathrooms / Prefab Bathrooms (hidden during pure prefab supply or area_perimeter mode) */}
+            {isBath && !isPrefabSupply && !isAreaPerimeter && (
               <div className="rounded-xl bg-[#0b0f19]/75 border border-cyan-500/30 p-4 space-y-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
@@ -1633,79 +2233,204 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
           </div>
 
           {/* Live Geometry Summary Strip */}
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl bg-[#0b0f19] border border-slate-800/90 px-4 py-3 text-xs">
-            <div>
-              <span className="text-slate-400">
-                {isBath ? 'أرضية / سقف: ' : 'مساحة الأرضية: '}
-              </span>
-              <span className="font-num font-semibold text-emerald-400">
-                {formatNum(calc.singleFloorArea)}
-              </span>
-              <span className="text-slate-500"> م²</span>
-            </div>
-            <span className="text-slate-700" aria-hidden="true">
-              /
-            </span>
-            {isBath && calc.singleSubRoomsWallArea > 0 ? (
-              <>
-                <div>
-                  <span className="text-slate-400">جدران الفراغ الرئيسي: </span>
-                  <span className="font-num font-semibold text-slate-200">
-                    {formatNum(calc.singleMainWallArea)}
-                  </span>
-                  <span className="text-slate-500"> م²</span>
-                </div>
-                <span className="text-slate-700" aria-hidden="true">
-                  /
+          {isAreaPerimeter ? (
+            <div className="rounded-xl bg-[#0b0f19] border border-slate-800/90 px-4 py-3 text-xs space-y-2">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span>
+                  <span className="text-slate-400">الأرضية: </span>
+                  <strong className="font-num text-emerald-400">
+                    {formatNum(metrics.areaM2)}
+                  </strong>{' '}
+                  <span className="text-slate-500">م²</span>
                 </span>
-                <div>
-                  <span className="text-slate-400">جدران الفراغات الفرعية: </span>
-                  <span className="font-num font-semibold text-cyan-300">
-                    +{formatNum(calc.singleSubRoomsWallArea)}
+                <span className="text-slate-700" aria-hidden="true">
+                  ·
+                </span>
+                <span>
+                  <span className="text-slate-400">السقف: </span>
+                  <strong className="font-num text-slate-200">
+                    {formatNum(metrics.ceilingAreaM2)}
+                  </strong>{' '}
+                  <span className="text-slate-500">م²</span>
+                  {metrics.hasFalseCeiling && metrics.estimatedCeilingTiles60 > 0 && (
+                    <span className="text-slate-400">
+                      {' '}
+                      (≈{' '}
+                      <span className="font-num text-cyan-300">
+                        {metrics.estimatedCeilingTiles60}
+                      </span>{' '}
+                      بلاطة)
+                    </span>
+                  )}
+                </span>
+                <span className="text-slate-700" aria-hidden="true">
+                  ·
+                </span>
+                <span>
+                  <span className="text-slate-400">خصم الفتحات: </span>
+                  <strong className="font-num text-amber-400">
+                    -{formatNum(metrics.totalWallDeduction)}
+                  </strong>{' '}
+                  <span className="text-slate-500">م²</span>
+                </span>
+                {mult > 1 && (
+                  <>
+                    <span className="text-slate-700" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="text-cyan-300 font-medium">
+                      × <span className="font-num font-bold">{mult}</span> متماثل
+                    </span>
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-2 border-t border-slate-800/80">
+                <span>
+                  <span className="text-slate-400">
+                    رئيسي (<span className="font-num">{formatNum(metrics.mainPerimeterM)}</span> م.ط
+                    × <span className="font-num">{formatNum(metrics.mainFinishHeightM)}</span> م):{' '}
                   </span>
-                  <span className="text-slate-500"> م²</span>
-                </div>
-              </>
-            ) : (
+                  <strong className="font-num text-slate-100">
+                    {formatNum(metrics.mainWallNet)}
+                  </strong>{' '}
+                  <span className="text-slate-500">م²</span>
+                </span>
+                {metrics.subEffectivePerimeterM > 0 && (
+                  <>
+                    <span className="text-slate-700" aria-hidden="true">
+                      |
+                    </span>
+                    <span>
+                      <span className="text-slate-400">
+                        فرعي (
+                        <span className="font-num">
+                          {formatNum(metrics.subEffectivePerimeterM)}
+                        </span>{' '}
+                        م.ط × <span className="font-num">{formatNum(metrics.subWallHeightM)}</span>{' '}
+                        م):{' '}
+                      </span>
+                      <strong className="font-num text-cyan-300">
+                        {formatNum(metrics.subWallNet)}
+                      </strong>{' '}
+                      <span className="text-slate-500">م²</span>
+                    </span>
+                  </>
+                )}
+                <span className="text-slate-700" aria-hidden="true">
+                  |
+                </span>
+                <span>
+                  <span className="text-slate-300 font-medium">
+                    {space.wallCeramic ? 'المجموع الصافي للسيراميك: ' : 'المجموع الصافي للجدران: '}
+                  </span>
+                  <strong className="font-num text-emerald-400">
+                    {formatNum(metrics.totalWallNet)}
+                  </strong>{' '}
+                  <span className="text-slate-500">م²</span>
+                </span>
+                {metrics.subAboveNet > 0 && (
+                  <>
+                    <span className="text-slate-700" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="text-cyan-300">
+                      فوق الفرعي (دهان):{' '}
+                      <strong className="font-num">+{formatNum(metrics.subAboveNet)}</strong> م²
+                    </span>
+                  </>
+                )}
+                {metrics.aboveCeilingPlasterNet > 0 && (
+                  <>
+                    <span className="text-slate-700" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="text-emerald-300">
+                      فوق السقف (قصارة):{' '}
+                      <strong className="font-num">
+                        +{formatNum(metrics.aboveCeilingPlasterNet)}
+                      </strong>{' '}
+                      م²
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl bg-[#0b0f19] border border-slate-800/90 px-4 py-3 text-xs">
               <div>
-                <span className="text-slate-400">إجمالي الجدران: </span>
-                <span className="font-num font-semibold text-slate-200">
-                  {formatNum(calc.singleGrossWallArea)}
+                <span className="text-slate-400">
+                  {isBath ? 'أرضية / سقف: ' : 'مساحة الأرضية: '}
+                </span>
+                <span className="font-num font-semibold text-emerald-400">
+                  {formatNum(calc.singleFloorArea)}
                 </span>
                 <span className="text-slate-500"> م²</span>
               </div>
-            )}
-            <span className="text-slate-700" aria-hidden="true">
-              /
-            </span>
-            <div>
-              <span className="text-slate-400">خصم الفتحات: </span>
-              <span className="font-num font-semibold text-amber-400">
-                -{formatNum(calc.singleOpeningsArea)}
+              <span className="text-slate-700" aria-hidden="true">
+                /
               </span>
-              <span className="text-slate-500"> م²</span>
-            </div>
-            <span className="text-slate-700" aria-hidden="true">
-              /
-            </span>
-            <div>
-              <span className="text-slate-400">صافي الجدران: </span>
-              <span className="font-num font-semibold text-cyan-300">
-                {formatNum(calc.singleNetWallArea)}
-              </span>
-              <span className="text-slate-500"> م²</span>
-            </div>
-            {mult > 1 && (
-              <>
-                <span className="text-slate-700" aria-hidden="true">
-                  /
-                </span>
-                <div className="text-cyan-300 font-medium">
-                  جميع الكميات مضروبة تلقائياً × <span className="font-num font-bold">{mult}</span>
+              {isBath && calc.singleSubRoomsWallArea > 0 ? (
+                <>
+                  <div>
+                    <span className="text-slate-400">جدران الفراغ الرئيسي: </span>
+                    <span className="font-num font-semibold text-slate-200">
+                      {formatNum(calc.singleMainWallArea)}
+                    </span>
+                    <span className="text-slate-500"> م²</span>
+                  </div>
+                  <span className="text-slate-700" aria-hidden="true">
+                    /
+                  </span>
+                  <div>
+                    <span className="text-slate-400">جدران الفراغات الفرعية: </span>
+                    <span className="font-num font-semibold text-cyan-300">
+                      +{formatNum(calc.singleSubRoomsWallArea)}
+                    </span>
+                    <span className="text-slate-500"> م²</span>
+                  </div>
+                </>
+              ) : (
+                <div>
+                  <span className="text-slate-400">إجمالي الجدران: </span>
+                  <span className="font-num font-semibold text-slate-200">
+                    {formatNum(calc.singleGrossWallArea)}
+                  </span>
+                  <span className="text-slate-500"> م²</span>
                 </div>
-              </>
-            )}
-          </div>
+              )}
+              <span className="text-slate-700" aria-hidden="true">
+                /
+              </span>
+              <div>
+                <span className="text-slate-400">خصم الفتحات: </span>
+                <span className="font-num font-semibold text-amber-400">
+                  -{formatNum(calc.singleOpeningsArea)}
+                </span>
+                <span className="text-slate-500"> م²</span>
+              </div>
+              <span className="text-slate-700" aria-hidden="true">
+                /
+              </span>
+              <div>
+                <span className="text-slate-400">صافي الجدران: </span>
+                <span className="font-num font-semibold text-cyan-300">
+                  {formatNum(calc.singleNetWallArea)}
+                </span>
+                <span className="text-slate-500"> م²</span>
+              </div>
+              {mult > 1 && (
+                <>
+                  <span className="text-slate-700" aria-hidden="true">
+                    /
+                  </span>
+                  <div className="text-cyan-300 font-medium">
+                    جميع الكميات مضروبة تلقائياً × <span className="font-num font-bold">{mult}</span>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
 
           {/* Quick Inner Section Tabs (Fast Mobile Navigation — 1 tap to any section) */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 rounded-xl bg-[#0b0f19] border border-slate-800 p-1">
@@ -1894,7 +2619,9 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
 
                 <div className="space-y-2">
                   <span className="text-xs font-medium text-slate-400 block">
-                    نوع السقف (يعتمد مساحة الأرضية)
+                    {isAreaPerimeter
+                      ? `نوع السقف (المساحة: ${formatNum(metrics.ceilingAreaM2)} م²)`
+                      : 'نوع السقف (يعتمد مساحة الأرضية)'}
                   </span>
                   <div className="flex flex-wrap gap-2">
                     {CEILING_LIST.map((ct) => {
@@ -1903,7 +2630,23 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                         <button
                           key={ct}
                           type="button"
-                          onClick={() => update({ ceilingType: ct })}
+                          onClick={() => {
+                            if (isAreaPerimeter) {
+                              if (ct === 'tiles_60x60') {
+                                update({
+                                  ceilingType: ct,
+                                  hasFalseCeiling: true,
+                                  ceilingDropM: space.ceilingDropM ?? DEFAULT_FALSE_CEILING_DROP_M,
+                                });
+                              } else if (ct === 'none' || ct === 'paint' || ct === 'ceramic') {
+                                update({ ceilingType: ct, hasFalseCeiling: false });
+                              } else {
+                                update({ ceilingType: ct });
+                              }
+                            } else {
+                              update({ ceilingType: ct });
+                            }
+                          }}
                           className={`min-h-[42px] px-3 py-2 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap ${
                             active
                               ? 'bg-cyan-500/15 border-cyan-400/60 text-cyan-300'
@@ -2132,7 +2875,9 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                             نعلات — طول الجدران التلقائي ({formatNum(autoSkirtingVal)} م.ط)
                           </span>
                           <span className="text-[11px] text-slate-400">
-                            يحسب 2 × (الطول + العرض) تلقائياً مع إمكانية التعديل اليدوي
+                            {isAreaPerimeter
+                              ? 'يحسب محيط الجدران الرئيسي تلقائياً مع إمكانية التعديل اليدوي'
+                              : 'يحسب 2 × (الطول + العرض) تلقائياً مع إمكانية التعديل اليدوي'}
                           </span>
                         </div>
                         {space.skirtingMode === 'manual' && (
@@ -2306,6 +3051,11 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                         ? `${formatNum(safeNum(d.count) * mult)} عدد`
                         : `${formatNum(area * mult)} م²`;
                     const isDoorOpen = openDoorId === d.id;
+                    const doorMetric = isAreaPerimeter
+                      ? metrics.openingDetailByKey[`d:${d.id}`]
+                      : undefined;
+                    const doorZone = doorMetric?.zone ?? 'main';
+                    const doorDeduct = doorMetric ? doorMetric.zoneOverlapArea : area;
 
                     return (
                       <div
@@ -2334,6 +3084,15 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                               <span className="text-xs text-slate-300 truncate">
                                 {DOOR_TYPE_LABELS[d.type].label}
                               </span>
+                              {isAreaPerimeter && (
+                                <span
+                                  className={`text-[11px] shrink-0 ${
+                                    doorZone === 'sub' ? 'text-cyan-400' : 'text-slate-400'
+                                  }`}
+                                >
+                                  · {doorZone === 'sub' ? 'فرعي' : 'رئيسي'}
+                                </span>
+                              )}
                             </div>
                             <div className="flex items-center gap-2 shrink-0 text-xs">
                               <span className="hidden sm:inline font-num text-slate-400">
@@ -2389,7 +3148,42 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                               />
                             </div>
 
+                            {isAreaPerimeter && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                                <span className="text-[11px] font-medium text-slate-400">
+                                  نطاق الخصم (من أي محيط)
+                                </span>
+                                <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#111827] border border-slate-800 p-1">
+                                  <button
+                                    type="button"
+                                    aria-pressed={doorZone === 'main'}
+                                    onClick={() => updateDoor(d.id, { wallZone: 'main' })}
+                                    className={`min-h-[34px] px-3 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                      doorZone === 'main'
+                                        ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50'
+                                        : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                                    }`}
+                                  >
+                                    رئيسي
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-pressed={doorZone === 'sub'}
+                                    onClick={() => updateDoor(d.id, { wallZone: 'sub' })}
+                                    className={`min-h-[34px] px-3 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                      doorZone === 'sub'
+                                        ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
+                                        : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                                    }`}
+                                  >
+                                    فرعي
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
                             {isBath &&
+                              !isAreaPerimeter &&
                               isAlumDoor &&
                               space.subRooms.length > 0 &&
                               d.count !== space.subRooms.length && (
@@ -2422,12 +3216,18 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                               </button>
                             </div>
 
-                            <div className="flex items-center justify-between text-xs text-slate-400 pt-1">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 pt-1">
                               <span>
-                                خصم جدران:{' '}
+                                خصم جدران{isAreaPerimeter ? ` (${doorZone === 'sub' ? 'فرعي' : 'رئيسي'})` : ''}:{' '}
                                 <strong className="font-num text-amber-400">
-                                  -{formatNum(area)} م²
+                                  -{formatNum(doorDeduct)} م²
                                 </strong>
+                                {isAreaPerimeter && Math.abs(doorDeduct - area) > 0.005 && (
+                                  <span className="text-[11px] text-slate-500">
+                                    {' '}
+                                    (من {formatNum(area)} م² — حسب الارتفاع)
+                                  </span>
+                                )}
                               </span>
                               <span>
                                 الباب:{' '}
@@ -2490,6 +3290,11 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                         ? `${formatNum(area * mult)} م²`
                         : `${formatNum(safeNum(w.count) * mult)} عدد`;
                     const isWindowOpen = openWindowId === w.id;
+                    const winMetric = isAreaPerimeter
+                      ? metrics.openingDetailByKey[`w:${w.id}`]
+                      : undefined;
+                    const winZone = winMetric?.zone ?? 'main';
+                    const winDeduct = winMetric ? winMetric.zoneOverlapArea : area;
 
                     return (
                       <div
@@ -2518,6 +3323,15 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                               <span className="text-xs text-slate-300 truncate">
                                 {WINDOW_TYPE_LABELS[w.type].label}
                               </span>
+                              {isAreaPerimeter && (
+                                <span
+                                  className={`text-[11px] shrink-0 ${
+                                    winZone === 'sub' ? 'text-cyan-400' : 'text-slate-400'
+                                  }`}
+                                >
+                                  · {winZone === 'sub' ? 'فرعي' : 'رئيسي'}
+                                </span>
+                              )}
                             </div>
                             <div className="flex items-center gap-2 shrink-0 text-xs">
                               <span className="hidden sm:inline font-num text-slate-400">
@@ -2576,6 +3390,52 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                               />
                             </div>
 
+                            {isAreaPerimeter && (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end pt-0.5">
+                                <NumericInput
+                                  label="ارتفاع الجلسة (اختياري)"
+                                  value={w.sillHeight ?? 0}
+                                  placeholder="0"
+                                  onChange={(v) =>
+                                    updateWindow(w.id, { sillHeight: v > 0 ? v : undefined })
+                                  }
+                                  unit="م"
+                                  accent="cyan"
+                                />
+                                <div className="space-y-1.5">
+                                  <span className="text-xs font-medium text-slate-400 block">
+                                    نطاق الخصم
+                                  </span>
+                                  <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#111827] border border-slate-800 p-1 min-h-[44px] items-center">
+                                    <button
+                                      type="button"
+                                      aria-pressed={winZone === 'main'}
+                                      onClick={() => updateWindow(w.id, { wallZone: 'main' })}
+                                      className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                        winZone === 'main'
+                                          ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50'
+                                          : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                                      }`}
+                                    >
+                                      رئيسي
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-pressed={winZone === 'sub'}
+                                      onClick={() => updateWindow(w.id, { wallZone: 'sub' })}
+                                      className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                        winZone === 'sub'
+                                          ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
+                                          : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                                      }`}
+                                    >
+                                      فرعي
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+
                             {/* Attached Quick Toggles on the SAME window card */}
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                               <button
@@ -2613,12 +3473,18 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                               </button>
                             </div>
 
-                            <div className="flex items-center justify-between text-xs text-slate-400">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
                               <span>
-                                خصم جدران:{' '}
+                                خصم جدران{isAreaPerimeter ? ` (${winZone === 'sub' ? 'فرعي' : 'رئيسي'})` : ''}:{' '}
                                 <strong className="font-num text-amber-400">
-                                  -{formatNum(area)} م²
+                                  -{formatNum(winDeduct)} م²
                                 </strong>
+                                {isAreaPerimeter && Math.abs(winDeduct - area) > 0.005 && (
+                                  <span className="text-[11px] text-slate-500">
+                                    {' '}
+                                    (من {formatNum(area)} م² — حسب الارتفاع)
+                                  </span>
+                                )}
                               </span>
                               <span>
                                 الشباك:{' '}

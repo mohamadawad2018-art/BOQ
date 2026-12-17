@@ -23,6 +23,7 @@
     font-family: var(--font-sans);
     background-color: var(--app-page-bg);
     color: var(--app-text);
+    overscroll-behavior-y: contain;
   }
 
   body {
@@ -30,6 +31,7 @@
     background-color: var(--app-page-bg);
     color: var(--app-text);
     overflow-x: hidden;
+    overscroll-behavior-y: contain;
   }
 
   /* Crisp numeric alignment across all quantities and dimensions */

@@ -11,13 +11,15 @@ import {
 } from '../types/cad';
 import {
   computePlanBounds,
-  createEmptyCadFloorPlan,
+  computeWallJoinGeometry,
   formatFloorMatchLabel,
   getColumnCorners,
   getFloorHeight,
   getWallOpeningSegments,
+  sanitizeCadFloorPlan,
   wallLength,
   type SnapResult,
+  type WallJoinHint,
 } from './cadGeometry';
 import { downloadBlobOffline, sanitizeDownloadFilename } from './mobileDownload';
 
@@ -46,6 +48,8 @@ export interface CadDraftOverlay {
   end: CadPoint;
   thickness?: number;
   filled?: boolean;
+  /** When true for rect draft, renders a real-thickness 4-wall room preview */
+  asWalls?: boolean;
   color: string;
   lineWeight: number;
 }
@@ -57,16 +61,32 @@ export interface CadOpeningPreview {
   distEnd: number;
 }
 
+export interface CadColumnPreview {
+  x: number;
+  y: number;
+  width: number;
+  depth: number;
+  rotationDeg: number;
+}
+
 export interface CadRenderOptions {
   theme: 'dark' | 'light';
   showGrid?: boolean;
   selection?: CadSelection;
+  /** Render interactive cyan resize/move grip handles on the selected element */
+  showHandles?: boolean;
+  activeHandle?: string | null;
   eraseHover?: CadSelection;
   openingPreview?: CadOpeningPreview | null;
+  columnPreview?: CadColumnPreview | null;
+  closedRoomPreview?: CadPoint[] | null;
   chainAnchor?: CadPoint | null;
   eraserCursor?: { x: number; y: number; radiusPx: number } | null;
   draft?: CadDraftOverlay | null;
   snap?: SnapResult | null;
+  joinHint?: WallJoinHint | null;
+  /** Live numeric keyboard buffer while drawing a wall/line/dimension */
+  typedLength?: string | null;
 }
 
 export function worldToScreen(pt: CadPoint, vp: CadViewport): { x: number; y: number } {
@@ -77,9 +97,12 @@ export function worldToScreen(pt: CadPoint, vp: CadViewport): { x: number; y: nu
 }
 
 export function screenToWorld(sx: number, sy: number, vp: CadViewport): CadPoint {
+  const z = Number.isFinite(vp.zoom) && vp.zoom > 1e-4 ? vp.zoom : 56;
+  const ox = Number.isFinite(vp.offsetX) ? vp.offsetX : 0;
+  const oy = Number.isFinite(vp.offsetY) ? vp.offsetY : 0;
   return {
-    x: (sx - vp.offsetX) / vp.zoom,
-    y: (vp.offsetY - sy) / vp.zoom,
+    x: (sx - ox) / z,
+    y: (oy - sy) / z,
   };
 }
 
@@ -89,19 +112,23 @@ export function fitViewportToPlan(
   height: number,
   paddingPx = 72
 ): CadViewport {
-  const safeW = Math.max(200, width);
-  const safeH = Math.max(200, height);
+  const safeW = Number.isFinite(width) ? Math.max(200, width) : 800;
+  const safeH = Number.isFinite(height) ? Math.max(200, height) : 500;
   const bounds = computePlanBounds(plan);
   if (!bounds) {
     return { offsetX: safeW / 2, offsetY: safeH / 2, zoom: 56 };
   }
   const spanX = Math.max(1.5, bounds.maxX - bounds.minX);
   const spanY = Math.max(1.5, bounds.maxY - bounds.minY);
-  const zoomX = (safeW - paddingPx * 2) / spanX;
-  const zoomY = (safeH - paddingPx * 2) / spanY;
-  const zoom = Math.max(16, Math.min(180, Math.min(zoomX, zoomY)));
+  const zoomX = Math.max(16, (safeW - paddingPx * 2) / spanX);
+  const zoomY = Math.max(16, (safeH - paddingPx * 2) / spanY);
+  const rawZoom = Math.min(zoomX, zoomY);
+  const zoom = Number.isFinite(rawZoom) ? Math.max(16, Math.min(180, rawZoom)) : 56;
   const cx = (bounds.minX + bounds.maxX) / 2;
   const cy = (bounds.minY + bounds.maxY) / 2;
+  if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
+    return { offsetX: safeW / 2, offsetY: safeH / 2, zoom: 56 };
+  }
   return {
     offsetX: safeW / 2 - cx * zoom,
     offsetY: safeH / 2 + cy * zoom,
@@ -117,7 +144,11 @@ function drawRoundedRect(
   h: number,
   r: number
 ) {
-  const rr = Math.min(r, w / 2, h / 2);
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+    ctx.beginPath();
+    return;
+  }
+  const rr = Math.max(0, Math.min(Number.isFinite(r) ? r : 0, w / 2, h / 2));
   ctx.beginPath();
   ctx.moveTo(x + rr, y);
   ctx.arcTo(x + w, y, x + w, y + h, rr);
@@ -127,13 +158,84 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
-function hexWithAlpha(hex: string, alpha: number): string {
-  const clean = hex.replace('#', '');
+function hexWithAlpha(hex: string | undefined, alpha: number): string {
+  const clean = typeof hex === 'string' ? hex.replace('#', '') : '';
   if (clean.length !== 6) return `rgba(56, 189, 248, ${alpha})`;
   const r = parseInt(clean.slice(0, 2), 16);
   const g = parseInt(clean.slice(2, 4), 16);
   const b = parseInt(clean.slice(4, 6), 16);
+  if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) {
+    return `rgba(56, 189, 248, ${alpha})`;
+  }
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+const opaqueFillCache = new Map<string, string>();
+
+function getOpaqueWallFill(theme: 'dark' | 'light', rawColor: string): string {
+  const lower = (rawColor || '#e2e8f0').toLowerCase();
+  const key = `${theme}:${lower}`;
+  const hit = opaqueFillCache.get(key);
+  if (hit) return hit;
+
+  if (lower === '#e2e8f0' || lower === '#f8fafc' || lower === '#0f172a') {
+    const val = theme === 'dark' ? '#243142' : '#cbd5e1';
+    opaqueFillCache.set(key, val);
+    return val;
+  }
+
+  const clean = lower.replace('#', '');
+  if (clean.length !== 6) {
+    const val = theme === 'dark' ? '#243142' : '#cbd5e1';
+    opaqueFillCache.set(key, val);
+    return val;
+  }
+  const sr = parseInt(clean.slice(0, 2), 16);
+  const sg = parseInt(clean.slice(2, 4), 16);
+  const sb = parseInt(clean.slice(4, 6), 16);
+  const br = theme === 'dark' ? 11 : 255;
+  const bg = theme === 'dark' ? 15 : 255;
+  const bb = theme === 'dark' ? 25 : 255;
+  const t = theme === 'dark' ? 0.25 : 0.22;
+  const r = Math.round(br + (sr - br) * t);
+  const g = Math.round(bg + (sg - bg) * t);
+  const b = Math.round(bb + (sb - bb) * t);
+  const val = `rgb(${r}, ${g}, ${b})`;
+  opaqueFillCache.set(key, val);
+  return val;
+}
+
+function drawWallCornerChip(
+  ctx: CanvasRenderingContext2D,
+  wall: CadWall,
+  ux: number,
+  uy: number,
+  nx: number,
+  ny: number,
+  ht: number,
+  alongM: number,
+  val: number,
+  accent: string,
+  vp: CadViewport
+) {
+  if (val < 0.01) return;
+  const posX = vp.offsetX + (wall.x1 + ux * alongM - nx * (ht + 0.28)) * vp.zoom;
+  const posY = vp.offsetY - (wall.y1 + uy * alongM - ny * (ht + 0.28)) * vp.zoom;
+  const label = `${val.toFixed(2)}م`;
+  ctx.save();
+  ctx.font = '700 10px ui-monospace, SFMono-Regular, monospace';
+  const tw = ctx.measureText(label).width + 10;
+  drawRoundedRect(ctx, posX - tw / 2, posY - 9, tw, 18, 4);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+  ctx.fill();
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = '#f8fafc';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, posX, posY);
+  ctx.restore();
 }
 
 function drawShortArcScreen(
@@ -144,12 +246,12 @@ function drawShortArcScreen(
   lineWidth: number
 ) {
   const rPx = Math.hypot(latchS.x - hingeS.x, latchS.y - hingeS.y);
-  if (rPx < 1) return;
+  if (!Number.isFinite(rPx) || rPx < 1 || rPx > 100000) return;
   const a1 = Math.atan2(latchS.y - hingeS.y, latchS.x - hingeS.x);
   const a2 = Math.atan2(tipS.y - hingeS.y, tipS.x - hingeS.x);
-  let delta = a2 - a1;
-  while (delta > Math.PI) delta -= Math.PI * 2;
-  while (delta < -Math.PI) delta += Math.PI * 2;
+  if (!Number.isFinite(a1) || !Number.isFinite(a2)) return;
+  const twoPi = Math.PI * 2;
+  const delta = ((((a2 - a1 + Math.PI) % twoPi) + twoPi) % twoPi) - Math.PI;
   ctx.save();
   ctx.setLineDash([4, 3]);
   ctx.lineWidth = lineWidth;
@@ -505,103 +607,431 @@ function drawOpeningSymbol(
   ctx.restore();
 }
 
-function drawWall(
+interface SolidWallQuad {
+  c1x: number;
+  c1y: number;
+  c2x: number;
+  c2y: number;
+  c3x: number;
+  c3y: number;
+  c4x: number;
+  c4y: number;
+  capStart: boolean;
+  capEnd: boolean;
+  joinedStart: boolean;
+  joinedEnd: boolean;
+  strokeColor: string;
+  fillColor: string;
+  lw: number;
+  isSelected: boolean;
+  isErase: boolean;
+}
+
+/**
+ * Renders all walls using a seamless 2-pass architectural merge pipeline:
+ *  1) Outer mitered side strokes (2x lineWidth) + free end caps
+ *  2) Opaque unified core fills + junction hub polygons (erases every internal L/T/X seam)
+ *  3) Selection / erase hover highlight overlay
+ *  4) Architectural door/window symbols + subtle length labels
+ */
+function drawMergedWalls(
   ctx: CanvasRenderingContext2D,
-  wall: CadWall,
+  walls: CadWall[],
   vp: CadViewport,
   theme: 'dark' | 'light',
   selection: CadSelection,
   eraseHover: CadSelection
 ) {
-  const len = wallLength(wall);
-  if (len < 0.01) return;
-  const ux = (wall.x2 - wall.x1) / len;
-  const uy = (wall.y2 - wall.y1) / len;
-  const nx = -uy;
-  const ny = ux;
-  const ht = wall.thickness / 2;
+  if (walls.length === 0) return;
 
-  const isWallErase = eraseHover?.kind === 'wall' && eraseHover.id === wall.id;
-  const isWallSelected = !isWallErase && selection?.kind === 'wall' && selection.id === wall.id;
+  const joinGeom = computeWallJoinGeometry(walls);
+  const quads: SolidWallQuad[] = [];
+  const openingsToDraw: Array<{
+    wall: CadWall;
+    p1: CadPoint;
+    p2: CadPoint;
+    ux: number;
+    uy: number;
+    nx: number;
+    ny: number;
+    ht: number;
+    len: number;
+    segStart: number;
+    segEnd: number;
+    op: CadOpening;
+    selected: boolean;
+    eraseHover: boolean;
+  }> = [];
+  const labelWalls: Array<{ wall: CadWall; len: number; isSelected: boolean }> = [];
+
   const defaultStroke = theme === 'dark' ? '#e2e8f0' : '#0f172a';
-  const strokeColor = isWallErase
-    ? '#ef4444'
-    : isWallSelected
-      ? '#22d3ee'
-      : theme === 'light' && wall.color.toLowerCase() === '#e2e8f0'
+  const ox = vp.offsetX;
+  const oy = vp.offsetY;
+  const z = vp.zoom;
+
+  for (const wall of walls) {
+    const len = wallLength(wall);
+    if (len < 0.01) continue;
+    const ux = (wall.x2 - wall.x1) / len;
+    const uy = (wall.y2 - wall.y1) / len;
+    const nx = -uy;
+    const ny = ux;
+    const ht = wall.thickness * 0.5;
+    const endJoin = joinGeom.ends.get(wall.id);
+
+    const isWallErase = eraseHover?.kind === 'wall' && eraseHover.id === wall.id;
+    const isWallSelected = !isWallErase && selection?.kind === 'wall' && selection.id === wall.id;
+    const baseStroke =
+      theme === 'light' && (wall.color || '').toLowerCase() === '#e2e8f0'
         ? '#0f172a'
         : wall.color || defaultStroke;
-  const fillColor = isWallErase
-    ? 'rgba(239, 68, 68, 0.32)'
-    : isWallSelected
-      ? 'rgba(34, 211, 238, 0.28)'
-      : theme === 'dark'
-        ? 'rgba(148, 163, 184, 0.22)'
-        : 'rgba(51, 65, 85, 0.14)';
+    const fillColor = getOpaqueWallFill(theme, wall.color || defaultStroke);
+    const lw = Math.max(1.2, (wall.lineWeight || 2) * 0.9);
 
-  const segments = getWallOpeningSegments(wall);
+    const segments = getWallOpeningSegments(wall);
 
-  for (const seg of segments) {
-    const p1 = { x: wall.x1 + ux * seg.start, y: wall.y1 + uy * seg.start };
-    const p2 = { x: wall.x1 + ux * seg.end, y: wall.y1 + uy * seg.end };
+    for (const seg of segments) {
+      const p1x = wall.x1 + ux * seg.start;
+      const p1y = wall.y1 + uy * seg.start;
+      const p2x = wall.x1 + ux * seg.end;
+      const p2y = wall.y1 + uy * seg.end;
 
-    if (!seg.opening) {
-      const c1 = worldToScreen({ x: p1.x + nx * ht, y: p1.y + ny * ht }, vp);
-      const c2 = worldToScreen({ x: p2.x + nx * ht, y: p2.y + ny * ht }, vp);
-      const c3 = worldToScreen({ x: p2.x - nx * ht, y: p2.y - ny * ht }, vp);
-      const c4 = worldToScreen({ x: p1.x - nx * ht, y: p1.y - ny * ht }, vp);
+      if (!seg.opening) {
+        const atStart = seg.start <= 0.02 && Boolean(endJoin);
+        const atEnd = seg.end >= len - 0.02 && Boolean(endJoin);
 
-      ctx.beginPath();
-      ctx.moveTo(c1.x, c1.y);
-      ctx.lineTo(c2.x, c2.y);
-      ctx.lineTo(c3.x, c3.y);
-      ctx.lineTo(c4.x, c4.y);
-      ctx.closePath();
-      ctx.fillStyle = fillColor;
-      ctx.fill();
-      ctx.strokeStyle = strokeColor;
-      ctx.lineWidth = Math.max(
-        1.2,
-        (wall.lineWeight || 2) * (isWallSelected || isWallErase ? 1.5 : 0.95)
-      );
-      ctx.stroke();
-    } else {
-      const op = seg.opening;
-      const isOpErase =
-        isWallErase ||
-        (eraseHover?.kind === 'opening' && eraseHover.wallId === wall.id && eraseHover.id === op.id);
-      const isOpSelected =
-        !isOpErase &&
-        selection?.kind === 'opening' &&
-        selection.wallId === wall.id &&
-        selection.id === op.id;
-      drawOpeningSymbol(ctx, p1, p2, ux, uy, nx, ny, ht, op, vp, theme, {
-        selected: isOpSelected,
-        eraseHover: isOpErase,
-        ghost: false,
-      });
+        const sLeft = atStart ? endJoin!.start.left : { x: p1x + nx * ht, y: p1y + ny * ht };
+        const sRight = atStart ? endJoin!.start.right : { x: p1x - nx * ht, y: p1y - ny * ht };
+        const eLeft = atEnd ? endJoin!.end.left : { x: p2x + nx * ht, y: p2y + ny * ht };
+        const eRight = atEnd ? endJoin!.end.right : { x: p2x - nx * ht, y: p2y - ny * ht };
+
+        quads.push({
+          c1x: ox + sLeft.x * z,
+          c1y: oy - sLeft.y * z,
+          c2x: ox + eLeft.x * z,
+          c2y: oy - eLeft.y * z,
+          c3x: ox + eRight.x * z,
+          c3y: oy - eRight.y * z,
+          c4x: ox + sRight.x * z,
+          c4y: oy - sRight.y * z,
+          capStart: atStart ? endJoin!.start.cap : true,
+          capEnd: atEnd ? endJoin!.end.cap : true,
+          joinedStart: atStart ? endJoin!.start.joined : false,
+          joinedEnd: atEnd ? endJoin!.end.joined : false,
+          strokeColor: baseStroke,
+          fillColor,
+          lw,
+          isSelected: isWallSelected,
+          isErase: isWallErase,
+        });
+      } else {
+        const op = seg.opening;
+        const isOpErase =
+          isWallErase ||
+          (eraseHover?.kind === 'opening' && eraseHover.wallId === wall.id && eraseHover.id === op.id);
+        const isOpSelected =
+          !isOpErase &&
+          selection?.kind === 'opening' &&
+          selection.wallId === wall.id &&
+          selection.id === op.id;
+        openingsToDraw.push({
+          wall,
+          p1: { x: p1x, y: p1y },
+          p2: { x: p2x, y: p2y },
+          ux,
+          uy,
+          nx,
+          ny,
+          ht,
+          len,
+          segStart: seg.start,
+          segEnd: seg.end,
+          op,
+          selected: isOpSelected,
+          eraseHover: isOpErase,
+        });
+      }
+    }
+
+    if (z >= 34 && len >= 0.8 && (isWallSelected || wall.openings.length === 0)) {
+      labelWalls.push({ wall, len, isSelected: isWallSelected });
     }
   }
 
-  // Subtle length label along long walls when zoomed in
-  if (vp.zoom >= 34 && len >= 0.8 && (isWallSelected || wall.openings.length === 0)) {
-    const mid = worldToScreen({ x: (wall.x1 + wall.x2) / 2, y: (wall.y1 + wall.y2) / 2 }, vp);
+  // Pass 1: Outer architectural border strokes (2x lw so inner half is cleanly masked by Pass 2 fill)
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const q of quads) {
+    ctx.strokeStyle = q.strokeColor;
+    ctx.lineWidth = q.lw * 2;
+    ctx.beginPath();
+    ctx.moveTo(q.c1x, q.c1y);
+    ctx.lineTo(q.c2x, q.c2y);
+    ctx.moveTo(q.c4x, q.c4y);
+    ctx.lineTo(q.c3x, q.c3y);
+    if (q.capStart) {
+      ctx.moveTo(q.c1x, q.c1y);
+      ctx.lineTo(q.c4x, q.c4y);
+    }
+    if (q.capEnd) {
+      ctx.moveTo(q.c2x, q.c2y);
+      ctx.lineTo(q.c3x, q.c3y);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Pass 2: Unified opaque wall cores (dissolves all internal L/T/X intersection seams)
+  ctx.save();
+  ctx.lineCap = 'butt';
+  for (const q of quads) {
+    ctx.fillStyle = q.fillColor;
+    ctx.beginPath();
+    ctx.moveTo(q.c1x, q.c1y);
+    ctx.lineTo(q.c2x, q.c2y);
+    ctx.lineTo(q.c3x, q.c3y);
+    ctx.lineTo(q.c4x, q.c4y);
+    ctx.closePath();
+    ctx.fill();
+
+    // Seal 1px Canvas AA hairline seams along shared miter diagonals at joined ends
+    if (q.joinedStart || q.joinedEnd) {
+      ctx.strokeStyle = q.fillColor;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      if (q.joinedStart) {
+        ctx.moveTo(q.c1x, q.c1y);
+        ctx.lineTo(q.c4x, q.c4y);
+      }
+      if (q.joinedEnd) {
+        ctx.moveTo(q.c2x, q.c2y);
+        ctx.lineTo(q.c3x, q.c3y);
+      }
+      ctx.stroke();
+    }
+  }
+
+  // Seal multi-wall (3+) junction hub centers
+  for (const hub of joinGeom.hubPolygons) {
+    if (hub.points.length < 3) continue;
+    ctx.fillStyle = getOpaqueWallFill(theme, hub.color || defaultStroke);
+    ctx.beginPath();
+    ctx.moveTo(ox + hub.points[0].x * z, oy - hub.points[0].y * z);
+    for (let i = 1; i < hub.points.length; i++) {
+      ctx.lineTo(ox + hub.points[i].x * z, oy - hub.points[i].y * z);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // Pass 3: Selected / erase-hover highlight overlay (keeps individual wall clearly identifiable)
+  for (const q of quads) {
+    if (!q.isSelected && !q.isErase) continue;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(q.c1x, q.c1y);
+    ctx.lineTo(q.c2x, q.c2y);
+    ctx.lineTo(q.c3x, q.c3y);
+    ctx.lineTo(q.c4x, q.c4y);
+    ctx.closePath();
+    ctx.fillStyle = q.isErase ? 'rgba(239, 68, 68, 0.36)' : 'rgba(34, 211, 238, 0.28)';
+    ctx.fill();
+    ctx.strokeStyle = q.isErase ? '#ef4444' : '#22d3ee';
+    ctx.lineWidth = q.isErase ? 2.6 : 2.3;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Pass 4: Doors & windows + live corner distance chips for selected opening
+  for (const item of openingsToDraw) {
+    drawOpeningSymbol(
+      ctx,
+      item.p1,
+      item.p2,
+      item.ux,
+      item.uy,
+      item.nx,
+      item.ny,
+      item.ht,
+      item.op,
+      vp,
+      theme,
+      {
+        selected: item.selected,
+        eraseHover: item.eraseHover,
+        ghost: false,
+      }
+    );
+    if (item.selected && !item.eraseHover) {
+      const distStart = Math.max(0, item.op.offsetFromStart - item.op.width / 2);
+      const distEnd = Math.max(0, item.len - (item.op.offsetFromStart + item.op.width / 2));
+      drawWallCornerChip(
+        ctx,
+        item.wall,
+        item.ux,
+        item.uy,
+        item.nx,
+        item.ny,
+        item.ht,
+        item.segStart * 0.5,
+        distStart,
+        '#22d3ee',
+        vp
+      );
+      drawWallCornerChip(
+        ctx,
+        item.wall,
+        item.ux,
+        item.uy,
+        item.nx,
+        item.ny,
+        item.ht,
+        item.segEnd + (item.len - item.segEnd) * 0.5,
+        distEnd,
+        '#22d3ee',
+        vp
+      );
+    }
+  }
+
+  // Subtle length labels along long walls
+  for (const { wall, len, isSelected } of labelWalls) {
+    const midX = ox + (wall.x1 + wall.x2) * 0.5 * z;
+    const midY = oy - (wall.y1 + wall.y2) * 0.5 * z;
     const label = `${len.toFixed(2)}م`;
     ctx.save();
-    ctx.translate(mid.x, mid.y);
+    ctx.translate(midX, midY);
     let ang = Math.atan2(-(wall.y2 - wall.y1), wall.x2 - wall.x1);
     if (ang > Math.PI / 2 || ang < -Math.PI / 2) ang += Math.PI;
     ctx.rotate(ang);
     ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
-    ctx.fillStyle = isWallSelected
+    ctx.fillStyle = isSelected
       ? '#22d3ee'
       : theme === 'dark'
-        ? 'rgba(203, 213, 225, 0.72)'
-        : 'rgba(15, 23, 42, 0.65)';
-    ctx.fillText(label, 0, -(wall.thickness * vp.zoom) / 2 - 4);
+        ? 'rgba(203, 213, 225, 0.78)'
+        : 'rgba(15, 23, 42, 0.68)';
+    ctx.fillText(label, 0, -(wall.thickness * z) * 0.5 - 5);
     ctx.restore();
+  }
+}
+
+function drawGripDot(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  active: boolean,
+  shape: 'circle' | 'diamond' = 'circle',
+  color = '#22d3ee'
+) {
+  ctx.save();
+  const r = active ? 7.5 : 6;
+  ctx.beginPath();
+  if (shape === 'diamond') {
+    ctx.moveTo(x, y - r - 1);
+    ctx.lineTo(x + r + 1, y);
+    ctx.lineTo(x, y + r + 1);
+    ctx.lineTo(x - r - 1, y);
+    ctx.closePath();
+  } else {
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+  }
+  ctx.fillStyle = active ? color : '#0b0f19';
+  ctx.fill();
+  ctx.strokeStyle = active ? '#ffffff' : color;
+  ctx.lineWidth = active ? 2.4 : 2.2;
+  ctx.stroke();
+  if (!active) {
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(x, y, 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawSelectionHandles(
+  ctx: CanvasRenderingContext2D,
+  plan: CadFloorPlan,
+  selection: NonNullable<CadSelection>,
+  vp: CadViewport,
+  activeHandle: string | null
+) {
+  const ox = vp.offsetX;
+  const oy = vp.offsetY;
+  const z = vp.zoom;
+  const sx = (x: number) => ox + x * z;
+  const sy = (y: number) => oy - y * z;
+
+  if (selection.kind === 'wall') {
+    const w = plan.walls.find((item) => item.id === selection.id);
+    if (!w) return;
+    drawGripDot(ctx, sx(w.x1), sy(w.y1), activeHandle === 'wall-start', 'circle', '#22d3ee');
+    drawGripDot(ctx, sx(w.x2), sy(w.y2), activeHandle === 'wall-end', 'circle', '#22d3ee');
+    drawGripDot(
+      ctx,
+      sx((w.x1 + w.x2) * 0.5),
+      sy((w.y1 + w.y2) * 0.5),
+      activeHandle === 'wall-mid',
+      'diamond',
+      '#34d399'
+    );
+  } else if (selection.kind === 'sketch') {
+    const sl = plan.sketchLines.find((item) => item.id === selection.id);
+    if (!sl) return;
+    drawGripDot(ctx, sx(sl.x1), sy(sl.y1), activeHandle === 'sketch-start', 'circle', '#c084fc');
+    drawGripDot(ctx, sx(sl.x2), sy(sl.y2), activeHandle === 'sketch-end', 'circle', '#c084fc');
+  } else if (selection.kind === 'rect') {
+    const r = (plan.rectangles ?? []).find((item) => item.id === selection.id);
+    if (!r) return;
+    drawGripDot(ctx, sx(r.x), sy(r.y + r.height), activeHandle === 'rect-nw');
+    drawGripDot(ctx, sx(r.x + r.width), sy(r.y + r.height), activeHandle === 'rect-ne');
+    drawGripDot(ctx, sx(r.x + r.width), sy(r.y), activeHandle === 'rect-se');
+    drawGripDot(ctx, sx(r.x), sy(r.y), activeHandle === 'rect-sw');
+  } else if (selection.kind === 'circle') {
+    const c = (plan.circles ?? []).find((item) => item.id === selection.id);
+    if (!c) return;
+    drawGripDot(ctx, sx(c.cx), sy(c.cy), activeHandle === 'circle-body', 'diamond', '#34d399');
+    drawGripDot(ctx, sx(c.cx + c.radius), sy(c.cy), activeHandle === 'circle-r', 'circle', '#22d3ee');
+  } else if (selection.kind === 'column') {
+    const col = plan.columns.find((item) => item.id === selection.id);
+    if (!col) return;
+    drawGripDot(ctx, sx(col.x), sy(col.y), activeHandle === 'column-body', 'diamond', '#f87171');
+  } else if (selection.kind === 'opening') {
+    const w = plan.walls.find((item) => item.id === selection.wallId);
+    const op = w?.openings.find((item) => item.id === selection.id);
+    if (!w || !op) return;
+    const len = wallLength(w);
+    if (len < 0.05) return;
+    const px = w.x1 + ((w.x2 - w.x1) * op.offsetFromStart) / len;
+    const py = w.y1 + ((w.y2 - w.y1) * op.offsetFromStart) / len;
+    drawGripDot(
+      ctx,
+      sx(px),
+      sy(py),
+      activeHandle === 'opening-body',
+      'diamond',
+      op.kind === 'window' ? '#38bdf8' : '#fbbf24'
+    );
+  } else if (selection.kind === 'dimension') {
+    const d = plan.dimensions.find((item) => item.id === selection.id);
+    if (!d) return;
+    const len = Math.hypot(d.x2 - d.x1, d.y2 - d.y1) || 1;
+    const nx = -(d.y2 - d.y1) / len;
+    const ny = (d.x2 - d.x1) / len;
+    const off = d.offset || 0.45;
+    drawGripDot(
+      ctx,
+      sx((d.x1 + d.x2) * 0.5 + nx * off),
+      sy((d.y1 + d.y2) * 0.5 + ny * off),
+      activeHandle === 'dim-mid',
+      'diamond',
+      '#34d399'
+    );
   }
 }
 
@@ -650,16 +1080,19 @@ function drawColumn(
     if (c.y > maxY) maxY = c.y;
   }
   const span = maxX - minX + (maxY - minY);
-  const step = Math.max(4, Math.min(9, vp.zoom * 0.08));
-  ctx.strokeStyle = strokeColor;
-  ctx.lineWidth = 1;
-  ctx.globalAlpha = 0.75;
-  ctx.beginPath();
-  for (let d = -span; d <= span; d += step) {
-    ctx.moveTo(minX + d, minY);
-    ctx.lineTo(minX + d - (maxY - minY), maxY);
+  if (Number.isFinite(span) && span > 0 && span < 500000) {
+    const baseStep = Math.max(4, Math.min(9, vp.zoom * 0.08));
+    const step = Math.max(baseStep, span / 100);
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = 1;
+    ctx.globalAlpha = 0.75;
+    ctx.beginPath();
+    for (let d = -span; d <= span; d += step) {
+      ctx.moveTo(minX + d, minY);
+      ctx.lineTo(minX + d - (maxY - minY), maxY);
+    }
+    ctx.stroke();
   }
-  ctx.stroke();
   ctx.restore();
 
   ctx.strokeStyle = strokeColor;
@@ -680,73 +1113,91 @@ export function renderCadPlan(
     theme,
     showGrid = true,
     selection = null,
+    showHandles = false,
+    activeHandle = null,
     eraseHover = null,
     openingPreview = null,
+    columnPreview = null,
+    closedRoomPreview = null,
     chainAnchor = null,
     eraserCursor = null,
     draft = null,
     snap = null,
+    joinHint = null,
+    typedLength = null,
   } = options;
+
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+
+  const ox = Number.isFinite(vp.offsetX) ? vp.offsetX : width / 2;
+  const oy = Number.isFinite(vp.offsetY) ? vp.offsetY : height / 2;
+  const z = Number.isFinite(vp.zoom) && vp.zoom >= 2 && vp.zoom <= 2000 ? vp.zoom : 56;
+  vp = ox === vp.offsetX && oy === vp.offsetY && z === vp.zoom ? vp : { offsetX: ox, offsetY: oy, zoom: z };
 
   ctx.save();
   ctx.fillStyle = theme === 'dark' ? '#0b0f19' : '#ffffff';
   ctx.fillRect(0, 0, width, height);
 
-  // 1. Grid
+  // 1. Grid (allocation-free inline projection, bounded line counts for mobile stability)
   if (showGrid) {
-    const topLeft = screenToWorld(0, 0, vp);
-    const botRight = screenToWorld(width, height, vp);
-    const minX = Math.floor(Math.min(topLeft.x, botRight.x)) - 1;
-    const maxX = Math.ceil(Math.max(topLeft.x, botRight.x)) + 1;
-    const minY = Math.floor(Math.min(topLeft.y, botRight.y)) - 1;
-    const maxY = Math.ceil(Math.max(topLeft.y, botRight.y)) + 1;
+    const worldSpanX = width / z;
+    const worldSpanY = height / z;
+    const maxAxisSpan = Math.max(worldSpanX, worldSpanY);
+    const majorStep = maxAxisSpan > 400 ? Math.pow(10, Math.ceil(Math.log10(maxAxisSpan / 100))) : maxAxisSpan > 220 ? 5 : 1;
+    const minX = Math.floor(-ox / z / majorStep) * majorStep - majorStep;
+    const maxX = Math.ceil((width - ox) / z / majorStep) * majorStep + majorStep;
+    const minY = Math.floor((oy - height) / z / majorStep) * majorStep - majorStep;
+    const maxY = Math.ceil(oy / z / majorStep) * majorStep + majorStep;
 
-    const minorStep = vp.zoom >= 55 ? 0.25 : vp.zoom >= 26 ? 0.5 : 1;
-    if (minorStep < 1) {
+    const minorStep = majorStep === 1 ? (z >= 55 ? 0.25 : z >= 26 ? 0.5 : 1) : majorStep;
+    if (minorStep < majorStep && (maxX - minX) / minorStep <= 450 && (maxY - minY) / minorStep <= 450) {
       ctx.strokeStyle = theme === 'dark' ? 'rgba(148, 163, 184, 0.07)' : 'rgba(15, 23, 42, 0.05)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       for (let x = minX; x <= maxX; x += minorStep) {
         if (Math.abs(x - Math.round(x)) < 1e-4) continue;
-        const sx = Math.round(worldToScreen({ x, y: 0 }, vp).x) + 0.5;
+        const sx = Math.round(ox + x * z) + 0.5;
         ctx.moveTo(sx, 0);
         ctx.lineTo(sx, height);
       }
       for (let y = minY; y <= maxY; y += minorStep) {
         if (Math.abs(y - Math.round(y)) < 1e-4) continue;
-        const sy = Math.round(worldToScreen({ x: 0, y }, vp).y) + 0.5;
+        const sy = Math.round(oy - y * z) + 0.5;
         ctx.moveTo(0, sy);
         ctx.lineTo(width, sy);
       }
       ctx.stroke();
     }
 
-    // Major 1m lines
-    ctx.strokeStyle = theme === 'dark' ? 'rgba(56, 189, 248, 0.14)' : 'rgba(15, 23, 42, 0.11)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let x = minX; x <= maxX; x += 1) {
-      const sx = Math.round(worldToScreen({ x, y: 0 }, vp).x) + 0.5;
-      ctx.moveTo(sx, 0);
-      ctx.lineTo(sx, height);
+    // Major lines
+    if ((maxX - minX) / majorStep <= 450 && (maxY - minY) / majorStep <= 450) {
+      ctx.strokeStyle = theme === 'dark' ? 'rgba(56, 189, 248, 0.14)' : 'rgba(15, 23, 42, 0.11)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let x = minX; x <= maxX; x += majorStep) {
+        const sx = Math.round(ox + x * z) + 0.5;
+        ctx.moveTo(sx, 0);
+        ctx.lineTo(sx, height);
+      }
+      for (let y = minY; y <= maxY; y += majorStep) {
+        const sy = Math.round(oy - y * z) + 0.5;
+        ctx.moveTo(0, sy);
+        ctx.lineTo(width, sy);
+      }
+      ctx.stroke();
     }
-    for (let y = minY; y <= maxY; y += 1) {
-      const sy = Math.round(worldToScreen({ x: 0, y }, vp).y) + 0.5;
-      ctx.moveTo(0, sy);
-      ctx.lineTo(width, sy);
-    }
-    ctx.stroke();
 
     // Subtle origin crosshair
-    const origin = worldToScreen({ x: 0, y: 0 }, vp);
-    ctx.strokeStyle = theme === 'dark' ? 'rgba(52, 211, 153, 0.3)' : 'rgba(5, 150, 105, 0.35)';
-    ctx.lineWidth = 1.25;
-    ctx.beginPath();
-    ctx.moveTo(origin.x - 10, origin.y);
-    ctx.lineTo(origin.x + 10, origin.y);
-    ctx.moveTo(origin.x, origin.y - 10);
-    ctx.lineTo(origin.x, origin.y + 10);
-    ctx.stroke();
+    if (ox >= -20 && ox <= width + 20 && oy >= -20 && oy <= height + 20) {
+      ctx.strokeStyle = theme === 'dark' ? 'rgba(52, 211, 153, 0.3)' : 'rgba(5, 150, 105, 0.35)';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(ox - 10, oy);
+      ctx.lineTo(ox + 10, oy);
+      ctx.moveTo(ox, oy - 10);
+      ctx.lineTo(ox, oy + 10);
+      ctx.stroke();
+    }
   }
 
   // 2. Rooms (fill + tag)
@@ -772,19 +1223,38 @@ export function renderCadPlan(
     ctx.stroke();
   }
 
+  // 2b. Newly closed untagged room highlight preview
+  if (closedRoomPreview && closedRoomPreview.length >= 3) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(ox + closedRoomPreview[0].x * z, oy - closedRoomPreview[0].y * z);
+    for (let i = 1; i < closedRoomPreview.length; i++) {
+      ctx.lineTo(ox + closedRoomPreview[i].x * z, oy - closedRoomPreview[i].y * z);
+    }
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(34, 211, 238, 0.12)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(34, 211, 238, 0.72)';
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([6, 4]);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   // 3. Sketch lines
-  for (const sl of plan.sketchLines) {
+  for (const sl of plan.sketchLines ?? []) {
     const isErase = eraseHover?.kind === 'sketch' && eraseHover.id === sl.id;
     const isSel = !isErase && selection?.kind === 'sketch' && selection.id === sl.id;
     const a = worldToScreen({ x: sl.x1, y: sl.y1 }, vp);
     const b = worldToScreen({ x: sl.x2, y: sl.y2 }, vp);
+    const slColor = sl.color || '#c084fc';
     ctx.strokeStyle = isErase
       ? '#ef4444'
       : isSel
         ? '#22d3ee'
-        : theme === 'light' && sl.color.toLowerCase() === '#e2e8f0'
+        : theme === 'light' && slColor.toLowerCase() === '#e2e8f0'
           ? '#1e293b'
-          : sl.color || '#c084fc';
+          : slColor;
     ctx.lineWidth = Math.max(1.2, (sl.lineWeight || 2) * (isErase ? 1.8 : isSel ? 1.5 : 1));
     ctx.lineCap = 'round';
     ctx.beginPath();
@@ -795,7 +1265,7 @@ export function renderCadPlan(
 
   // 3b. Rectangles
   for (const r of plan.rectangles ?? []) {
-    if (r.width <= 0 || r.height <= 0) continue;
+    if (!Number.isFinite(r.width) || !Number.isFinite(r.height) || r.width <= 0 || r.height <= 0) continue;
     const isErase = eraseHover?.kind === 'rect' && eraseHover.id === r.id;
     const isSel = !isErase && selection?.kind === 'rect' && selection.id === r.id;
     const p1 = worldToScreen({ x: r.x, y: r.y + r.height }, vp);
@@ -804,8 +1274,9 @@ export function renderCadPlan(
     const ry = Math.min(p1.y, p2.y);
     const rw = Math.abs(p2.x - p1.x);
     const rh = Math.abs(p2.y - p1.y);
+    const rawRColor = r.color || '#38bdf8';
     const baseColor =
-      theme === 'light' && r.color.toLowerCase() === '#e2e8f0' ? '#1e293b' : r.color || '#38bdf8';
+      theme === 'light' && rawRColor.toLowerCase() === '#e2e8f0' ? '#1e293b' : rawRColor;
     const stroke = isErase ? '#ef4444' : isSel ? '#22d3ee' : baseColor;
 
     ctx.save();
@@ -821,7 +1292,7 @@ export function renderCadPlan(
     ctx.lineWidth = Math.max(1.2, (r.lineWeight || 2) * (isErase ? 1.8 : isSel ? 1.5 : 1));
     ctx.strokeRect(rx, ry, rw, rh);
 
-    if ((isSel || (vp.zoom >= 38 && rw >= 58 && rh >= 26)) && !isErase) {
+    if ((isSel || (z >= 38 && rw >= 58 && rh >= 26)) && !isErase) {
       ctx.font = '600 10px ui-monospace, SFMono-Regular, monospace';
       ctx.fillStyle = isSel
         ? '#22d3ee'
@@ -837,13 +1308,15 @@ export function renderCadPlan(
 
   // 3c. Circles
   for (const c of plan.circles ?? []) {
-    if (c.radius <= 0) continue;
+    if (!Number.isFinite(c.radius) || c.radius <= 0) continue;
     const isErase = eraseHover?.kind === 'circle' && eraseHover.id === c.id;
     const isSel = !isErase && selection?.kind === 'circle' && selection.id === c.id;
     const ctr = worldToScreen({ x: c.cx, y: c.cy }, vp);
-    const radPx = c.radius * vp.zoom;
+    const radPx = c.radius * z;
+    if (!Number.isFinite(radPx) || radPx <= 0 || radPx > 200000) continue;
+    const rawCColor = c.color || '#38bdf8';
     const baseColor =
-      theme === 'light' && c.color.toLowerCase() === '#e2e8f0' ? '#1e293b' : c.color || '#38bdf8';
+      theme === 'light' && rawCColor.toLowerCase() === '#e2e8f0' ? '#1e293b' : rawCColor;
     const stroke = isErase ? '#ef4444' : isSel ? '#22d3ee' : baseColor;
 
     ctx.save();
@@ -888,10 +1361,8 @@ export function renderCadPlan(
     ctx.restore();
   }
 
-  // 4. Walls & Openings
-  for (const wall of plan.walls) {
-    drawWall(ctx, wall, vp, theme, selection, eraseHover);
-  }
+  // 4. Walls & Openings (2-pass seamless mitered joins)
+  drawMergedWalls(ctx, plan.walls, vp, theme, selection, eraseHover);
 
   // 4b. Live ghost preview for opening placement
   if (openingPreview) {
@@ -912,34 +1383,9 @@ export function renderCadPlan(
         eraseHover: false,
         ghost: true,
       });
-
-      const drawCornerChip = (alongM: number, val: number) => {
-        if (val < 0.01) return;
-        const pos = worldToScreen(
-          {
-            x: wall.x1 + ux * alongM - nx * (ht + 0.28),
-            y: wall.y1 + uy * alongM - ny * (ht + 0.28),
-          },
-          vp
-        );
-        const label = `${val.toFixed(2)}م`;
-        ctx.save();
-        ctx.font = '700 10px ui-monospace, SFMono-Regular, monospace';
-        const tw = ctx.measureText(label).width + 10;
-        drawRoundedRect(ctx, pos.x - tw / 2, pos.y - 9, tw, 18, 4);
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
-        ctx.fill();
-        ctx.strokeStyle = opening.kind === 'window' ? '#38bdf8' : '#fbbf24';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-        ctx.fillStyle = '#f8fafc';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(label, pos.x, pos.y);
-        ctx.restore();
-      };
-      drawCornerChip(s / 2, distStart);
-      drawCornerChip(e + (len - e) / 2, distEnd);
+      const accent = opening.kind === 'window' ? '#38bdf8' : '#fbbf24';
+      drawWallCornerChip(ctx, wall, ux, uy, nx, ny, ht, s * 0.5, distStart, accent, vp);
+      drawWallCornerChip(ctx, wall, ux, uy, nx, ny, ht, e + (len - e) * 0.5, distEnd, accent, vp);
     }
   }
 
@@ -948,6 +1394,26 @@ export function renderCadPlan(
     const isErase = eraseHover?.kind === 'column' && eraseHover.id === col.id;
     const isSel = !isErase && selection?.kind === 'column' && selection.id === col.id;
     drawColumn(ctx, col, vp, theme, isSel, isErase);
+  }
+
+  // 5b. Live ghost preview for column placement
+  if (columnPreview) {
+    const corners = getColumnCorners(columnPreview);
+    ctx.save();
+    ctx.globalAlpha = 0.65;
+    ctx.beginPath();
+    ctx.moveTo(ox + corners[0].x * z, oy - corners[0].y * z);
+    for (let i = 1; i < corners.length; i++) {
+      ctx.lineTo(ox + corners[i].x * z, oy - corners[i].y * z);
+    }
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(248, 113, 113, 0.24)';
+    ctx.fill();
+    ctx.strokeStyle = '#f87171';
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([4, 3]);
+    ctx.stroke();
+    ctx.restore();
   }
 
   // 6. Room text tags (drawn above walls/columns for crisp readability)
@@ -1069,7 +1535,12 @@ export function renderCadPlan(
     ctx.restore();
   }
 
-  // 8. Live Draft Preview
+  // 7c. Interactive Selection Grip Handles (select tool)
+  if (showHandles && selection && !draft) {
+    drawSelectionHandles(ctx, plan, selection, vp, activeHandle);
+  }
+
+  // 8. Live Draft Preview (real wall thickness & 4-wall room frame + dynamic readout)
   if (draft) {
     const a = worldToScreen(draft.start, vp);
     const b = worldToScreen(draft.end, vp);
@@ -1078,39 +1549,58 @@ export function renderCadPlan(
     const len = Math.hypot(dx, dy);
     ctx.save();
     ctx.strokeStyle = '#22d3ee';
-    ctx.lineWidth = Math.max(2, draft.lineWeight);
+    ctx.lineWidth = Math.max(1.8, draft.lineWeight);
     ctx.setLineDash([6, 4]);
 
     let readout = '';
     let rx = (a.x + b.x) / 2;
-    let ry = (a.y + b.y) / 2 - 18;
+    let ry = (a.y + b.y) / 2 - 20;
 
     if (draft.kind === 'rect') {
       const left = Math.min(a.x, b.x);
       const top = Math.min(a.y, b.y);
       const rw = Math.abs(b.x - a.x);
       const rh = Math.abs(b.y - a.y);
-      if (draft.filled) {
-        ctx.fillStyle = 'rgba(34, 211, 238, 0.14)';
+      if (draft.asWalls) {
+        const htPx = ((draft.thickness || 0.2) * 0.5) * z;
+        ctx.fillStyle = 'rgba(34, 211, 238, 0.1)';
         ctx.fillRect(left, top, rw, rh);
+        ctx.fillStyle = 'rgba(34, 211, 238, 0.24)';
+        ctx.beginPath();
+        ctx.rect(left - htPx, top - htPx, rw + htPx * 2, rh + htPx * 2);
+        if (rw > htPx * 2 && rh > htPx * 2) {
+          ctx.rect(left + htPx, top + htPx, rw - htPx * 2, rh - htPx * 2);
+        }
+        ctx.fill('evenodd');
+        ctx.strokeRect(left - htPx, top - htPx, rw + htPx * 2, rh + htPx * 2);
+        if (rw > htPx * 2 && rh > htPx * 2) {
+          ctx.strokeRect(left + htPx, top + htPx, rw - htPx * 2, rh - htPx * 2);
+        }
+      } else {
+        if (draft.filled) {
+          ctx.fillStyle = 'rgba(34, 211, 238, 0.14)';
+          ctx.fillRect(left, top, rw, rh);
+        }
+        ctx.strokeRect(left, top, rw, rh);
       }
-      ctx.strokeRect(left, top, rw, rh);
       const wM = Math.abs(dx);
       const hM = Math.abs(dy);
       if (wM >= 0.05 || hM >= 0.05) {
         readout = `${wM.toFixed(2)} × ${hM.toFixed(2)} م · ${(wM * hM).toFixed(2)} م²`;
         rx = left + rw / 2;
-        ry = top - 16;
+        ry = top - 18;
       }
     } else if (draft.kind === 'circle') {
       const radPx = Math.hypot(b.x - a.x, b.y - a.y);
-      ctx.beginPath();
-      ctx.arc(a.x, a.y, radPx, 0, Math.PI * 2);
-      if (draft.filled) {
-        ctx.fillStyle = 'rgba(34, 211, 238, 0.14)';
-        ctx.fill();
+      if (Number.isFinite(radPx) && radPx > 0 && radPx < 200000) {
+        ctx.beginPath();
+        ctx.arc(a.x, a.y, radPx, 0, Math.PI * 2);
+        if (draft.filled) {
+          ctx.fillStyle = 'rgba(34, 211, 238, 0.14)';
+          ctx.fill();
+        }
+        ctx.stroke();
       }
-      ctx.stroke();
       ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
@@ -1119,8 +1609,50 @@ export function renderCadPlan(
       if (len >= 0.05) {
         readout = `نق ${len.toFixed(2)} م · ق ${(len * 2).toFixed(2)} م`;
         rx = a.x;
-        ry = a.y - radPx - 16;
+        ry = a.y - radPx - 18;
       }
+    } else if (draft.kind === 'wall' && len >= 0.03) {
+      const ux = dx / len;
+      const uy = dy / len;
+      const nx = -uy;
+      const ny = ux;
+      const ht = (draft.thickness || 0.2) * 0.5;
+      const c1x = ox + (draft.start.x + nx * ht) * z;
+      const c1y = oy - (draft.start.y + ny * ht) * z;
+      const c2x = ox + (draft.end.x + nx * ht) * z;
+      const c2y = oy - (draft.end.y + ny * ht) * z;
+      const c3x = ox + (draft.end.x - nx * ht) * z;
+      const c3y = oy - (draft.end.y - ny * ht) * z;
+      const c4x = ox + (draft.start.x - nx * ht) * z;
+      const c4y = oy - (draft.start.y - ny * ht) * z;
+
+      ctx.beginPath();
+      ctx.moveTo(c1x, c1y);
+      ctx.lineTo(c2x, c2y);
+      ctx.lineTo(c3x, c3y);
+      ctx.lineTo(c4x, c4y);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(34, 211, 238, 0.24)';
+      ctx.fill();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = Math.max(1.8, (draft.lineWeight || 2) * 0.95);
+      ctx.stroke();
+
+      // Subtle dashed centerline
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+
+      const angleDeg = Math.round(((Math.atan2(dy, dx) * 180) / Math.PI + 360) % 360) % 360;
+      readout = typedLength
+        ? `↵ ${typedLength} م · ${angleDeg}°`
+        : `${len.toFixed(2)} م · ${angleDeg}°`;
+      ry -= ht * z + 4;
     } else {
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
@@ -1128,7 +1660,9 @@ export function renderCadPlan(
       ctx.stroke();
       if (len >= 0.05) {
         const angleDeg = Math.round(((Math.atan2(dy, dx) * 180) / Math.PI + 360) % 360) % 360;
-        readout = `${len.toFixed(2)} م · ${angleDeg}°`;
+        readout = typedLength
+          ? `↵ ${typedLength} م · ${angleDeg}°`
+          : `${len.toFixed(2)} م · ${angleDeg}°`;
       }
     }
     ctx.setLineDash([]);
@@ -1137,13 +1671,20 @@ export function renderCadPlan(
       ctx.direction = 'rtl';
       ctx.font = '700 11.5px ui-monospace, SFMono-Regular, "Cairo", monospace';
       const tw = ctx.measureText(readout).width + 16;
-      drawRoundedRect(ctx, rx - tw / 2, ry - 11, tw, 22, 6);
-      ctx.fillStyle = '#0891b2';
+      const clampedRx = Math.max(tw / 2 + 6, Math.min(width - tw / 2 - 6, rx));
+      const clampedRy = Math.max(18, Math.min(height - 18, ry));
+      drawRoundedRect(ctx, clampedRx - tw / 2, clampedRy - 11, tw, 22, 6);
+      ctx.fillStyle = typedLength ? '#059669' : '#0891b2';
       ctx.fill();
+      if (typedLength) {
+        ctx.strokeStyle = '#6ee7b7';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
       ctx.fillStyle = '#ffffff';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(readout, rx, ry);
+      ctx.fillText(readout, clampedRx, clampedRy);
     }
     ctx.restore();
   }
@@ -1276,11 +1817,48 @@ export function renderCadPlan(
     ctx.restore();
   }
 
-  // 10. Active Eraser Brush Cursor
-  if (eraserCursor) {
+  // 9b. Smart Wall Auto-Join Glow Ring & Badge
+  if (joinHint) {
+    const jpX = ox + joinHint.point.x * z;
+    const jpY = oy - joinHint.point.y * z;
+    const ringColor = joinHint.kind === 'merge' ? '#10b981' : joinHint.kind === 'tee' ? '#f59e0b' : '#22d3ee';
     ctx.save();
     ctx.beginPath();
-    ctx.arc(eraserCursor.x, eraserCursor.y, eraserCursor.radiusPx, 0, Math.PI * 2);
+    ctx.arc(jpX, jpY, 13, 0, Math.PI * 2);
+    ctx.fillStyle = hexWithAlpha(ringColor, 0.16);
+    ctx.fill();
+    ctx.strokeStyle = ringColor;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 3]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.direction = 'rtl';
+    ctx.font = '700 10.5px "Cairo", system-ui, sans-serif';
+    const tw = ctx.measureText(joinHint.label).width + 14;
+    const th = 20;
+    let tx = jpX - tw / 2;
+    let ty = jpY + 17;
+    tx = Math.max(6, Math.min(width - tw - 6, tx));
+    if (ty + th > height - 6) ty = jpY - 37;
+    drawRoundedRect(ctx, tx, ty, tw, th, 5);
+    ctx.fillStyle = 'rgba(11, 15, 25, 0.94)';
+    ctx.fill();
+    ctx.strokeStyle = ringColor;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.fillStyle = ringColor;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(joinHint.label, tx + tw / 2, ty + th / 2 + 0.5);
+    ctx.restore();
+  }
+
+  // 10. Active Eraser Brush Cursor
+  if (eraserCursor && Number.isFinite(eraserCursor.radiusPx) && eraserCursor.radiusPx > 0) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(eraserCursor.x, eraserCursor.y, Math.min(200, eraserCursor.radiusPx), 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(244, 63, 94, 0.14)';
     ctx.fill();
     ctx.strokeStyle = 'rgba(244, 63, 94, 0.85)';
@@ -1310,7 +1888,7 @@ export interface ExportPngOptions {
 
 export async function exportCadFloorToPng(options: ExportPngOptions): Promise<void> {
   const { projectName, buildingName, floor, background, ownerSignature } = options;
-  const plan = floor.cadPlan ?? createEmptyCadFloorPlan();
+  const plan = sanitizeCadFloorPlan(floor.cadPlan);
   const width = 1280;
   const height = 860;
   const headerH = 82;
@@ -1337,7 +1915,7 @@ export async function exportCadFloorToPng(options: ExportPngOptions): Promise<vo
   ctx.beginPath();
   ctx.rect(0, 0, width, planH);
   ctx.clip();
-  renderCadPlan(ctx, width, planH, plan, vp, { theme: background, showGrid: true });
+  renderCadPlan(ctx, width, planH, plan, vp, { theme: background, showGrid: false });
   ctx.restore();
 
   // Header title bar

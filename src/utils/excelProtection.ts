@@ -22,6 +22,17 @@ const SHEET_PROTECTION_OPTIONS = {
   scenarios: false,
 };
 
+function colIndexToLetter(colIdxZeroBased: number): string {
+  let n = Math.max(0, colIdxZeroBased) + 1;
+  let s = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    s = String.fromCharCode(65 + rem) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+
 function generateEphemeralProtectionKey(): string {
   const bytes = new Uint8Array(24);
   if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
@@ -58,6 +69,36 @@ function containsCopyrightText(text: string, cleanSignature: string): boolean {
 
 function escapeHeaderFooterText(text: string): string {
   return text.replace(/&/g, '&&');
+}
+
+function normalizeWorksheetViews(ws: ExcelJS.Worksheet): void {
+  if (!Array.isArray(ws.views) || ws.views.length === 0) return;
+  ws.views = ws.views.map((view) => {
+    const v = view as ExcelJS.WorksheetView & {
+      xSplit?: number;
+      ySplit?: number;
+      topLeftCell?: string;
+      activeCell?: string;
+    };
+    const xSplit = Math.max(0, Math.floor(v.xSplit || 0));
+    const ySplit = Math.max(0, Math.floor(v.ySplit || 0));
+    if (v.state === 'frozen' && (xSplit > 0 || ySplit > 0)) {
+      const anchor = `${colIndexToLetter(xSplit)}${ySplit + 1}`;
+      return {
+        ...v,
+        state: 'frozen' as const,
+        xSplit,
+        ySplit,
+        topLeftCell: v.topLeftCell || anchor,
+        activeCell: v.activeCell || anchor,
+        showGridLines: v.showGridLines !== false,
+      };
+    }
+    return {
+      ...v,
+      showGridLines: v.showGridLines !== false,
+    };
+  });
 }
 
 /**
@@ -114,7 +155,7 @@ export async function protectExcelJsWorkbookCopyright(
     );
     const maxRow = Math.max(1, ws.rowCount || 0, ws.actualRowCount || 0);
 
-    // Preserve explicit column widths before applying unlocked column defaults
+    // Snapshot explicit column widths and row heights so ExcelJS protection mutations never drop them
     const savedWidths = new Map<number, number>();
     for (let c = 1; c <= maxCol; c++) {
       const w = ws.getColumn(c).width;
@@ -122,30 +163,54 @@ export async function protectExcelJsWorkbookCopyright(
         savedWidths.set(c, w);
       }
     }
+    const savedHeights = new Map<number, number>();
+    for (let r = 1; r <= maxRow; r++) {
+      const h = ws.getRow(r).height;
+      if (typeof h === 'number' && Number.isFinite(h) && h > 0) {
+        savedHeights.set(r, h);
+      }
+    }
 
+    // Unlock columns carefully without clobbering existing cell/column style references
     for (let c = 1; c <= maxCol; c++) {
       const col = ws.getColumn(c);
       col.protection = { locked: false };
-      const origWidth = savedWidths.get(c);
-      if (origWidth !== undefined) {
-        col.width = origWidth;
-      }
     }
 
-    // Unlock every regular cell; lock & hide every cell on copyright rows (including merged cells)
+    // Unlock every regular master cell; lock & hide every cell on copyright rows.
+    // Cloning cell.style prevents ExcelJS shared-style mutation from wiping fills/borders/fonts.
     for (let r = 1; r <= maxRow; r++) {
       const row = ws.getRow(r);
       const isCopyrightRow = copyrightRows.has(r);
+      const targetProtection = isCopyrightRow
+        ? { locked: true, hidden: true }
+        : { locked: false, hidden: false };
+
       if (isCopyrightRow) {
         row.protection = { locked: true, hidden: true };
       }
+
       for (let c = 1; c <= maxCol; c++) {
         const cell = row.getCell(c);
-        cell.protection = isCopyrightRow
-          ? { locked: true, hidden: true }
-          : { locked: false, hidden: false };
+        if (cell.isMerged && cell.address !== cell.master.address) {
+          continue;
+        }
+        cell.style = {
+          ...(cell.style || {}),
+          protection: { ...targetProtection },
+        };
       }
     }
+
+    // Re-apply snapshotted widths & heights cleanly
+    for (const [c, origWidth] of savedWidths.entries()) {
+      ws.getColumn(c).width = origWidth;
+    }
+    for (const [r, origHeight] of savedHeights.entries()) {
+      ws.getRow(r).height = origHeight;
+    }
+
+    normalizeWorksheetViews(ws);
 
     // Compute the SHA-512 password hash once per workbook export (fast on mobile)
     // and apply the same high-entropy protection record to every worksheet.
@@ -174,11 +239,17 @@ interface SheetJsViewLike {
   ySplit?: number;
 }
 
+interface SheetJsCellLike {
+  f?: string;
+  v?: unknown;
+  t?: string;
+}
+
 /**
  * Converts a styled SheetJS (xlsx-js-style) workbook into an .xlsx buffer
  * with real OOXML cell-level & sheet-level protection on copyright rows
- * while preserving styles, merges, formulas, RTL/LTR views, column widths,
- * and row heights.
+ * while faithfully preserving styles, merges, formulas + cached results,
+ * RTL/LTR views, column widths, row heights, and A4 print page setup.
  */
 export async function writeProtectedSheetJsWorkbook(
   XLSXLib: typeof XLSX,
@@ -202,36 +273,111 @@ export async function writeProtectedSheetJsWorkbook(
   if (wb.Props?.Comments) ejWb.description = wb.Props.Comments;
   ejWb.calcProperties = { fullCalcOnLoad: true };
 
-  // Restore worksheet views (RTL/LTR + frozen panes) and track explicit column counts
+  // Restore worksheet geometry, cached formula results, views, and print setup
   const extraColCounts = new Map<string, number>();
   for (const sheetName of wb.SheetNames) {
     const srcSheet = wb.Sheets[sheetName];
     const dstSheet = ejWb.getWorksheet(sheetName);
     if (!srcSheet || !dstSheet) continue;
 
+    // 1. Restore explicit column widths (with slight Arabic glyph breathing room)
     const cols = srcSheet['!cols'];
+    let declaredColCount = 0;
     if (Array.isArray(cols) && cols.length > 0) {
+      declaredColCount = cols.length;
       extraColCounts.set(sheetName, cols.length);
+      cols.forEach((colSpec, idx) => {
+        if (!colSpec) return;
+        const wch =
+          typeof colSpec.wch === 'number' && Number.isFinite(colSpec.wch)
+            ? colSpec.wch
+            : typeof colSpec.width === 'number' && Number.isFinite(colSpec.width)
+              ? colSpec.width
+              : undefined;
+        if (wch !== undefined && wch > 0) {
+          dstSheet.getColumn(idx + 1).width = Math.max(4, Math.round((wch + 1.2) * 10) / 10);
+        }
+      });
     }
 
+    // 2. Restore explicit row heights (ExcelJS sometimes resets heights on xlsx-js-style load)
+    const rows = srcSheet['!rows'];
+    if (Array.isArray(rows) && rows.length > 0) {
+      rows.forEach((rowSpec, idx) => {
+        if (!rowSpec) return;
+        const hpt =
+          typeof rowSpec.hpt === 'number' && Number.isFinite(rowSpec.hpt)
+            ? rowSpec.hpt
+            : undefined;
+        if (hpt !== undefined && hpt > 0) {
+          dstSheet.getRow(idx + 1).height = hpt;
+        }
+      });
+    }
+
+    // 3. Preserve cached numeric/string formula results so mobile viewers, QuickLook,
+    //    WPS Office, and Excel Protected View display accurate totals before recalculation
+    for (const addr of Object.keys(srcSheet)) {
+      if (addr.startsWith('!')) continue;
+      const srcCell = srcSheet[addr] as SheetJsCellLike | undefined;
+      if (!srcCell || typeof srcCell.f !== 'string' || !srcCell.f.trim()) continue;
+      if (typeof srcCell.v === 'number' && Number.isFinite(srcCell.v)) {
+        const dstCell = dstSheet.getCell(addr);
+        dstCell.value = { formula: srcCell.f, result: srcCell.v };
+      } else if (typeof srcCell.v === 'string') {
+        const dstCell = dstSheet.getCell(addr);
+        dstCell.value = { formula: srcCell.f, result: srcCell.v };
+      }
+    }
+
+    // 4. Restore worksheet views (RTL + safe frozen panes + explicit topLeftCell)
     const rawViews = srcSheet['!views'] as SheetJsViewLike[] | undefined;
+    let frozenY = 0;
     if (Array.isArray(rawViews) && rawViews.length > 0) {
       const v = rawViews[0];
-      const isFrozen = v.state === 'frozen' && ((v.xSplit || 0) > 0 || (v.ySplit || 0) > 0);
+      const xSplit = Math.max(0, Math.floor(v.xSplit || 0));
+      const ySplit = Math.max(0, Math.floor(v.ySplit || 0));
+      frozenY = ySplit;
+      const isFrozen = v.state === 'frozen' && (xSplit > 0 || ySplit > 0);
+      const anchor = `${colIndexToLetter(xSplit)}${ySplit + 1}`;
       dstSheet.views = [
         isFrozen
           ? {
               rightToLeft: Boolean(v.rightToLeft),
               state: 'frozen',
-              xSplit: v.xSplit || 0,
-              ySplit: v.ySplit || 0,
+              xSplit,
+              ySplit,
+              topLeftCell: anchor,
+              activeCell: anchor,
+              showGridLines: true,
             }
           : {
               rightToLeft: Boolean(v.rightToLeft),
               state: 'normal',
+              showGridLines: true,
             },
       ];
     }
+
+    // 5. Clean A4 print setup (fit all columns onto 1 page wide, repeat headers on multi-page prints)
+    const effectiveCols = Math.max(declaredColCount, dstSheet.columnCount || 0);
+    dstSheet.pageSetup = {
+      paperSize: 9, // A4
+      orientation: effectiveCols >= 7 ? 'landscape' : 'portrait',
+      fitToPage: true,
+      fitToWidth: 1,
+      fitToHeight: 0,
+      horizontalCentered: true,
+      margins: {
+        left: 0.3,
+        right: 0.3,
+        top: 0.4,
+        bottom: 0.5,
+        header: 0.2,
+        footer: 0.25,
+      },
+      ...(frozenY > 0 ? { printTitlesRow: `1:${frozenY}` } : {}),
+    };
   }
 
   await protectExcelJsWorkbookCopyright(ejWb, ownerSignature, extraColCounts);
