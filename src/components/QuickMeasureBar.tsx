@@ -225,11 +225,18 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
         setExpandedSavedId(existing.id);
         setOpenElementId(existing.elements.length === 1 ? existing.elements[0].id : null);
         setSearchQuery('');
-        window.requestAnimationFrame(() => {
-          document
-            .getElementById(`qm-saved-${existing.id}`)
-            ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        });
+        window.setTimeout(() => {
+          window.requestAnimationFrame(() => {
+            const el = document.getElementById(`qm-saved-${existing.id}`);
+            if (el) {
+              const headerH = document.querySelector('header')?.getBoundingClientRect().height ?? 72;
+              window.scrollTo({
+                top: Math.max(0, el.getBoundingClientRect().top + window.scrollY - headerH - 12),
+                behavior: 'smooth',
+              });
+            }
+          });
+        }, 40);
       } else {
         setActiveItemId(existing.id);
         setOpenElementId(existing.elements.length === 1 ? existing.elements[0].id : null);
@@ -1433,7 +1440,7 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
                 <article
                   key={item.id}
                   id={`qm-saved-${item.id}`}
-                  className={`rounded-2xl border bg-[#111827] transition-all ${
+                  className={`scroll-mt-24 rounded-2xl border bg-[#111827] transition-all ${
                     isExpanded
                       ? 'border-cyan-400/55 shadow-[0_0_24px_-12px_rgba(6,182,212,0.4)]'
                       : 'border-slate-800 hover:border-emerald-500/35'
@@ -1672,11 +1679,22 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
                             setOpenElementId(
                               item.elements.length === 1 ? item.elements[0].id : null
                             );
-                            window.requestAnimationFrame(() => {
-                              document
-                                .getElementById(`qm-saved-${item.id}`)
-                                ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                            });
+                            window.setTimeout(() => {
+                              window.requestAnimationFrame(() => {
+                                const el = document.getElementById(`qm-saved-${item.id}`);
+                                if (el) {
+                                  const headerH =
+                                    document.querySelector('header')?.getBoundingClientRect().height ?? 72;
+                                  window.scrollTo({
+                                    top: Math.max(
+                                      0,
+                                      el.getBoundingClientRect().top + window.scrollY - headerH - 12
+                                    ),
+                                    behavior: 'smooth',
+                                  });
+                                }
+                              });
+                            }, 40);
                           }}
                           className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-bold text-cyan-300 hover:bg-cyan-500/20"
                         >

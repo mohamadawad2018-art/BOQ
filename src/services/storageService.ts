@@ -402,23 +402,100 @@ class StorageService {
   }
 
   private normalizeLoadedWorkspace(raw: AppWorkspaceState): AppWorkspaceState {
-    const validActiveId = raw.projects.some((p) => p.id === raw.activeProjectId)
+    const rawProjects = Array.isArray(raw.projects) && raw.projects.length > 0
+      ? raw.projects
+      : [createBlankProject('', raw.priceRegistry || createDefaultPriceRegistry())];
+    const validActiveId = rawProjects.some((p) => p.id === raw.activeProjectId)
       ? raw.activeProjectId
-      : raw.projects[0].id;
+      : rawProjects[0].id;
     return {
       version: raw.version || 1,
-      projects: raw.projects.map((p) => ({
+      projects: rawProjects.map((p) => ({
         ...p,
+        name: typeof p.name === 'string' ? p.name : '',
+        location: typeof p.location === 'string' ? p.location : '',
+        generalNotes: typeof p.generalNotes === 'string' ? p.generalNotes : '',
         blocks: Array.isArray(p.blocks)
-          ? p.blocks.map((b) => ({
-              ...b,
-              floors: Array.isArray(b.floors)
-                ? b.floors.map((f) => ({
-                    ...f,
-                    spaces: Array.isArray(f.spaces) ? f.spaces : [],
-                  }))
-                : [],
-            }))
+          ? p.blocks.map((b) => {
+              const rawGw = b.generalWorks;
+              return {
+                ...b,
+                generalNotes: typeof b.generalNotes === 'string' ? b.generalNotes : '',
+                generalWorks: {
+                  roofWaterproofingMode: rawGw?.roofWaterproofingMode || 'none',
+                  roofWaterproofingType: rawGw?.roofWaterproofingType,
+                  roofWaterproofingManual:
+                    typeof rawGw?.roofWaterproofingManual === 'number' &&
+                    Number.isFinite(rawGw.roofWaterproofingManual)
+                      ? rawGw.roofWaterproofingManual
+                      : 0,
+                  roofTilesArea:
+                    typeof rawGw?.roofTilesArea === 'number' &&
+                    Number.isFinite(rawGw.roofTilesArea)
+                      ? rawGw.roofTilesArea
+                      : 0,
+                  tyroleanMode: rawGw?.tyroleanMode || 'facades',
+                  facades: Array.isArray(rawGw?.facades) ? rawGw.facades : [],
+                  perimeterLength:
+                    typeof rawGw?.perimeterLength === 'number' &&
+                    Number.isFinite(rawGw.perimeterLength)
+                      ? rawGw.perimeterLength
+                      : 0,
+                  totalFloorsHeight:
+                    typeof rawGw?.totalFloorsHeight === 'number' &&
+                    Number.isFinite(rawGw.totalFloorsHeight)
+                      ? rawGw.totalFloorsHeight
+                      : 0,
+                  deductExteriorOpenings:
+                    typeof rawGw?.deductExteriorOpenings === 'boolean'
+                      ? rawGw.deductExteriorOpenings
+                      : true,
+                  customItems: Array.isArray(rawGw?.customItems) ? rawGw.customItems : [],
+                },
+                floors: Array.isArray(b.floors)
+                  ? b.floors.map((f) => ({
+                      ...f,
+                      spaces: Array.isArray(f.spaces)
+                        ? f.spaces.map((sp) => ({
+                            ...sp,
+                            name: typeof sp.name === 'string' ? sp.name : '',
+                            note: typeof sp.note === 'string' ? sp.note : '',
+                            multiplier:
+                              typeof sp.multiplier === 'number' &&
+                              Number.isFinite(sp.multiplier) &&
+                              sp.multiplier >= 1
+                                ? Math.floor(sp.multiplier)
+                                : 1,
+                            subRooms: Array.isArray(sp.subRooms) ? sp.subRooms : [],
+                            doors: Array.isArray(sp.doors) ? sp.doors : [],
+                            windows: Array.isArray(sp.windows) ? sp.windows : [],
+                            customItems: Array.isArray(sp.customItems) ? sp.customItems : [],
+                            approvedVersion:
+                              sp.approvedVersion === 'before' && sp.preEditSnapshot
+                                ? 'before'
+                                : 'after',
+                            block20:
+                              sp.block20 && typeof sp.block20 === 'object'
+                                ? sp.block20
+                                : createEmptyMasonry(),
+                            block15:
+                              sp.block15 && typeof sp.block15 === 'object'
+                                ? sp.block15
+                                : createEmptyMasonry(),
+                            block10:
+                              sp.block10 && typeof sp.block10 === 'object'
+                                ? sp.block10
+                                : createEmptyMasonry(),
+                            demolition:
+                              sp.demolition && typeof sp.demolition === 'object'
+                                ? sp.demolition
+                                : createEmptyDemolition(),
+                          }))
+                        : [],
+                    }))
+                  : [],
+              };
+            })
           : [],
         unitPrices: p.unitPrices && typeof p.unitPrices === 'object' ? p.unitPrices : {},
         quickMeasureItems: Array.isArray(p.quickMeasureItems) ? p.quickMeasureItems : [],

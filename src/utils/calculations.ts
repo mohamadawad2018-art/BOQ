@@ -14,6 +14,7 @@ import {
   RoofWaterproofingType,
   Space,
   SpaceCalculationResult,
+  SpaceDimensionSnapshot,
   SpaceType,
   SubRoom,
 } from '../types/boq';
@@ -684,7 +685,8 @@ export function formatNum(n: number): string {
   });
 }
 
-export function calcMasonryArea(entry: MasonryEntry | DemolitionEntry): number {
+export function calcMasonryArea(entry?: MasonryEntry | DemolitionEntry | null): number {
+  if (!entry) return 0;
   if (entry.mode === 'direct') {
     return safeNum(entry.directArea);
   }
@@ -821,7 +823,7 @@ export function calcAutoSkirtingLength(space: Space): number {
 
 export function calcAutoMarbleThresholdLength(space: Space): number {
   if (isBathroomSpaceType(space.spaceType)) {
-    return space.subRooms.length * 0.8 + 1;
+    return (Array.isArray(space.subRooms) ? space.subRooms.length : 0) * 0.8 + 1;
   }
   return 1;
 }
@@ -1059,7 +1061,104 @@ export function createNewSpace(name = 'فراغ جديد', spaceType: SpaceType 
   return applySpaceTypePreset(blank, spaceType);
 }
 
-export function calculateSpace(space: Space): SpaceCalculationResult {
+/** Returns the space dimensions overlaid with its preEditSnapshot when approvedVersion is 'before'. */
+export function getEffectiveSpaceForCalc(space: Space): Space {
+  if (space.approvedVersion === 'before' && space.preEditSnapshot) {
+    const snap = space.preEditSnapshot;
+    return {
+      ...space,
+      length: safeNum(snap.length),
+      width: safeNum(snap.width),
+      height: safeNum(snap.height),
+      ...(snap.areaM2 !== undefined ? { areaM2: snap.areaM2 } : {}),
+      ...(snap.mainPerimeterM !== undefined ? { mainPerimeterM: snap.mainPerimeterM } : {}),
+      ...(snap.subPerimeterM !== undefined ? { subPerimeterM: snap.subPerimeterM } : {}),
+      subRooms: Array.isArray(snap.subRooms) ? snap.subRooms : [],
+    };
+  }
+  return space;
+}
+
+/** Evaluates space using the raw current ("after edit") values, ignoring approvedVersion. */
+export function calculateSpaceCurrent(space: Space): SpaceCalculationResult {
+  const withoutOverride: Space = { ...space, approvedVersion: 'after' };
+  return calculateSpace(withoutOverride);
+}
+
+/** Evaluates space using its saved pre-edit snapshot values, if available. */
+export function calculateSpaceBefore(space: Space): SpaceCalculationResult | null {
+  if (!space.preEditSnapshot) return null;
+  const beforeSpace: Space = { ...space, approvedVersion: 'before' };
+  return calculateSpace(beforeSpace);
+}
+
+export function buildSpaceDimensionSnapshot(
+  space: Space,
+  source: 'survey' | 'manual' = 'survey'
+): SpaceDimensionSnapshot {
+  const res = calculateSpaceCurrent(space);
+  return {
+    capturedAt: new Date().toISOString(),
+    source,
+    length: safeNum(space.length),
+    width: safeNum(space.width),
+    height: safeNum(space.height),
+    ...(space.areaM2 !== undefined ? { areaM2: space.areaM2 } : {}),
+    ...(space.mainPerimeterM !== undefined ? { mainPerimeterM: space.mainPerimeterM } : {}),
+    ...(space.subPerimeterM !== undefined ? { subPerimeterM: space.subPerimeterM } : {}),
+    subRooms: Array.isArray(space.subRooms)
+      ? space.subRooms.map((sr) => ({ ...sr }))
+      : [],
+    singleFloorArea: round2(res.singleFloorArea),
+    singleNetWallArea: round2(res.singleNetWallArea),
+  };
+}
+
+export function hasSpaceDimensionDiff(space: Space): boolean {
+  const snap = space.preEditSnapshot;
+  if (!snap) return false;
+  if (Math.abs(safeNum(space.length) - safeNum(snap.length)) > 0.005) return true;
+  if (Math.abs(safeNum(space.width) - safeNum(snap.width)) > 0.005) return true;
+  if (Math.abs(safeNum(space.height) - safeNum(snap.height)) > 0.005) return true;
+  if (
+    snap.areaM2 !== undefined &&
+    Math.abs(safeNum(space.areaM2) - safeNum(snap.areaM2)) > 0.005
+  ) {
+    return true;
+  }
+  const curSubs = Array.isArray(space.subRooms) ? space.subRooms : [];
+  const snapSubs = Array.isArray(snap.subRooms) ? snap.subRooms : [];
+  if (curSubs.length !== snapSubs.length) return true;
+  for (let i = 0; i < curSubs.length; i++) {
+    if (
+      Math.abs(safeNum(curSubs[i].length) - safeNum(snapSubs[i].length)) > 0.005 ||
+      Math.abs(safeNum(curSubs[i].width) - safeNum(snapSubs[i].width)) > 0.005 ||
+      Math.abs(safeNum(curSubs[i].height) - safeNum(snapSubs[i].height)) > 0.005
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function applySnapshotToSpace(space: Space): Space {
+  const snap = space.preEditSnapshot;
+  if (!snap) return space;
+  return {
+    ...space,
+    length: safeNum(snap.length),
+    width: safeNum(snap.width),
+    height: safeNum(snap.height),
+    ...(snap.areaM2 !== undefined ? { areaM2: snap.areaM2 } : {}),
+    ...(snap.mainPerimeterM !== undefined ? { mainPerimeterM: snap.mainPerimeterM } : {}),
+    ...(snap.subPerimeterM !== undefined ? { subPerimeterM: snap.subPerimeterM } : {}),
+    subRooms: Array.isArray(snap.subRooms) ? snap.subRooms.map((sr) => ({ ...sr })) : [],
+    approvedVersion: 'after',
+  };
+}
+
+export function calculateSpace(rawSpace: Space): SpaceCalculationResult {
+  const space = getEffectiveSpaceForCalc(rawSpace);
   const mult = Math.max(1, Math.floor(safeNum(space.multiplier)) || 1);
   const boq = createEmptyBOQ();
 
@@ -1128,7 +1227,7 @@ export function calculateSpace(space: Space): SpaceCalculationResult {
   let singleDoorsArea = 0;
   let singleWindowsArea = 0;
 
-  for (const d of space.doors) {
+  for (const d of space.doors || []) {
     const w = safeNum(d.width);
     const h = safeNum(d.height);
     const n = safeNum(d.count);
@@ -1165,7 +1264,7 @@ export function calculateSpace(space: Space): SpaceCalculationResult {
     }
   }
 
-  for (const win of space.windows) {
+  for (const win of space.windows || []) {
     const w = safeNum(win.width);
     const h = safeNum(win.height);
     const n = safeNum(win.count);
@@ -1310,13 +1409,13 @@ export function calculateSpace(space: Space): SpaceCalculationResult {
   let blockToPlaster = 0;
   let blockToCeramic = 0;
 
-  if (space.block20.targetFinish === 'ceramic') blockToCeramic += b20;
+  if (space.block20?.targetFinish === 'ceramic') blockToCeramic += b20;
   else blockToPlaster += b20;
 
-  if (space.block15.targetFinish === 'ceramic') blockToCeramic += b15;
+  if (space.block15?.targetFinish === 'ceramic') blockToCeramic += b15;
   else blockToPlaster += b15;
 
-  if (space.block10.targetFinish === 'ceramic') blockToCeramic += b10;
+  if (space.block10?.targetFinish === 'ceramic') blockToCeramic += b10;
   else blockToPlaster += b10;
 
   // 8. Walls & Plaster
@@ -1358,8 +1457,8 @@ export function calculateSpace(space: Space): SpaceCalculationResult {
     mult;
 
   // 9. Custom Contingency Items
-  for (const item of space.customItems) {
-    const trimmed = item.name.trim();
+  for (const item of space.customItems || []) {
+    const trimmed = (item.name || '').trim();
     if (!trimmed) continue;
     const qty = calcCustomItemQty(item) * mult;
     if (qty > 0) {
@@ -1408,20 +1507,21 @@ export interface BlockGeneralWorksCalc {
 }
 
 export function calculateBlockGeneralWorks(block: Block): BlockGeneralWorksCalc {
-  const gw = block.generalWorks;
+  const gw = block.generalWorks || ({} as Block['generalWorks']);
+  const floors = Array.isArray(block.floors) ? block.floors : [];
 
   // Top floor auto roof area: last floor that contains spaces (or last floor)
-  let topFloor = block.floors[block.floors.length - 1];
-  for (let i = block.floors.length - 1; i >= 0; i--) {
-    if (block.floors[i].spaces.length > 0) {
-      topFloor = block.floors[i];
+  let topFloor = floors[floors.length - 1];
+  for (let i = floors.length - 1; i >= 0; i--) {
+    if ((floors[i].spaces || []).length > 0) {
+      topFloor = floors[i];
       break;
     }
   }
 
   let autoRoofArea = 0;
   if (topFloor) {
-    for (const sp of topFloor.spaces) {
+    for (const sp of topFloor.spaces || []) {
       const res = calculateSpace(sp);
       autoRoofArea += res.singleFloorArea * res.multiplier;
     }
@@ -1429,13 +1529,13 @@ export function calculateBlockGeneralWorks(block: Block): BlockGeneralWorksCalc 
 
   // Sum exterior openings across all spaces in block (all windows + iron exterior doors)
   let exteriorOpeningsArea = 0;
-  for (const floor of block.floors) {
-    for (const sp of floor.spaces) {
+  for (const floor of floors) {
+    for (const sp of floor.spaces || []) {
       const mult = Math.max(1, Math.floor(safeNum(sp.multiplier)) || 1);
-      for (const win of sp.windows) {
+      for (const win of sp.windows || []) {
         exteriorOpeningsArea += safeNum(win.width) * safeNum(win.height) * safeNum(win.count) * mult;
       }
-      for (const d of sp.doors) {
+      for (const d of sp.doors || []) {
         if (d.type === 'iron_single' || d.type === 'iron_double') {
           exteriorOpeningsArea += safeNum(d.width) * safeNum(d.height) * safeNum(d.count) * mult;
         }
@@ -1444,7 +1544,7 @@ export function calculateBlockGeneralWorks(block: Block): BlockGeneralWorksCalc 
   }
 
   const roofWaterproofing =
-    gw.roofWaterproofingMode === 'none'
+    gw.roofWaterproofingMode === 'none' || !gw.roofWaterproofingMode
       ? 0
       : gw.roofWaterproofingMode === 'auto'
       ? autoRoofArea
@@ -1453,7 +1553,7 @@ export function calculateBlockGeneralWorks(block: Block): BlockGeneralWorksCalc 
 
   let tyroleanGross = 0;
   if (gw.tyroleanMode === 'facades') {
-    for (const f of gw.facades) {
+    for (const f of gw.facades || []) {
       tyroleanGross += safeNum(f.length) * safeNum(f.height);
     }
   } else {
@@ -1476,8 +1576,8 @@ export function calculateBlockGeneralWorks(block: Block): BlockGeneralWorksCalc 
   boq.roofTiles = roofTiles;
   boq.tyrolean = tyroleanNet;
 
-  for (const item of gw.customItems) {
-    const trimmed = item.name.trim();
+  for (const item of gw.customItems || []) {
+    const trimmed = (item.name || '').trim();
     if (!trimmed) continue;
     const qty = calcCustomItemQty(item);
     if (qty > 0) {

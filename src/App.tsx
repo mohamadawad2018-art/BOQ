@@ -108,7 +108,9 @@ import {
   TrashItem,
 } from './types/boq';
 import { createId, getEffectiveUnitPrices } from './utils/calculations';
+import { cloneCadFloorPlanWithNewIds } from './utils/cadGeometry';
 import { normalizeMechanicsState } from './utils/mechanicsDefaults';
+import { cloneAutoLayoutWithIdMap } from './utils/wallMergeEngine';
 
 type ActiveTab =
   | 'home'
@@ -642,6 +644,64 @@ export default function App() {
     showToast(`تم فتح المشروع "${target?.name || 'بدون اسم'}" للتعديل`);
   };
 
+  const cloneBlockWithNewIds = (
+    source: Block,
+    opts?: { name?: string; isClosed?: boolean }
+  ): Block => {
+    const now = new Date().toISOString();
+    const rawGw = source.generalWorks;
+    return {
+      ...JSON.parse(JSON.stringify(source)),
+      id: createId('blk'),
+      name: opts?.name ?? source.name,
+      isClosed: opts?.isClosed ?? false,
+      createdAt: now,
+      updatedAt: now,
+      generalWorks: rawGw
+        ? {
+            ...JSON.parse(JSON.stringify(rawGw)),
+            facades: (rawGw.facades || []).map((fac) => ({ ...fac, id: createId('fac') })),
+            customItems: (rawGw.customItems || []).map((ci) => ({ ...ci, id: createId('ci') })),
+          }
+        : source.generalWorks,
+      floors: (source.floors || []).map((f) => {
+        const spaceIdMap = new Map<string, string>();
+        const entryIdMap = new Map<string, string>();
+        const clonedSpaces = (f.spaces || []).map((s) => {
+          const newSpaceId = createId('sp');
+          spaceIdMap.set(s.id, newSpaceId);
+          return {
+            ...JSON.parse(JSON.stringify(s)),
+            id: newSpaceId,
+            subRooms: (s.subRooms || []).map((sr) => ({ ...sr, id: createId('sr') })),
+            doors: (s.doors || []).map((d) => {
+              const newId = createId('dr');
+              entryIdMap.set(d.id, newId);
+              return { ...d, id: newId };
+            }),
+            windows: (s.windows || []).map((w) => {
+              const newId = createId('wn');
+              entryIdMap.set(w.id, newId);
+              return { ...w, id: newId };
+            }),
+            customItems: (s.customItems || []).map((ci) => ({ ...ci, id: createId('ci') })),
+            photos: [],
+          };
+        });
+        return {
+          ...JSON.parse(JSON.stringify(f)),
+          id: createId('flr'),
+          spaces: clonedSpaces,
+          photos: [],
+          cadPlan: f.cadPlan ? cloneCadFloorPlanWithNewIds(f.cadPlan) : undefined,
+          autoLayout: f.autoLayout
+            ? cloneAutoLayoutWithIdMap(f.autoLayout, spaceIdMap, entryIdMap)
+            : undefined,
+        };
+      }),
+    };
+  };
+
   const handleCloneProjectFromRegistry = (source: Project) => {
     const now = new Date().toISOString();
     const today = now.slice(0, 10);
@@ -653,18 +713,12 @@ export default function App() {
       status: 'active',
       archivedAt: undefined,
       updatedAt: now,
-      blocks: source.blocks.map((b) => ({
-        ...JSON.parse(JSON.stringify(b)),
-        id: createId('blk'),
-        isClosed: false,
-        floors: b.floors.map((f) => ({
-          ...JSON.parse(JSON.stringify(f)),
-          id: createId('flr'),
-          spaces: f.spaces.map((s) => ({
-            ...JSON.parse(JSON.stringify(s)),
-            id: createId('sp'),
-          })),
-        })),
+      photos: [],
+      blocks: (source.blocks || []).map((b) => cloneBlockWithNewIds(b, { isClosed: false })),
+      quickMeasureItems: (source.quickMeasureItems || []).map((qmi) => ({
+        ...JSON.parse(JSON.stringify(qmi)),
+        id: createId('qmi'),
+        elements: (qmi.elements || []).map((el) => ({ ...el, id: createId('qmel') })),
       })),
     };
 
@@ -801,23 +855,10 @@ export default function App() {
   };
 
   const handleDuplicateBlock = (source: Block) => {
-    const now = new Date().toISOString();
-    const cloned: Block = {
-      ...JSON.parse(JSON.stringify(source)),
-      id: createId('blk'),
+    const cloned = cloneBlockWithNewIds(source, {
       name: `${source.name} (نسخة)`,
       isClosed: false,
-      createdAt: now,
-      updatedAt: now,
-      floors: source.floors.map((f) => ({
-        ...JSON.parse(JSON.stringify(f)),
-        id: createId('flr'),
-        spaces: f.spaces.map((s) => ({
-          ...JSON.parse(JSON.stringify(s)),
-          id: createId('sp'),
-        })),
-      })),
-    };
+    });
     updateActiveProject((proj) => {
       const idx = proj.blocks.findIndex((b) => b.id === source.id);
       const next = proj.blocks.map((b) => (b.isClosed ? b : { ...b, isClosed: true }));

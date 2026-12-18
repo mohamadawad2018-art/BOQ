@@ -189,6 +189,12 @@ export interface ArchitecturalPlanGeometry {
   mainHatch: Seg2[];
   /** Lighter clipped 45-degree hatch segments inside 10 cm sub-partitions. */
   subHatch: Seg2[];
+  /** New masonry construction walls (auto from BOQ masonry or manually flagged) — green in AutoCAD (A-WALL-NEW, ACI 3) & SVG/PDF. */
+  newWalls: ArchWallUnionResult;
+  /** Clipped 45-degree ANSI31 hatch segments inside new masonry walls. */
+  newHatch: Seg2[];
+  /** Individual walls overridden with a custom hex color (#rrggbb). */
+  customColoredWalls: Array<{ color: string; isSub: boolean; walls: ArchWallUnionResult; hatch: Seg2[] }>;
   /** Clean wet-zone subtle tint rects (bathrooms/stalls/corridors — never bright neon!). */
   wetZoneRects: Rect2[];
   /** All visible door symbols (excluding paired duplicates & openings on deleted walls). */
@@ -1281,16 +1287,33 @@ export function buildArchitecturalPlanGeometry(
     }
   }
 
-  // 2. Partition wall pieces & corner caps into main cut walls (>= 12 cm) vs sub-partitions (< 12 cm)
+  // 2. Partition wall pieces & corner caps into main/sub, new masonry (green), and custom-colored buckets
   const mainRects: Rect2[] = [];
   const subRects: Rect2[] = [];
+  const newRects: Rect2[] = [];
+  const customBuckets = new Map<string, { color: string; isSub: boolean; rects: Rect2[] }>();
   let hasExteriorWalls = false;
 
   for (const seg of solved.walls) {
     if (seg.isDeleted) continue;
     if (seg.isExterior) hasExteriorWalls = true;
     const isSub = seg.thicknessCm < 12;
-    const target = isSub ? subRects : mainRects;
+    const customHex =
+      seg.color && /^#[0-9a-fA-F]{6}$/.test(seg.color) ? seg.color.toLowerCase() : undefined;
+    let target: Rect2[];
+    if (customHex) {
+      const bucketKey = `${customHex}|${isSub ? 's' : 'm'}`;
+      let b = customBuckets.get(bucketKey);
+      if (!b) {
+        b = { color: customHex, isSub, rects: [] };
+        customBuckets.set(bucketKey, b);
+      }
+      target = b.rects;
+    } else if (seg.isNewConstruction) {
+      target = newRects;
+    } else {
+      target = isSub ? subRects : mainRects;
+    }
     const cuts = cutsBySeg.get(seg.id) ?? [];
     const pieces = subtractSpans(seg.start, seg.end, cuts);
     for (const p of pieces) {
@@ -1312,10 +1335,18 @@ export function buildArchitecturalPlanGeometry(
   // 3. Exact union outlines (subtracting opening cutouts guarantees zero stray lines crossing openings)
   const mainWalls = computeRectUnionOutlines(mainRects, openingCutRects);
   const subWalls = computeRectUnionOutlines(subRects, [...openingCutRects, ...mainWalls.fillRects]);
+  const newWalls = computeRectUnionOutlines(newRects, openingCutRects);
+  const customColoredWalls: ArchitecturalPlanGeometry['customColoredWalls'] = [];
+  for (const bucket of customBuckets.values()) {
+    const walls = computeRectUnionOutlines(bucket.rects, openingCutRects);
+    const hatch = includeHatch ? generateClippedAnsi31Hatch(walls.fillRects, bucket.isSub ? 0.18 : 0.14, 900) : [];
+    customColoredWalls.push({ color: bucket.color, isSub: bucket.isSub, walls, hatch });
+  }
 
   // 4. Clipped ANSI31 45° hatch
   const mainHatch = includeHatch ? generateClippedAnsi31Hatch(mainWalls.fillRects, 0.14, 2400) : [];
   const subHatch = includeHatch ? generateClippedAnsi31Hatch(subWalls.fillRects, 0.18, 900) : [];
+  const newHatch = includeHatch ? generateClippedAnsi31Hatch(newWalls.fillRects, 0.14, 1200) : [];
 
   // 5. Tight plan bounds (strictly from real walls & rooms — NEVER injects (0,0)!)
   let minX = Infinity;
@@ -1340,6 +1371,16 @@ export function buildArchitecturalPlanGeometry(
   for (const r of subWalls.fillRects) {
     expand(r.x, r.y);
     expand(r.x + r.w, r.y + r.h);
+  }
+  for (const r of newWalls.fillRects) {
+    expand(r.x, r.y);
+    expand(r.x + r.w, r.y + r.h);
+  }
+  for (const cw of customColoredWalls) {
+    for (const r of cw.walls.fillRects) {
+      expand(r.x, r.y);
+      expand(r.x + r.w, r.y + r.h);
+    }
   }
   if (!Number.isFinite(minX)) return null;
   const planBounds: Bounds2 = { minX: r3(minX), minY: r3(minY), maxX: r3(maxX), maxY: r3(maxY) };
@@ -1405,6 +1446,9 @@ export function buildArchitecturalPlanGeometry(
     subWalls,
     mainHatch,
     subHatch,
+    newWalls,
+    newHatch,
+    customColoredWalls,
     wetZoneRects,
     doors,
     windows,

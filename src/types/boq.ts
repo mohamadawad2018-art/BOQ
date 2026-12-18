@@ -191,6 +191,26 @@ export interface Space {
   extraPlaster: number;
   customItems: CustomItem[];
   photos?: FieldPhoto[];
+  /** Optional saved baseline dimensions before CAD/manual editing for side-by-side quantity comparison. */
+  preEditSnapshot?: SpaceDimensionSnapshot;
+  /** Which quantity version is approved for BOQ totals ('after' by default, or 'before' to keep baseline). */
+  approvedVersion?: SpaceApprovedVersion;
+}
+
+export type SpaceApprovedVersion = 'after' | 'before';
+
+export interface SpaceDimensionSnapshot {
+  capturedAt: string;
+  source: 'survey' | 'manual';
+  length: number;
+  width: number;
+  height: number;
+  areaM2?: number;
+  mainPerimeterM?: number;
+  subPerimeterM?: number;
+  subRooms: SubRoom[];
+  singleFloorArea: number;
+  singleNetWallArea: number;
 }
 
 export interface Floor {

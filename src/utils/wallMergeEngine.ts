@@ -31,9 +31,11 @@ import type {
   SubSpaceLayoutConfig,
   SwingState,
   WallEdge,
+  WallColorStyle,
   WallOverride,
   WallThicknessSource,
 } from '../types/autoLayout';
+import { buildSpaceDimensionSnapshot, calcMasonryArea } from './calculations';
 import { getRoomMetrics } from './roomMetrics';
 
 /**
@@ -381,10 +383,16 @@ export function sanitizeParametricFloorLayout(raw?: ParametricFloorLayout | null
     for (const [k, v] of Object.entries(raw.wallOverrides)) {
       if (!k || !v || typeof v !== 'object') continue;
       const cm = clamp(round2(safeNum(v.thicknessCm, 15)), 4, 80);
+      const validColor =
+        typeof v.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(v.color.trim())
+          ? v.color.trim().toLowerCase()
+          : undefined;
       wallOverrides[k] = {
         thicknessCm: cm,
         ...(typeof v.isExterior === 'boolean' ? { isExterior: v.isExterior } : {}),
         ...(v.deleted === true ? { deleted: true } : {}),
+        ...(validColor ? { color: validColor } : {}),
+        ...(typeof v.isNewConstruction === 'boolean' ? { isNewConstruction: v.isNewConstruction } : {}),
       };
     }
   }
@@ -428,6 +436,22 @@ export function sanitizeParametricFloorLayout(raw?: ParametricFloorLayout | null
     }
   }
 
+  const validWallColorStyles = new Set<WallColorStyle>([
+    'by_thickness',
+    'autocad_dark',
+    'blueprint',
+    'concrete',
+    'custom',
+  ]);
+  const wallColorStyle: WallColorStyle =
+    raw.wallColorStyle && validWallColorStyles.has(raw.wallColorStyle)
+      ? raw.wallColorStyle
+      : 'by_thickness';
+  const customWallColor =
+    typeof raw.customWallColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.customWallColor)
+      ? raw.customWallColor
+      : undefined;
+
   return {
     roomPlacements,
     openingPlacements,
@@ -437,6 +461,8 @@ export function sanitizeParametricFloorLayout(raw?: ParametricFloorLayout | null
     pinnedMeasurements,
     useInBoq: raw.useInBoq !== false,
     gridSnapStep: raw.gridSnapStep === 0.1 ? 0.1 : 0.05,
+    wallColorStyle,
+    ...(customWallColor ? { customWallColor } : {}),
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : undefined,
   };
 }
@@ -655,6 +681,12 @@ export function buildFloorSurveyCatalog(floor: Floor): CatalogRoom[] {
         doorCount,
         windowCount,
         aluminumDoorCount,
+        ...(calcMasonryArea(sp.block20) > 0 ||
+        calcMasonryArea(sp.block15) > 0 ||
+        calcMasonryArea(sp.block10) > 0 ||
+        safeNum(sp.subMasonryLengthM, 0) > 0
+          ? { hasNewMasonry: true }
+          : {}),
         openings,
         subRooms,
       });
@@ -838,11 +870,13 @@ export function applyBulkWallThickness(
     const wallByKey = new Map(solved.walls.map((w) => [w.segmentKey, w]));
     const clearThicknessOverride = (k: string) => {
       const ov = nextOverrides[k];
-      if (ov?.deleted) {
+      if (ov?.deleted || ov?.color || typeof ov?.isNewConstruction === 'boolean') {
         nextOverrides[k] = {
           thicknessCm: cm,
           ...(typeof ov.isExterior === 'boolean' ? { isExterior: ov.isExterior } : {}),
-          deleted: true,
+          ...(ov.deleted ? { deleted: true } : {}),
+          ...(ov.color ? { color: ov.color } : {}),
+          ...(typeof ov.isNewConstruction === 'boolean' ? { isNewConstruction: ov.isNewConstruction } : {}),
         };
       } else {
         delete nextOverrides[k];
@@ -1556,16 +1590,22 @@ export function applyRoomDimensionsToFloor(
       : undefined;
   const { length: surveyLength, width: surveyWidth } = mapActiveDimsToSurvey(safeW, safeH, rp.rotation);
 
-  const nextSpaces = floor.spaces.map((sp) =>
-    sp.id === rp.sourceSpaceId
-      ? {
-          ...sp,
-          length: surveyLength,
-          width: surveyWidth,
-          ...(safeHeight !== undefined ? { height: safeHeight } : {}),
-        }
-      : sp
-  );
+  const nextSpaces = floor.spaces.map((sp) => {
+    if (sp.id !== rp.sourceSpaceId) return sp;
+    const dimChanged =
+      Math.abs(safeNum(sp.length, 0) - surveyLength) > 0.005 ||
+      Math.abs(safeNum(sp.width, 0) - surveyWidth) > 0.005 ||
+      (safeHeight !== undefined && Math.abs(safeNum(sp.height, 0) - safeHeight) > 0.005);
+    const snapshot =
+      dimChanged && !sp.preEditSnapshot ? buildSpaceDimensionSnapshot(sp, 'survey') : sp.preEditSnapshot;
+    return {
+      ...sp,
+      length: surveyLength,
+      width: surveyWidth,
+      ...(safeHeight !== undefined ? { height: safeHeight } : {}),
+      ...(snapshot ? { preEditSnapshot: snapshot } : {}),
+    };
+  });
 
   const nextRooms = layout.roomPlacements.map((r) => {
     if (r.roomId !== roomId) return r;
@@ -1777,7 +1817,12 @@ function solveRoomSubSpaces(
     }
   ): MergedWallSegment => {
     const info = partThickness(partId);
-    const isDeleted = layout.wallOverrides[info.key]?.deleted === true;
+    const partOv = layout.wallOverrides[info.key];
+    const isDeleted = partOv?.deleted === true;
+    const isAutoNewMasonry = Boolean(room.catalog.hasNewMasonry);
+    const isNewConstruction =
+      typeof partOv?.isNewConstruction === 'boolean' ? partOv.isNewConstruction : isAutoNewMasonry;
+    const wallColor = partOv?.color;
     const wr = toWorldRect(uStart, vStart, uLen, vLen);
     const orientation: 'h' | 'v' = isAlongU ? (isHoriz ? 'h' : 'v') : isHoriz ? 'v' : 'h';
     const start = orientation === 'h' ? wr.x : wr.y;
@@ -1805,6 +1850,9 @@ function solveRoomSubSpaces(
       isDraggablePartition: !room.locked && !isDeleted,
       isManualOverride: info.isManualOverride,
       ...(isDeleted ? { isDeleted: true } : {}),
+      ...(wallColor ? { color: wallColor } : {}),
+      ...(isNewConstruction ? { isNewConstruction: true } : {}),
+      ...(isAutoNewMasonry ? { isAutoNewMasonry: true } : {}),
       roomAId: roomId,
       edgeA: meta.edgeA,
       rx: wr.x,
@@ -2295,12 +2343,14 @@ export function setRoomSubRoomsCountInFloor(
       syncDoors &&
       (sp.spaceType === 'bathrooms' || sp.spaceType === 'prefab_bathrooms' || isSubSpaceRoom(sp));
 
+    const snapshot = !sp.preEditSnapshot ? buildSpaceDimensionSnapshot(sp, 'survey') : sp.preEditSnapshot;
     return {
       ...sp,
       subRooms: nextSubRooms,
       ...(shouldSyncDoors
         ? { doors: syncStallAluminumDoorsLocal(sp.doors, oldCount, safeCount) }
         : {}),
+      ...(snapshot ? { preEditSnapshot: snapshot } : {}),
     };
   });
 
@@ -2417,7 +2467,13 @@ export function updateSubRoomDimensionsInFloor(
       }
       return { ...sr, length: nextL, width: nextW, height: nextH };
     });
-    return { ...sp, subRooms: nextSubs };
+    const snapshot =
+      changed && !sp.preEditSnapshot ? buildSpaceDimensionSnapshot(sp, 'survey') : sp.preEditSnapshot;
+    return {
+      ...sp,
+      subRooms: nextSubs,
+      ...(snapshot ? { preEditSnapshot: snapshot } : {}),
+    };
   });
 
   if (!changed) return { spaces: floor.spaces, layout };
@@ -2631,6 +2687,11 @@ export function solveAutoLayout(
         const rh = orientation === 'h' ? renderT : ovLen;
         const grossArea = isDeleted ? 0 : ovLen * height;
 
+        const isAutoNewMasonry = Boolean(room1.catalog.hasNewMasonry || room2.catalog.hasNewMasonry);
+        const isNewConstruction =
+          typeof ov?.isNewConstruction === 'boolean' ? ov.isNewConstruction : isAutoNewMasonry;
+        const wallColor = ov?.color;
+
         walls.push({
           id: segKey,
           segmentKey: segKey,
@@ -2648,6 +2709,9 @@ export function solveAutoLayout(
           isPartition,
           isManualOverride: resolvedT.isManualOverride,
           ...(isDeleted ? { isDeleted: true } : {}),
+          ...(wallColor ? { color: wallColor } : {}),
+          ...(isNewConstruction ? { isNewConstruction: true } : {}),
+          ...(isAutoNewMasonry ? { isAutoNewMasonry: true } : {}),
           roomAId: room1.catalog.roomId,
           edgeA: e1,
           roomBId: room2.catalog.roomId,
@@ -2728,6 +2792,11 @@ export function solveAutoLayout(
         const rh = e.orientation === 'h' ? thickness : len;
         const grossArea = isDeleted ? 0 : len * r.height;
 
+        const isAutoNewMasonry = Boolean(r.catalog.hasNewMasonry);
+        const isNewConstruction =
+          typeof ov?.isNewConstruction === 'boolean' ? ov.isNewConstruction : isAutoNewMasonry;
+        const wallColor = ov?.color;
+
         const wallSeg: MergedWallSegment = {
           id: segKey,
           segmentKey: segKey,
@@ -2745,6 +2814,9 @@ export function solveAutoLayout(
           isPartition: false,
           isManualOverride: resolvedT.isManualOverride,
           ...(isDeleted ? { isDeleted: true } : {}),
+          ...(wallColor ? { color: wallColor } : {}),
+          ...(isNewConstruction ? { isNewConstruction: true } : {}),
+          ...(isAutoNewMasonry ? { isAutoNewMasonry: true } : {}),
           roomAId: r.catalog.roomId,
           edgeA: e.edge,
           rx: round3(rx),
@@ -4436,14 +4508,20 @@ export function toggleWallSegmentDeleted(
   const key = segment.segmentKey;
   const existing = nextOverrides[key];
 
+  const isOverrideEmpty = (ov: WallOverride, defaultCm?: number) => {
+    const isDefT = defaultCm !== undefined && Math.abs(ov.thicknessCm - defaultCm) < 0.01;
+    return isDefT && ov.isExterior === undefined && !ov.deleted && !ov.color && ov.isNewConstruction === undefined;
+  };
+
   if (segment.isDeleted || existing?.deleted) {
     if (existing) {
       const rest: WallOverride = {
         thicknessCm: existing.thicknessCm,
         ...(typeof existing.isExterior === 'boolean' ? { isExterior: existing.isExterior } : {}),
+        ...(existing.color ? { color: existing.color } : {}),
+        ...(typeof existing.isNewConstruction === 'boolean' ? { isNewConstruction: existing.isNewConstruction } : {}),
       };
-      const isDefaultThickness = Math.abs(rest.thicknessCm - segment.defaultThicknessCm) < 0.01;
-      if (isDefaultThickness && rest.isExterior === undefined) {
+      if (isOverrideEmpty(rest, segment.defaultThicknessCm)) {
         delete nextOverrides[key];
       } else {
         nextOverrides[key] = rest;
@@ -4457,8 +4535,10 @@ export function toggleWallSegmentDeleted(
         const restBase: WallOverride = {
           thicknessCm: baseOv.thicknessCm,
           ...(typeof baseOv.isExterior === 'boolean' ? { isExterior: baseOv.isExterior } : {}),
+          ...(baseOv.color ? { color: baseOv.color } : {}),
+          ...(typeof baseOv.isNewConstruction === 'boolean' ? { isNewConstruction: baseOv.isNewConstruction } : {}),
         };
-        if (Math.abs(restBase.thicknessCm - segment.defaultThicknessCm) < 0.01 && restBase.isExterior === undefined) {
+        if (isOverrideEmpty(restBase, segment.defaultThicknessCm)) {
           delete nextOverrides[baseKey];
         } else {
           nextOverrides[baseKey] = restBase;
@@ -4469,6 +4549,10 @@ export function toggleWallSegmentDeleted(
     nextOverrides[key] = {
       thicknessCm: existing?.thicknessCm ?? segment.thicknessCm,
       ...(existing && typeof existing.isExterior === 'boolean' ? { isExterior: existing.isExterior } : {}),
+      ...(existing?.color ? { color: existing.color } : {}),
+      ...(existing && typeof existing.isNewConstruction === 'boolean'
+        ? { isNewConstruction: existing.isNewConstruction }
+        : {}),
       deleted: true,
     };
   }
@@ -4494,12 +4578,14 @@ export function restoreAllDeletedWalls(
     const seg = segByKey.get(k);
     const defaultCm = seg?.defaultThicknessCm;
     const isDefault = defaultCm !== undefined && Math.abs(v.thicknessCm - defaultCm) < 0.01;
-    if (isDefault && v.isExterior === undefined) {
+    if (isDefault && v.isExterior === undefined && !v.color && v.isNewConstruction === undefined) {
       delete nextOverrides[k];
     } else {
       nextOverrides[k] = {
         thicknessCm: v.thicknessCm,
         ...(typeof v.isExterior === 'boolean' ? { isExterior: v.isExterior } : {}),
+        ...(v.color ? { color: v.color } : {}),
+        ...(typeof v.isNewConstruction === 'boolean' ? { isNewConstruction: v.isNewConstruction } : {}),
       };
     }
   }
@@ -4512,6 +4598,101 @@ export function restoreAllDeletedWalls(
       updatedAt: new Date().toISOString(),
     },
     restoredCount,
+  };
+}
+
+/**
+ * Applies or clears a per-wall color override across one or multiple selected walls.
+ * Pass `color: undefined` to revert the wall(s) back to automatic/global coloring.
+ */
+export function applyWallsBatchColor(
+  layout: ParametricFloorLayout,
+  solved: SolvedAutoLayout,
+  segmentKeys: string[],
+  color?: string
+): ParametricFloorLayout {
+  if (segmentKeys.length === 0) return layout;
+  const cleanHex =
+    color && /^#[0-9a-fA-F]{6}$/.test(color.trim()) ? color.trim().toLowerCase() : undefined;
+  const segByKey = new Map(solved.walls.map((w) => [w.segmentKey, w]));
+  const nextOverrides: Record<string, WallOverride> = { ...layout.wallOverrides };
+
+  for (const key of segmentKeys) {
+    const seg = segByKey.get(key);
+    const existing = nextOverrides[key];
+    const thicknessCm = existing?.thicknessCm ?? seg?.thicknessCm ?? 15;
+    const nextOv: WallOverride = {
+      thicknessCm,
+      ...(existing && typeof existing.isExterior === 'boolean' ? { isExterior: existing.isExterior } : {}),
+      ...(existing?.deleted ? { deleted: true } : {}),
+      ...(cleanHex ? { color: cleanHex } : {}),
+      ...(existing && typeof existing.isNewConstruction === 'boolean'
+        ? { isNewConstruction: existing.isNewConstruction }
+        : {}),
+    };
+    const isDefT = seg ? Math.abs(nextOv.thicknessCm - seg.defaultThicknessCm) < 0.01 : false;
+    if (
+      isDefT &&
+      nextOv.isExterior === undefined &&
+      !nextOv.deleted &&
+      !nextOv.color &&
+      nextOv.isNewConstruction === undefined
+    ) {
+      delete nextOverrides[key];
+    } else {
+      nextOverrides[key] = nextOv;
+    }
+  }
+
+  return {
+    ...layout,
+    wallOverrides: nextOverrides,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Explicitly marks or unmarks one or multiple walls as new masonry construction ('أعمال بناء' — green in Auto-Layout & AutoCAD).
+ */
+export function applyWallsBatchNewConstruction(
+  layout: ParametricFloorLayout,
+  solved: SolvedAutoLayout,
+  segmentKeys: string[],
+  isNewConstruction?: boolean
+): ParametricFloorLayout {
+  if (segmentKeys.length === 0) return layout;
+  const segByKey = new Map(solved.walls.map((w) => [w.segmentKey, w]));
+  const nextOverrides: Record<string, WallOverride> = { ...layout.wallOverrides };
+
+  for (const key of segmentKeys) {
+    const seg = segByKey.get(key);
+    const existing = nextOverrides[key];
+    const thicknessCm = existing?.thicknessCm ?? seg?.thicknessCm ?? 15;
+    const nextOv: WallOverride = {
+      thicknessCm,
+      ...(existing && typeof existing.isExterior === 'boolean' ? { isExterior: existing.isExterior } : {}),
+      ...(existing?.deleted ? { deleted: true } : {}),
+      ...(existing?.color && !isNewConstruction ? { color: existing.color } : {}),
+      ...(typeof isNewConstruction === 'boolean' ? { isNewConstruction } : {}),
+    };
+    const isDefT = seg ? Math.abs(nextOv.thicknessCm - seg.defaultThicknessCm) < 0.01 : false;
+    if (
+      isDefT &&
+      nextOv.isExterior === undefined &&
+      !nextOv.deleted &&
+      !nextOv.color &&
+      nextOv.isNewConstruction === undefined
+    ) {
+      delete nextOverrides[key];
+    } else {
+      nextOverrides[key] = nextOv;
+    }
+  }
+
+  return {
+    ...layout,
+    wallOverrides: nextOverrides,
+    updatedAt: new Date().toISOString(),
   };
 }
 

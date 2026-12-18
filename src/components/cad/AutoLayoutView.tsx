@@ -14,6 +14,9 @@ import {
   FlipHorizontal2,
   Grid3X3,
   GripVertical,
+  Hammer,
+  Hand,
+  History,
   Layers,
   LayoutGrid,
   Lock,
@@ -21,6 +24,7 @@ import {
   Maximize2,
   Minus,
   MoveHorizontal,
+  Palette,
   PanelRightClose,
   PanelRightOpen,
   Pencil,
@@ -60,14 +64,23 @@ import type {
   SolvedOpening,
   SolvedRoom,
   SubSpaceArrangement,
+  WallColorStyle,
   WallEdge,
   WallThicknessSource,
 } from '../../types/autoLayout';
+import {
+  buildSpaceDimensionSnapshot,
+  calculateSpaceBefore,
+  calculateSpaceCurrent,
+  hasSpaceDimensionDiff,
+} from '../../utils/calculations';
 import {
   addOpeningToFloorAndLayout,
   applyBulkWallThickness,
   applyMeasureOrtho,
   applyRoomDimensionsToFloor,
+  applyWallsBatchColor,
+  applyWallsBatchNewConstruction,
   clampOpeningOffset,
   clearBulkWallThickness,
   computeMeasurementOffsetFromPointer,
@@ -156,6 +169,16 @@ const ARRANGEMENT_OPTIONS: Array<{ value: SubSpaceArrangement; label: string }> 
   { value: 'single_corridor', label: 'صف + ممر' },
   { value: 'double_corridor', label: 'صفين + ممر' },
 ];
+
+const WALL_COLOR_PRESETS: Array<{ value: WallColorStyle; label: string; swatch: string }> = [
+  { value: 'by_thickness', label: 'حسب السماكة', swatch: '#94a3b8' },
+  { value: 'autocad_dark', label: 'أتوكاد', swatch: '#e5e7eb' },
+  { value: 'blueprint', label: 'بلوبرينت', swatch: '#38bdf8' },
+  { value: 'concrete', label: 'خرساني', swatch: '#a8a29e' },
+  { value: 'custom', label: 'مخصّص', swatch: '#10b981' },
+];
+
+const WALL_COLOR_SWATCHES = ['#10b981', '#38bdf8', '#f59e0b', '#f43f5e', '#c084fc', '#e2e8f0'];
 
 function safeSetPointerCapture(el: Element, pointerId: number) {
   try {
@@ -424,10 +447,13 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
     if (typeof window === 'undefined') return true;
     return window.innerWidth >= 1024 || (floor.autoLayout?.roomPlacements?.length ?? 0) === 0;
   });
-  const [activeTool, setActiveTool] = useState<'select' | 'measure'>('select');
+  const [activeTool, setActiveTool] = useState<'select' | 'pan' | 'measure'>('select');
+  const [wallColorMenuOpen, setWallColorMenuOpen] = useState(false);
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [gridEnabled, setGridEnabled] = useState(true);
   const [selection, setSelection] = useState<AutoLayoutSelection>(null);
+  const [multiWallKeys, setMultiWallKeys] = useState<string[]>([]);
+  const [multiSelectWallsMode, setMultiSelectWallsMode] = useState(false);
   const [boqOpen, setBoqOpen] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [confirmDeleteOpening, setConfirmDeleteOpening] = useState<SolvedOpening | null>(null);
@@ -488,6 +514,10 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
   gridStepRef.current = gridStep;
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
+  const multiWallKeysRef = useRef(multiWallKeys);
+  multiWallKeysRef.current = multiWallKeys;
+  const multiSelectWallsModeRef = useRef(multiSelectWallsMode);
+  multiSelectWallsModeRef.current = multiSelectWallsMode;
 
   // Unified Undo / Redo stacks storing both spaces & layout (reset when switching floors)
   const pastRef = useRef<HistoryEntry[]>([]);
@@ -516,6 +546,10 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
   const lastMeasureSigRef = useRef<string>('');
   const activeGestureRef = useRef<ActiveCanvasGesture | null>(null);
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const spacePanRef = useRef(false);
+  const cursorScreenRef = useRef<{ x: number; y: number } | null>(null);
+  const zoomHudRef = useRef<HTMLSpanElement | null>(null);
+  const coordHudRef = useRef<HTMLSpanElement | null>(null);
   const pinchRef = useRef<{
     dist: number;
     zoom: number;
@@ -605,7 +639,11 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
         showGrid: gridEnabledRef.current,
         gridStep: gridStepRef.current,
         selection: selectionRef.current,
+        selectedWallKeys: multiWallKeysRef.current,
         activeTool: activeToolRef.current,
+        wallColorStyle: (draftLayoutRef.current ?? layoutRef.current).wallColorStyle ?? 'by_thickness',
+        customWallColor: (draftLayoutRef.current ?? layoutRef.current).customWallColor,
+        cursorScreen: cursorScreenRef.current,
         draggingRoomId: gesture?.mode === 'room_drag' && gesture.moved ? gesture.roomId : null,
         draggingOpeningId: gesture?.mode === 'opening_drag' && gesture.moved ? gesture.openingId : null,
         draggingPartitionKey:
@@ -618,6 +656,10 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
         measureHoverSnap: measureHoverSnapRef.current,
         measureMagnifier: measureMagnifierRef.current,
       });
+      if (zoomHudRef.current) {
+        const pct = Math.round((viewportRef.current.zoom / 52) * 100);
+        zoomHudRef.current.textContent = `${pct}%`;
+      }
       ctx.restore();
     } catch {
       try {
@@ -722,23 +764,28 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
   }, [scheduleRender]);
 
   const toggleMeasureTool = useCallback(
-    (nextMode?: 'select' | 'measure') => {
+    (nextMode?: 'select' | 'pan' | 'measure') => {
       const target = nextMode ?? (activeToolRef.current === 'measure' ? 'select' : 'measure');
       clearTransientGestures();
       clearActiveMeasurePreview();
       setActiveTool(target);
-      if (target === 'measure') {
-        if (selectionRef.current?.kind !== 'measurement') {
-          setSelection(null);
-        }
+      if (target !== 'select') {
         setEditingDims(false);
         setEditingSubRooms(false);
         setEditingOpeningDims(false);
+      }
+      if (target === 'measure' && selectionRef.current?.kind !== 'measurement') {
+        setSelection(null);
       }
       scheduleRender();
     },
     [clearActiveMeasurePreview, clearTransientGestures, scheduleRender]
   );
+
+  const togglePanTool = useCallback(() => {
+    const target = activeToolRef.current === 'pan' ? 'select' : 'pan';
+    toggleMeasureTool(target);
+  }, [toggleMeasureTool]);
 
   // Reset history, selection & fit viewport when switching floor
   useEffect(() => {
@@ -856,10 +903,29 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
     if (selection.kind === 'measurement' && !selectedMeasurement) setSelection(null);
   }, [selection, selectedRoom, selectedOpening, selectedWall, selectedMeasurement]);
 
-  // Re-render whenever solved state, selection, tool, or grid changes
+  // Keep multi-wall selection clean when switching selection type or when segments change
+  useEffect(() => {
+    if (selection?.kind !== 'wall') {
+      setMultiWallKeys((prev) => (prev.length > 0 ? [] : prev));
+      setMultiSelectWallsMode(false);
+    }
+  }, [selection?.kind]);
+
+  // Re-render whenever solved state, selection, tool, wall style, or grid changes
   useEffect(() => {
     scheduleRender();
-  }, [solved, selection, activeTool, gridEnabled, gridStep, layout.pinnedMeasurements, scheduleRender]);
+  }, [
+    solved,
+    selection,
+    multiWallKeys,
+    activeTool,
+    gridEnabled,
+    gridStep,
+    layout.pinnedMeasurements,
+    layout.wallColorStyle,
+    layout.customWallColor,
+    scheduleRender,
+  ]);
 
   // Observe container resize
   useEffect(() => {
@@ -887,7 +953,7 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
     };
   }, [scheduleRender]);
 
-  // Non-passive wheel zoom
+  // Non-passive smooth wheel zoom
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -898,8 +964,9 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
       const ly = e.clientY - rect.top;
       const vp = viewportRef.current;
       const before = screenToWorld(lx, ly, vp);
-      const factor = e.deltaY < 0 ? 1.12 : 0.89;
-      const nextZoom = Math.max(12, Math.min(240, vp.zoom * factor));
+      const clampedDelta = Math.max(-120, Math.min(120, e.deltaY));
+      const factor = Math.exp(-clampedDelta * 0.0018);
+      const nextZoom = Math.max(8, Math.min(320, vp.zoom * factor));
       const nextOffsetX = lx - before.x * nextZoom;
       const nextOffsetY = ly - before.y * nextZoom;
       if (Number.isFinite(nextZoom) && Number.isFinite(nextOffsetX) && Number.isFinite(nextOffsetY)) {
@@ -913,9 +980,15 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
 
   // Guard against stuck pointers when switching tabs/apps
   useEffect(() => {
-    const onBlur = () => clearTransientGestures();
+    const onBlur = () => {
+      spacePanRef.current = false;
+      clearTransientGestures();
+    };
     const onVis = () => {
-      if (document.hidden) clearTransientGestures();
+      if (document.hidden) {
+        spacePanRef.current = false;
+        clearTransientGestures();
+      }
     };
     window.addEventListener('blur', onBlur);
     document.addEventListener('visibilitychange', onVis);
@@ -939,7 +1012,7 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
       const cy = height / 2;
       const vp = viewportRef.current;
       const before = screenToWorld(cx, cy, vp);
-      const nextZoom = Math.max(12, Math.min(240, vp.zoom * factor));
+      const nextZoom = Math.max(8, Math.min(320, vp.zoom * factor));
       viewportRef.current = {
         zoom: nextZoom,
         offsetX: cx - before.x * nextZoom,
@@ -986,22 +1059,48 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
     onCommitFloorStateRef.current(next.spaces, next.layout, true);
   }, [clearTransientGestures, dismissToast]);
 
-  // Keyboard shortcuts (Ctrl+Z / Ctrl+Y / Escape)
+  // AutoCAD-style keyboard shortcuts (Ctrl+Z / Ctrl+Y / Space pan / F / + / - / P / M / Escape)
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+    const isTypingTarget = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      return Boolean(el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable));
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isTypingTarget(e.target)) return;
+      const lower = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && lower === 'z') {
         e.preventDefault();
         if (e.shiftKey) handleRedo();
         else handleUndo();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+      } else if ((e.ctrlKey || e.metaKey) && lower === 'y') {
         e.preventDefault();
         handleRedo();
+      } else if (e.code === 'Space' && !e.repeat) {
+        e.preventDefault();
+        spacePanRef.current = true;
+        if (hoverCursorRef.current !== 'cursor-grab active:cursor-grabbing') {
+          hoverCursorRef.current = 'cursor-grab active:cursor-grabbing';
+          setHoverCursorClass('cursor-grab active:cursor-grabbing');
+        }
+      } else if (lower === 'f' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        handleFit();
+      } else if ((e.key === '+' || e.key === '=') && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        handleZoomStep(1.22);
+      } else if (e.key === '-' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        handleZoomStep(0.82);
+      } else if (lower === 'p' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        togglePanTool();
+      } else if (lower === 'm' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        toggleMeasureTool();
       } else if (e.key === 'Escape') {
-        if (confirmDeleteOpening) {
+        if (wallColorMenuOpen) {
+          setWallColorMenuOpen(false);
+        } else if (confirmDeleteOpening) {
           setConfirmDeleteOpening(null);
         } else if (wallThicknessModalOpen) {
           setWallThicknessModalOpen(false);
@@ -1015,17 +1114,32 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
           } else {
             toggleMeasureTool('select');
           }
+        } else if (activeToolRef.current === 'pan') {
+          toggleMeasureTool('select');
         } else {
           setSelection(null);
           setEditingDims(false);
         }
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        spacePanRef.current = false;
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
   }, [
     handleUndo,
     handleRedo,
+    handleFit,
+    handleZoomStep,
+    togglePanTool,
+    wallColorMenuOpen,
     confirmDeleteOpening,
     wallThicknessModalOpen,
     boqOpen,
@@ -1036,7 +1150,7 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
 
   // Open bulk wall thickness modal with smart default scope
   const openBulkWallModal = useCallback(
-    (preferredScope?: 'room' | 'floor', preferredRoomId?: string) => {
+    (preferredScope?: 'room' | 'floor', preferredRoomId?: string, preferredTarget?: BulkWallTarget) => {
       const contextRoomId =
         preferredRoomId ??
         (selectionRef.current?.kind === 'room'
@@ -1051,15 +1165,19 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
         : contextRoomId
           ? 'room'
           : 'floor';
+      const target: BulkWallTarget = preferredTarget ?? 'all';
       setBulkRoomId(contextRoomId);
       setBulkScope(scope);
-      setBulkTarget('all');
-      setBulkOverrideIndividual(false);
+      setBulkTarget(target);
+      setBulkOverrideIndividual(target === 'partitions_only');
       const curRule =
         scope === 'room' && contextRoomId
           ? layoutRef.current.roomWallRules?.[contextRoomId]
           : layoutRef.current.floorWallRule;
-      const initialCm = curRule?.allCm ?? curRule?.mainCm ?? 15;
+      const initialCm =
+        target === 'partitions_only'
+          ? (curRule?.partitionCm ?? 10)
+          : (curRule?.allCm ?? curRule?.mainCm ?? 15);
       setBulkCmDraft(String(initialCm));
       setWallThicknessModalOpen(true);
     },
@@ -1346,8 +1464,12 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
       return;
     }
 
-    // Middle mouse button always pans (works in both select & measure)
-    if (e.pointerType === 'mouse' && e.button === 1) {
+    // Middle mouse button, dedicated pan tool, or Spacebar hold always pans smoothly
+    if (
+      (e.pointerType === 'mouse' && e.button === 1) ||
+      activeToolRef.current === 'pan' ||
+      spacePanRef.current
+    ) {
       activeGestureRef.current = {
         mode: 'pan',
         pointerId: e.pointerId,
@@ -1553,10 +1675,37 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
       return;
     }
 
-    // 3. Wall segment (internal bathroom partitions are draggable when owning room is unlocked)
+    // 3. Wall segment (supports single-select, Shift/Ctrl multi-select, and mobile multi-select mode)
     const hitWall = hitTestWallSegment(lx, ly, curSolved, vp, isTouch ? 18 : 13);
     if (hitWall) {
       lastWallTapWorldRef.current = screenToWorld(lx, ly, vp);
+      const wantsMulti =
+        multiSelectWallsModeRef.current || e.shiftKey || e.ctrlKey || e.metaKey;
+      if (wantsMulti) {
+        const curKeys = new Set(multiWallKeysRef.current);
+        if (selectionRef.current?.kind === 'wall') {
+          curKeys.add(selectionRef.current.segmentKey);
+        }
+        if (curKeys.has(hitWall.segmentKey)) {
+          curKeys.delete(hitWall.segmentKey);
+        } else {
+          curKeys.add(hitWall.segmentKey);
+        }
+        const nextArr = Array.from(curKeys);
+        setMultiWallKeys(nextArr);
+        if (nextArr.length === 0) {
+          setSelection(null);
+        } else {
+          const anchorKey = curKeys.has(hitWall.segmentKey)
+            ? hitWall.segmentKey
+            : nextArr[nextArr.length - 1];
+          setSelection({ kind: 'wall', segmentKey: anchorKey });
+        }
+        scheduleRender();
+        return;
+      }
+
+      setMultiWallKeys([hitWall.segmentKey]);
       setSelection({ kind: 'wall', segmentKey: hitWall.segmentKey });
       if (!hitWall.isDeleted && hitWall.isInternalPartition && hitWall.isDraggablePartition) {
         const ownerRoom = curSolved.roomsById.get(hitWall.roomAId);
@@ -1647,6 +1796,13 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
     const lx = e.clientX - rect.left;
     const ly = e.clientY - rect.top;
 
+    // Update live AutoCAD-style cursor coordinates via DOM ref (zero React re-renders)
+    cursorScreenRef.current = { x: lx, y: ly };
+    if (coordHudRef.current) {
+      const worldCoord = screenToWorld(lx, ly, viewportRef.current);
+      coordHudRef.current.textContent = `X ${worldCoord.x.toFixed(2)} · Y ${worldCoord.y.toFixed(2)} م`;
+    }
+
     // Hover snap reticle & tap-A->tap-B rubber-band line in measure mode
     if (!activePointersRef.current.has(e.pointerId)) {
       if (activeToolRef.current === 'measure') {
@@ -1719,7 +1875,7 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
       if (dist > 4 && pinchRef.current.dist > 4) {
         const midX = (pts[0].x + pts[1].x) / 2;
         const midY = (pts[0].y + pts[1].y) / 2;
-        const nextZoom = Math.max(12, Math.min(240, pinchRef.current.zoom * (dist / pinchRef.current.dist)));
+        const nextZoom = Math.max(8, Math.min(320, pinchRef.current.zoom * (dist / pinchRef.current.dist)));
         const nextOffsetX = midX - pinchRef.current.worldMidX * nextZoom;
         const nextOffsetY = midY - pinchRef.current.worldMidY * nextZoom;
         if (Number.isFinite(nextZoom) && Number.isFinite(nextOffsetX) && Number.isFinite(nextOffsetY)) {
@@ -2435,28 +2591,98 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
     commitLayout(nextLayout, true, undefined, 'تم مسح جميع القياسات');
   };
 
-  // Individual wall override actions
-  const applyWallOverride = (segmentKey: string, patch: { thicknessCm?: number; isExterior?: boolean }) => {
-    if (!selectedWall) return;
-    const prevOv = layout.wallOverrides[segmentKey];
-    const nextCm =
-      patch.thicknessCm !== undefined
-        ? Math.max(4, Math.min(80, round2(patch.thicknessCm)))
-        : prevOv?.thicknessCm ?? selectedWall.defaultThicknessCm;
-    const nextExt =
-      patch.isExterior !== undefined
-        ? patch.isExterior
-        : prevOv?.isExterior ?? selectedWall.isExterior;
+  const activeSelectedWallKeys = useMemo(() => {
+    const set = new Set<string>();
+    const valid = new Set(solved.walls.map((w) => w.segmentKey));
+    for (const k of multiWallKeys) {
+      if (valid.has(k)) set.add(k);
+    }
+    if (selection?.kind === 'wall' && valid.has(selection.segmentKey)) {
+      set.add(selection.segmentKey);
+    }
+    return Array.from(set);
+  }, [multiWallKeys, selection, solved.walls]);
 
-    const nextOverrides = {
-      ...layout.wallOverrides,
-      [segmentKey]: {
+  // Individual or multi-wall override actions (preserves existing color & new-construction flags!)
+  const applyWallOverride = (segmentKey: string, patch: { thicknessCm?: number; isExterior?: boolean }) => {
+    const targetKeys =
+      activeSelectedWallKeys.length > 1 && patch.thicknessCm !== undefined
+        ? activeSelectedWallKeys
+        : [segmentKey];
+    const segByKey = new Map(solved.walls.map((w) => [w.segmentKey, w]));
+    const nextOverrides = { ...layout.wallOverrides };
+
+    for (const key of targetKeys) {
+      const seg = segByKey.get(key);
+      if (!seg) continue;
+      const prevOv = nextOverrides[key];
+      const nextCm =
+        patch.thicknessCm !== undefined
+          ? Math.max(4, Math.min(80, round2(patch.thicknessCm)))
+          : prevOv?.thicknessCm ?? seg.defaultThicknessCm;
+      const nextExt =
+        patch.isExterior !== undefined
+          ? patch.isExterior
+          : prevOv?.isExterior ?? seg.isExterior;
+
+      nextOverrides[key] = {
         thicknessCm: nextCm,
-        ...(selectedWall.isInternalPartition ? {} : { isExterior: nextExt }),
+        ...(seg.isInternalPartition ? {} : { isExterior: nextExt }),
         ...(prevOv?.deleted ? { deleted: true } : {}),
-      },
-    };
-    commitLayout({ ...layout, wallOverrides: nextOverrides, updatedAt: new Date().toISOString() }, true);
+        ...(prevOv?.color ? { color: prevOv.color } : {}),
+        ...(typeof prevOv?.isNewConstruction === 'boolean'
+          ? { isNewConstruction: prevOv.isNewConstruction }
+          : {}),
+      };
+    }
+
+    commitLayout(
+      { ...layout, wallOverrides: nextOverrides, updatedAt: new Date().toISOString() },
+      true,
+      undefined,
+      targetKeys.length > 1 && patch.thicknessCm !== undefined
+        ? `تم تطبيق سماكة ${round2(patch.thicknessCm)} سم على ${targetKeys.length} جدران`
+        : undefined
+    );
+  };
+
+  const handleSetSelectedWallsColor = (colorHex?: string) => {
+    if (activeSelectedWallKeys.length === 0) return;
+    const next = applyWallsBatchColor(layout, solved, activeSelectedWallKeys, colorHex);
+    commitLayout(
+      next,
+      true,
+      undefined,
+      colorHex
+        ? activeSelectedWallKeys.length > 1
+          ? `تم تلوين ${activeSelectedWallKeys.length} جدران معاً`
+          : 'تم تغيير لون الجدار المحدد'
+        : 'تمت استعادة اللون الافتراضي للجدار'
+    );
+  };
+
+  const handleToggleSelectedWallsNewConstruction = () => {
+    if (activeSelectedWallKeys.length === 0) return;
+    const segByKey = new Map(solved.walls.map((w) => [w.segmentKey, w]));
+    const allMarkedNew = activeSelectedWallKeys.every((k) => segByKey.get(k)?.isNewConstruction === true);
+    const nextVal = !allMarkedNew;
+    const next = applyWallsBatchNewConstruction(layout, solved, activeSelectedWallKeys, nextVal);
+    commitLayout(
+      next,
+      true,
+      undefined,
+      nextVal
+        ? `تم تعليم ${activeSelectedWallKeys.length > 1 ? `${activeSelectedWallKeys.length} جدران` : 'الجدار'} كأعمال بناء (أخضر في المخطط وAutoCAD)`
+        : 'تم إلغاء تمييز أعمال البناء'
+    );
+  };
+
+  const handleSelectAllVisibleWalls = () => {
+    const keys = solved.walls.filter((w) => !w.isDeleted).map((w) => w.segmentKey);
+    if (keys.length === 0) return;
+    setMultiWallKeys(keys);
+    setSelection({ kind: 'wall', segmentKey: keys[0] });
+    setMultiSelectWallsMode(true);
   };
 
   const resetWallOverride = (segmentKey: string) => {
@@ -2580,6 +2806,71 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
     const scopeLabel = bulkScope === 'room' ? 'الغرفة المحددة' : 'كامل الطابق';
     commitLayout(next, true, undefined, `تمت استعادة السماكة الافتراضية لـ ${scopeLabel}`);
     setWallThicknessModalOpen(false);
+  };
+
+  const handleSetWallColor = (style: WallColorStyle, customHex?: string) => {
+    const next: ParametricFloorLayout = {
+      ...layout,
+      wallColorStyle: style,
+      customWallColor: customHex ?? layout.customWallColor ?? '#10b981',
+      updatedAt: new Date().toISOString(),
+    };
+    commitLayout(next, false);
+  };
+
+  const handleApplyRoomPartitionThickness = (roomId: string, thicknessCm: number) => {
+    const next = applyBulkWallThickness(layout, solved, {
+      scope: 'room',
+      roomId,
+      target: 'partitions_only',
+      thicknessCm,
+      overrideIndividual: true,
+    });
+    commitLayout(next, true, undefined, `تم ضبط سماكة قواطع الغرفة على ${thicknessCm} سم`);
+  };
+
+  const handleSetSpaceApprovedVersion = (sourceSpaceId: string, version: 'before' | 'after') => {
+    const nextSpaces = floorRef.current.spaces.map((s) =>
+      s.id === sourceSpaceId ? { ...s, approvedVersion: version } : s
+    );
+    commitFloor(nextSpaces, layoutRef.current, {
+      pushHistory: true,
+      toast:
+        version === 'before'
+          ? 'تم اعتماد كميات ما قبل التعديل لهذا الفراغ'
+          : 'تم اعتماد كميات ما بعد التعديل لهذا الفراغ',
+    });
+  };
+
+  const handleCaptureSpaceSnapshot = (sourceSpaceId: string) => {
+    const nextSpaces = floorRef.current.spaces.map((s) =>
+      s.id === sourceSpaceId
+        ? {
+            ...s,
+            preEditSnapshot: buildSpaceDimensionSnapshot(s, 'manual'),
+            approvedVersion: 'after' as const,
+          }
+        : s
+    );
+    commitFloor(nextSpaces, layoutRef.current, {
+      pushHistory: true,
+      toast: 'تم حفظ مرجع الأبعاد الحالية للمقارنة قبل التعديل',
+    });
+  };
+
+  const handleCanvasDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (activeToolRef.current === 'measure') return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const lx = e.clientX - rect.left;
+    const ly = e.clientY - rect.top;
+    const hitRoom = hitTestRoom(lx, ly, solvedRef.current, viewportRef.current);
+    const hitWall = hitTestWallSegment(lx, ly, solvedRef.current, viewportRef.current, 10);
+    const hitOp = hitTestOpening(lx, ly, solvedRef.current, viewportRef.current, 12);
+    if (!hitRoom && !hitWall && !hitOp) {
+      handleFit();
+    }
   };
 
   const unplacedValidCount = useMemo(
@@ -2844,18 +3135,27 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
             onPointerUp={(e) => finishCanvasPointer(e, false)}
             onPointerCancel={(e) => finishCanvasPointer(e, true)}
             onLostPointerCapture={(e) => finishCanvasPointer(e, false)}
+            onDoubleClick={handleCanvasDoubleClick}
             onPointerLeave={() => {
+              cursorScreenRef.current = null;
+              if (coordHudRef.current) {
+                coordHudRef.current.textContent = 'X — · Y —';
+              }
               if (measureHoverSnapRef.current) {
                 measureHoverSnapRef.current = null;
-                scheduleRender();
               }
+              scheduleRender();
               if (hoverCursorRef.current !== 'cursor-grab active:cursor-grabbing') {
                 hoverCursorRef.current = 'cursor-grab active:cursor-grabbing';
                 setHoverCursorClass('cursor-grab active:cursor-grabbing');
               }
             }}
             className={`block h-full w-full touch-none select-none ${
-              activeTool === 'measure' ? 'cursor-crosshair' : hoverCursorClass
+              activeTool === 'measure'
+                ? 'cursor-crosshair'
+                : activeTool === 'pan' || spacePanRef.current
+                  ? 'cursor-grab active:cursor-grabbing'
+                  : hoverCursorClass
             }`}
           />
 
@@ -2873,6 +3173,10 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-2.5 w-2.5 rounded-sm bg-amber-950 ring-1 ring-amber-400" />
                 20 سم/مخصص
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-green-300">
+                <span className="h-2.5 w-2.5 rounded-sm bg-green-700 ring-1 ring-green-400" />
+                أعمال بناء (أخضر)
               </span>
             </div>
           )}
@@ -3197,6 +3501,61 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
                       <span>تعديل الأبعاد</span>
                     </button>
                   )}
+                  {(() => {
+                    const selSpace = floor.spaces.find((s) => s.id === selectedRoom.catalog.sourceSpaceId);
+                    if (!selSpace) return null;
+                    if (!selSpace.preEditSnapshot) {
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => handleCaptureSpaceSnapshot(selSpace.id)}
+                          title="حفظ الأبعاد الحالية كمرجع قبل التعديل"
+                          className="inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-xl border border-slate-700 bg-[#0b0f19] px-2.5 text-xs font-semibold text-slate-300 whitespace-nowrap hover:border-amber-400/60 hover:text-amber-200"
+                        >
+                          <History className="h-3.5 w-3.5" />
+                          <span>مرجع قبل</span>
+                        </button>
+                      );
+                    }
+                    const isBefore = selSpace.approvedVersion === 'before';
+                    const hasDiff = hasSpaceDimensionDiff(selSpace);
+                    const curCalc = calculateSpaceCurrent(selSpace);
+                    const befCalc = calculateSpaceBefore(selSpace);
+                    const areaDiff = befCalc ? round2(curCalc.singleFloorArea - befCalc.singleFloorArea) : 0;
+                    return (
+                      <div className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-slate-700 bg-[#0b0f19] p-0.5 text-[11px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() => handleSetSpaceApprovedVersion(selSpace.id, 'before')}
+                          className={`min-h-[32px] rounded-lg px-2 whitespace-nowrap transition-colors ${
+                            isBefore ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:text-amber-200'
+                          }`}
+                        >
+                          قبل
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSetSpaceApprovedVersion(selSpace.id, 'after')}
+                          className={`min-h-[32px] rounded-lg px-2 whitespace-nowrap transition-colors ${
+                            !isBefore ? 'bg-emerald-500 text-slate-950' : 'text-slate-300 hover:text-emerald-200'
+                          }`}
+                        >
+                          بعد
+                        </button>
+                        {hasDiff && (
+                          <span
+                            dir="ltr"
+                            className={`px-1.5 font-num text-[10.5px] ${
+                              areaDiff > 0 ? 'text-emerald-300' : areaDiff < 0 ? 'text-rose-300' : 'text-slate-400'
+                            }`}
+                          >
+                            {areaDiff > 0 ? '+' : ''}
+                            {areaDiff.toFixed(2)}m²
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
                   <button
                     type="button"
                     onClick={handleToggleLockSelectedRoom}
@@ -3484,6 +3843,46 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
                             <SlidersHorizontal className="h-3 w-3" />
                             <span>أبعاد الخلاءات</span>
                           </button>
+                          {(() => {
+                            const partWall = solved.walls.find(
+                              (w) => w.roomAId === selectedRoom.catalog.roomId && w.isInternalPartition
+                            );
+                            const currentPartCm = partWall
+                              ? Math.round(partWall.thicknessCm * 10) / 10
+                              : (layout.roomWallRules?.[selectedRoom.catalog.roomId]?.partitionCm ??
+                                layout.floorWallRule?.partitionCm ??
+                                10);
+                            return (
+                              <div className="inline-flex items-center gap-1 rounded-lg border border-slate-700/90 bg-[#0b0f19] px-1.5 py-0.5 text-[11px]">
+                                <span className="text-slate-400 font-semibold whitespace-nowrap">القواطع:</span>
+                                {[10, 15, 20].map((cm) => (
+                                  <button
+                                    key={cm}
+                                    type="button"
+                                    disabled={selectedRoom.locked}
+                                    onClick={() => handleApplyRoomPartitionThickness(selectedRoom.catalog.roomId, cm)}
+                                    className={`min-h-[26px] min-w-[28px] rounded-md px-1.5 font-num font-bold transition-colors disabled:opacity-35 ${
+                                      Math.abs(currentPartCm - cm) < 0.1
+                                        ? 'bg-cyan-500 text-slate-950'
+                                        : 'text-slate-300 hover:bg-slate-800 hover:text-cyan-200'
+                                    }`}
+                                  >
+                                    {cm}
+                                  </button>
+                                ))}
+                                <button
+                                  type="button"
+                                  disabled={selectedRoom.locked}
+                                  onClick={() =>
+                                    openBulkWallModal('room', selectedRoom.catalog.roomId, 'partitions_only')
+                                  }
+                                  className="min-h-[26px] rounded-md px-1.5 text-[10.5px] font-semibold text-cyan-300 hover:bg-slate-800 disabled:opacity-35 whitespace-nowrap"
+                                >
+                                  تخصيص
+                                </button>
+                              </div>
+                            );
+                          })()}
                         </>
                       )
                     )}
@@ -3759,19 +4158,136 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
                   <>
                     <div className="flex flex-col pe-1 leading-tight">
                       <div className="text-xs font-bold text-slate-100 whitespace-nowrap">
-                        {selectedWall.isInternalPartition
-                          ? 'قاطع داخلي'
-                          : selectedWall.isShared
-                            ? 'جدار مشترك'
-                            : 'جدار خارجي'}{' '}
-                        <span className="font-num tabular-nums text-emerald-300">
-                          {selectedWall.length.toFixed(2)} م
-                        </span>
+                        {activeSelectedWallKeys.length > 1 ? (
+                          <>
+                            <span className="text-sky-300">
+                              محدد: {activeSelectedWallKeys.length} جدران
+                            </span>{' '}
+                            <span className="font-num tabular-nums text-emerald-300">
+                              (
+                              {round2(
+                                solved.walls
+                                  .filter((w) => activeSelectedWallKeys.includes(w.segmentKey))
+                                  .reduce((acc, w) => acc + w.length, 0)
+                              ).toFixed(2)}{' '}
+                              م)
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            {selectedWall.isInternalPartition
+                              ? 'قاطع داخلي'
+                              : selectedWall.isShared
+                                ? 'جدار مشترك'
+                                : 'جدار خارجي'}{' '}
+                            <span className="font-num tabular-nums text-emerald-300">
+                              {selectedWall.length.toFixed(2)} م
+                            </span>
+                          </>
+                        )}
                       </div>
                       <span className="text-[10px] text-slate-400">
-                        {THICKNESS_SOURCE_LABELS[selectedWall.thicknessSource]}
+                        {multiSelectWallsMode
+                          ? 'انقر جدراناً إضافية لإضافتها أو إزالتها'
+                          : selectedWall.isNewConstruction
+                            ? selectedWall.isAutoNewMasonry
+                              ? 'أعمال بناء (تلقائي من الكميات)'
+                              : 'أعمال بناء (مخصّص)'
+                            : THICKNESS_SOURCE_LABELS[selectedWall.thicknessSource]}
                       </span>
                     </div>
+
+                    {/* Multi-wall selection toggle */}
+                    <button
+                      type="button"
+                      onClick={() => setMultiSelectWallsMode((v) => !v)}
+                      title="فعّل هذا الوضع للنقر على أكثر من جدار وتلوينها أو تعديلها معاً"
+                      className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                        multiSelectWallsMode || activeSelectedWallKeys.length > 1
+                          ? 'border-sky-400 bg-sky-500/20 text-sky-100'
+                          : 'border-slate-700 bg-[#0b0f19] text-slate-300 hover:border-sky-400/60'
+                      }`}
+                    >
+                      <Layers className="h-3.5 w-3.5" />
+                      <span>{multiSelectWallsMode ? 'تحديد متعدد ✓' : 'تحديد متعدد'}</span>
+                    </button>
+                    {multiSelectWallsMode && (
+                      <button
+                        type="button"
+                        onClick={handleSelectAllVisibleWalls}
+                        className="min-h-[34px] rounded-lg border border-slate-700 bg-[#0b0f19] px-2 text-[11px] font-semibold text-slate-300 hover:border-sky-400 whitespace-nowrap"
+                      >
+                        الكل
+                      </button>
+                    )}
+
+                    {/* Per-wall / multi-wall color picker */}
+                    <div className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-700/90 bg-[#0b0f19] px-2 py-1">
+                      <Palette className="h-3.5 w-3.5 text-cyan-300 shrink-0" />
+                      {['#22c55e', '#38bdf8', '#f59e0b', '#f43f5e', '#c084fc', '#e2e8f0'].map((hex) => {
+                        const isCur = activeSelectedWallKeys.every((k) => {
+                          const w = solved.walls.find((x) => x.segmentKey === k);
+                          return w?.color === hex;
+                        });
+                        return (
+                          <button
+                            key={hex}
+                            type="button"
+                            aria-label={`تلوين الجدار ${hex}`}
+                            onClick={() => handleSetSelectedWallsColor(hex)}
+                            className={`h-5 w-5 rounded-full transition-transform hover:scale-110 ${
+                              isCur ? 'ring-2 ring-white ring-offset-1 ring-offset-[#0b0f19]' : 'ring-1 ring-white/25'
+                            }`}
+                            style={{ backgroundColor: hex }}
+                          />
+                        );
+                      })}
+                      <label
+                        className="flex h-5 w-5 cursor-pointer items-center justify-center overflow-hidden rounded-full border border-slate-600"
+                        title="لون مخصّص للجدار/الجدران المحددة"
+                      >
+                        <input
+                          type="color"
+                          aria-label="لون مخصص للجدران المحددة"
+                          value={selectedWall.color ?? '#22c55e'}
+                          onChange={(e) => handleSetSelectedWallsColor(e.target.value)}
+                          className="h-7 w-7 cursor-pointer border-0 bg-transparent p-0"
+                        />
+                      </label>
+                      {activeSelectedWallKeys.some((k) => Boolean(layout.wallOverrides[k]?.color)) && (
+                        <button
+                          type="button"
+                          onClick={() => handleSetSelectedWallsColor(undefined)}
+                          title="استعادة اللون الافتراضي"
+                          className="ms-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                        >
+                          إلغاء
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Mark as New Masonry Construction (Green in Auto-Layout & AutoCAD A-WALL-NEW) */}
+                    {(() => {
+                      const allNew = activeSelectedWallKeys.every(
+                        (k) => solved.walls.find((w) => w.segmentKey === k)?.isNewConstruction === true
+                      );
+                      return (
+                        <button
+                          type="button"
+                          onClick={handleToggleSelectedWallsNewConstruction}
+                          title="تمييز كأعمال بناء (يظهر باللون الأخضر في المخطط وتصدير AutoCAD)"
+                          className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                            allNew
+                              ? 'border-green-400 bg-green-600/30 text-green-100'
+                              : 'border-slate-700 bg-[#0b0f19] text-green-300 hover:border-green-400/70'
+                          }`}
+                        >
+                          <Hammer className="h-3.5 w-3.5" />
+                          <span>{allNew ? 'أعمال بناء ✓' : 'أعمال بناء'}</span>
+                        </button>
+                      );
+                    })()}
+
                     <div className="flex items-center gap-1">
                       {[10, 15, 20].map((cm) => {
                         const active = Math.abs(selectedWall.thicknessCm - cm) < 0.15;
@@ -3825,7 +4341,7 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
                         مخصص
                       </button>
                     </form>
-                    {!selectedWall.isInternalPartition && (
+                    {activeSelectedWallKeys.length === 1 && !selectedWall.isInternalPartition && (
                       <>
                         <button
                           type="button"
@@ -3860,7 +4376,7 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
                         </button>
                       </>
                     )}
-                    {selectedWall.isManualOverride && (
+                    {activeSelectedWallKeys.length === 1 && selectedWall.isManualOverride && (
                       <button
                         type="button"
                         onClick={() => resetWallOverride(selectedWall.segmentKey)}
@@ -3879,18 +4395,24 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
                       <Layers className="h-3 w-3" />
                       <span>جماعي</span>
                     </button>
+                    {activeSelectedWallKeys.length === 1 && (
+                      <button
+                        type="button"
+                        onClick={() => handleToggleDeleteWall(selectedWall)}
+                        title="حذف الجدار من الرسم فقط دون التأثير على بيانات المسح"
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-rose-500/45 bg-rose-500/15 px-2 text-[11px] font-bold text-rose-200 whitespace-nowrap hover:bg-rose-500/25"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>حذف الجدار</span>
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => handleToggleDeleteWall(selectedWall)}
-                      title="حذف الجدار من الرسم فقط دون التأثير على بيانات المسح"
-                      className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-rose-500/45 bg-rose-500/15 px-2 text-[11px] font-bold text-rose-200 whitespace-nowrap hover:bg-rose-500/25"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                      <span>حذف الجدار</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSelection(null)}
+                      onClick={() => {
+                        setSelection(null);
+                        setMultiWallKeys([]);
+                        setMultiSelectWallsMode(false);
+                      }}
                       aria-label="إغلاق شريط الجدار"
                       className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-100"
                     >
@@ -3929,12 +4451,22 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
             </div>
           )}
 
-          {/* Compact Zoom Buttons (desktop/tablet convenience) */}
+          {/* AutoCAD-style Live Zoom & Coordinate HUD Badge */}
+          <div className="pointer-events-none absolute bottom-3 start-3 z-10 hidden sm:flex items-center gap-2 rounded-xl border border-slate-800/90 bg-[#0f1626]/85 px-2.5 py-1.5 text-[11px] font-num tabular-nums text-slate-300 backdrop-blur-md">
+            <span ref={zoomHudRef} className="font-bold text-emerald-300">100%</span>
+            <span className="h-3 w-px bg-slate-700" aria-hidden="true" />
+            <span ref={coordHudRef} dir="ltr" className="text-slate-300 min-w-[116px] text-center">
+              X — · Y —
+            </span>
+          </div>
+
+          {/* Compact Zoom & Fit Buttons */}
           <div className="absolute bottom-3 end-3 z-10 flex flex-col gap-1.5">
             <button
               type="button"
               onClick={() => handleZoomStep(1.22)}
               aria-label="تكبير"
+              title="تكبير (+)"
               className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-700/90 bg-[#0f1626]/90 text-slate-200 shadow-lg backdrop-blur-md hover:border-emerald-400"
             >
               <ZoomIn className="h-4 w-4" />
@@ -3943,9 +4475,19 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
               type="button"
               onClick={() => handleZoomStep(0.82)}
               aria-label="تصغير"
+              title="تصغير (-)"
               className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-700/90 bg-[#0f1626]/90 text-slate-200 shadow-lg backdrop-blur-md hover:border-emerald-400"
             >
               <ZoomOut className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleFit}
+              aria-label="احتواء الكل"
+              title="احتواء الكل (F)"
+              className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-700/90 bg-[#0f1626]/90 text-slate-200 shadow-lg backdrop-blur-md hover:border-emerald-400"
+            >
+              <Maximize2 className="h-4 w-4" />
             </button>
           </div>
         </div>
@@ -3970,7 +4512,86 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
       </div>
 
       {/* Ergonomic Bottom Thumb-Zone Control Bar */}
-      <div className="shrink-0 border-t border-slate-800 bg-[#111827] px-2 py-1.5 pb-safe">
+      <div className="relative shrink-0 border-t border-slate-800 bg-[#111827] px-2 py-1.5 pb-safe">
+        {wallColorMenuOpen && (
+          <div className="absolute bottom-full start-2 mb-2 z-30 w-[260px] rounded-2xl border border-slate-700 bg-[#0f1626]/95 p-3 shadow-2xl backdrop-blur-md space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-100 inline-flex items-center gap-1.5">
+                <Palette className="h-3.5 w-3.5 text-emerald-400" />
+                لون الجدران
+              </span>
+              <button
+                type="button"
+                onClick={() => setWallColorMenuOpen(false)}
+                aria-label="إغلاق قائمة الألوان"
+                className="flex h-6 w-6 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {WALL_COLOR_PRESETS.map((preset) => {
+                const active = (layout.wallColorStyle ?? 'by_thickness') === preset.value;
+                const swatch =
+                  preset.value === 'custom'
+                    ? (layout.customWallColor ?? preset.swatch)
+                    : preset.swatch;
+                return (
+                  <button
+                    key={preset.value}
+                    type="button"
+                    onClick={() => handleSetWallColor(preset.value)}
+                    className={`flex items-center gap-2 rounded-xl border px-2.5 py-2 text-[11px] font-bold transition-colors ${
+                      active
+                        ? 'border-emerald-400 bg-emerald-500/15 text-emerald-200'
+                        : 'border-slate-700/80 bg-[#0b0f19] text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    <span
+                      className="h-3 w-3 shrink-0 rounded-full ring-1 ring-white/25"
+                      style={{ backgroundColor: swatch }}
+                    />
+                    <span className="truncate">{preset.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800">
+              <div className="flex items-center gap-1.5">
+                {WALL_COLOR_SWATCHES.map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    aria-label={`اختيار اللون ${hex}`}
+                    onClick={() => handleSetWallColor('custom', hex)}
+                    className={`h-5 w-5 rounded-full transition-transform hover:scale-110 ${
+                      (layout.wallColorStyle === 'custom' && layout.customWallColor === hex)
+                        ? 'ring-2 ring-white ring-offset-1 ring-offset-[#0f1626]'
+                        : 'ring-1 ring-white/20'
+                    }`}
+                    style={{ backgroundColor: hex }}
+                  />
+                ))}
+              </div>
+              <label
+                className="flex h-7 w-7 cursor-pointer items-center justify-center overflow-hidden rounded-lg border border-slate-700 bg-[#0b0f19]"
+                title="اختر لوناً مخصصاً"
+              >
+                <input
+                  type="color"
+                  aria-label="لون جدران مخصص"
+                  value={layout.customWallColor ?? '#10b981'}
+                  onChange={(e) => handleSetWallColor('custom', e.target.value)}
+                  className="h-9 w-9 cursor-pointer border-0 bg-transparent p-0"
+                />
+              </label>
+            </div>
+            <p className="text-[10.5px] leading-relaxed text-slate-400 border-t border-slate-800/80 pt-1.5">
+              لتلوين <strong className="text-slate-200">جدار واحد أو أكثر</strong>: انقر على الجدار (وفعّل{' '}
+              <strong className="text-sky-300">تحديد متعدد</strong> أو Shift+نقر) ثم اختر اللون.
+            </p>
+          </div>
+        )}
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           <button
             type="button"
@@ -3990,6 +4611,20 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
 
           <button
             type="button"
+            onClick={togglePanTool}
+            title="تحريك اللوحة (P أو الضغط المطوّل على المسافة)"
+            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold whitespace-nowrap ${
+              activeTool === 'pan'
+                ? 'border-amber-400 bg-amber-500/20 text-amber-100'
+                : 'border-slate-700 bg-[#0b0f19] text-slate-200 hover:border-slate-500'
+            }`}
+          >
+            <Hand className="h-4 w-4" />
+            <span>تحريك</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => toggleMeasureTool()}
             className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold whitespace-nowrap ${
               activeTool === 'measure'
@@ -3999,6 +4634,19 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
           >
             <Ruler className="h-4 w-4" />
             <span>قياس</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setWallColorMenuOpen((v) => !v)}
+            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold whitespace-nowrap ${
+              wallColorMenuOpen || (layout.wallColorStyle && layout.wallColorStyle !== 'by_thickness')
+                ? 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
+                : 'border-slate-700 bg-[#0b0f19] text-slate-200 hover:border-slate-500'
+            }`}
+          >
+            <Palette className="h-4 w-4 text-cyan-300" />
+            <span>لون الجدران</span>
           </button>
 
           <button

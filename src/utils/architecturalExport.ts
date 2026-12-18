@@ -907,6 +907,51 @@ function buildArchitecturalSheetSvgFromPrepared(
       parts.push(`</g>`);
     }
 
+    // 4b. New masonry construction walls ('أعمال بناء' — crisp green in SVG/PNG/PDF)
+    if (g.newWalls.fillRects.length > 0) {
+      parts.push(`<g id="A-WALL-NEW">`);
+      for (const r of g.newWalls.fillRects) {
+        parts.push(
+          `<rect x="${f2(txA(r.x))}" y="${f2(tyA(r.y))}" width="${f2(r.w * s.mmPerMeter + 0.04)}" height="${f2(r.h * s.mmPerMeter + 0.04)}" fill="#bbf7d0" stroke="none"/>`
+        );
+      }
+      if (g.newHatch.length > 0) {
+        const hd = g.newHatch
+          .map((h) => `M${f2(txA(h.x1))} ${f2(tyA(h.y1))}L${f2(txA(h.x2))} ${f2(tyA(h.y2))}`)
+          .join('');
+        parts.push(`<path d="${hd}" fill="none" stroke="#16a34a" stroke-width="${lwHatch}"/>`);
+      }
+      for (const loop of g.newWalls.loops) {
+        parts.push(
+          `<path d="${polygonToSvgPath(loop, txA, tyA)}" fill="none" stroke="#15803d" stroke-width="${lwMainWall}" stroke-linejoin="miter"/>`
+        );
+      }
+      parts.push(`</g>`);
+    }
+
+    // 4c. Individual custom-colored walls
+    for (const cw of g.customColoredWalls) {
+      if (cw.walls.fillRects.length === 0) continue;
+      parts.push(`<g id="A-WALL-COLOR">`);
+      for (const r of cw.walls.fillRects) {
+        parts.push(
+          `<rect x="${f2(txA(r.x))}" y="${f2(tyA(r.y))}" width="${f2(r.w * s.mmPerMeter + 0.04)}" height="${f2(r.h * s.mmPerMeter + 0.04)}" fill="${cw.color}" fill-opacity="0.35" stroke="none"/>`
+        );
+      }
+      if (cw.hatch.length > 0) {
+        const hd = cw.hatch
+          .map((h) => `M${f2(txA(h.x1))} ${f2(tyA(h.y1))}L${f2(txA(h.x2))} ${f2(tyA(h.y2))}`)
+          .join('');
+        parts.push(`<path d="${hd}" fill="none" stroke="${cw.color}" stroke-width="${lwHatch}"/>`);
+      }
+      for (const loop of cw.walls.loops) {
+        parts.push(
+          `<path d="${polygonToSvgPath(loop, txA, tyA)}" fill="none" stroke="${cw.color}" stroke-width="${cw.isSub ? lwSubWall : lwMainWall}" stroke-linejoin="miter"/>`
+        );
+      }
+      parts.push(`</g>`);
+    }
+
     // 5. Windows (true wall break mask + jambs + 2 sill lines + 2 glazing lines)
     if (g.windows.length > 0) {
       parts.push(`<g id="A-WIND">`);

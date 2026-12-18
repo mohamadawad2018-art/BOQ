@@ -120,9 +120,28 @@ function writeJson(key: string, value: unknown): void {
   }
 }
 
+let cachedUiResume: AppUiResumeState | null = null;
+
+function isShallowEqualRecord(
+  a: object | undefined,
+  patch: object
+): boolean {
+  if (!a) return false;
+  const recA = a as Record<string, unknown>;
+  const recP = patch as Record<string, unknown>;
+  for (const key of Object.keys(recP)) {
+    if (recA[key] !== recP[key]) return false;
+  }
+  return true;
+}
+
 export function loadUiResumeState(): AppUiResumeState {
+  if (cachedUiResume) return cachedUiResume;
   const parsed = readJson<AppUiResumeState>(UI_RESUME_KEY);
-  if (!parsed || typeof parsed !== 'object') return { activeTab: 'home', homeHubDefaulted: true };
+  if (!parsed || typeof parsed !== 'object') {
+    cachedUiResume = { activeTab: 'home', homeHubDefaulted: true };
+    return cachedUiResume;
+  }
   if (!parsed.homeHubDefaulted) {
     parsed.activeTab = 'home';
     parsed.homeHubDefaulted = true;
@@ -131,16 +150,19 @@ export function loadUiResumeState(): AppUiResumeState {
   if (parsed.activeTab && !VALID_MAIN_TABS.has(parsed.activeTab)) {
     parsed.activeTab = 'home';
   }
-  return parsed;
+  cachedUiResume = parsed;
+  return cachedUiResume;
 }
 
 export function updateUiResumeState(patch: Partial<AppUiResumeState>): void {
   const current = loadUiResumeState();
+  if (isShallowEqualRecord(current, patch)) return;
   const next: AppUiResumeState = {
     ...current,
     ...patch,
     updatedAt: Date.now(),
   };
+  cachedUiResume = next;
   writeJson(UI_RESUME_KEY, next);
 }
 
@@ -156,6 +178,7 @@ export function updateBlockUiResume(
 ): void {
   const current = loadUiResumeState();
   const prevMap = current.blockUi || {};
+  if (isShallowEqualRecord(prevMap[blockId], patch)) return;
   const nextMap: Record<string, BlockUiResumeState> = {
     ...prevMap,
     [blockId]: {
@@ -163,11 +186,13 @@ export function updateBlockUiResume(
       ...patch,
     },
   };
-  writeJson(UI_RESUME_KEY, {
+  const next: AppUiResumeState = {
     ...current,
     blockUi: nextMap,
     updatedAt: Date.now(),
-  });
+  };
+  cachedUiResume = next;
+  writeJson(UI_RESUME_KEY, next);
 }
 
 export function getSpaceUiResume(spaceId: string): SpaceUiResumeState {
@@ -182,6 +207,7 @@ export function updateSpaceUiResume(
 ): void {
   const current = loadUiResumeState();
   const prevMap = current.spaceUi || {};
+  if (isShallowEqualRecord(prevMap[spaceId], patch)) return;
   // Cap map size gently to prevent unbounded growth across years of projects
   const keys = Object.keys(prevMap);
   const trimmedMap =
@@ -196,11 +222,13 @@ export function updateSpaceUiResume(
       ...patch,
     },
   };
-  writeJson(UI_RESUME_KEY, {
+  const next: AppUiResumeState = {
     ...current,
     spaceUi: nextMap,
     updatedAt: Date.now(),
-  });
+  };
+  cachedUiResume = next;
+  writeJson(UI_RESUME_KEY, next);
 }
 
 export function saveScrollResume(scrollY: number): void {

@@ -88,6 +88,13 @@ export interface WallOverride {
   isExterior?: boolean;
   /** True when the user removed this wall segment strictly inside the Auto-Layout drawing. */
   deleted?: boolean;
+  /** Optional per-wall hex color override (#rrggbb) applied to this wall segment only. */
+  color?: string;
+  /**
+   * Optional explicit flag marking this wall as new masonry construction ('أعمال بناء' — green in Auto-Layout & AutoCAD).
+   * When omitted, automatically derived from BOQ masonry entries on adjacent rooms.
+   */
+  isNewConstruction?: boolean;
 }
 
 export type BulkWallTarget = 'all' | 'main_only' | 'partitions_only';
@@ -119,6 +126,13 @@ export interface PinnedMeasurement {
   pinned?: boolean;
 }
 
+export type WallColorStyle =
+  | 'by_thickness'
+  | 'autocad_dark'
+  | 'blueprint'
+  | 'concrete'
+  | 'custom';
+
 export interface ParametricFloorLayout {
   roomPlacements: RoomPlacement[];
   openingPlacements: OpeningPlacement[];
@@ -132,6 +146,10 @@ export interface ParametricFloorLayout {
   /** When true (default), merged unique masonry flows into floor/block BOQ. */
   useInBoq?: boolean;
   gridSnapStep?: 0.05 | 0.1;
+  /** Display coloring mode for walls on the Auto-Layout canvas. */
+  wallColorStyle?: WallColorStyle;
+  /** Hex color used when wallColorStyle is 'custom'. */
+  customWallColor?: string;
   updatedAt?: string;
 }
 
@@ -189,6 +207,8 @@ export interface CatalogRoom {
   doorCount: number;
   windowCount: number;
   aluminumDoorCount: number;
+  /** True when this space has new masonry/block construction entries in the BOQ (renders green automatically). */
+  hasNewMasonry?: boolean;
   openings: CatalogOpening[];
   subRooms: CatalogSubRoom[];
 }
@@ -265,6 +285,12 @@ export interface MergedWallSegment {
   isManualOverride: boolean;
   /** True when hidden/deleted strictly inside Auto-Layout without altering Field Survey data. */
   isDeleted?: boolean;
+  /** Optional per-wall hex color override (#rrggbb). */
+  color?: string;
+  /** Effective new masonry construction flag (highlights green in Auto-Layout & AutoCAD A-WALL-NEW). */
+  isNewConstruction?: boolean;
+  /** True when adjacent room BOQ has block/masonry construction entries. */
+  isAutoNewMasonry?: boolean;
   roomAId: string;
   edgeA: WallEdge;
   roomBId?: string;

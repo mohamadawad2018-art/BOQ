@@ -8,6 +8,7 @@ import type {
   SolvedAutoLayout,
   SolvedOpening,
   SolvedRoom,
+  WallColorStyle,
 } from '../types/autoLayout';
 import { buildManualMeasurementGeometry } from './architecturalGeometry';
 
@@ -60,7 +61,12 @@ export interface AutoLayoutRenderOptions {
   showGrid: boolean;
   gridStep: 0.05 | 0.1;
   selection: AutoLayoutSelection;
-  activeTool?: 'select' | 'measure';
+  /** Additional selected wall segment keys for multi-wall batch editing/coloring. */
+  selectedWallKeys?: string[];
+  activeTool?: 'select' | 'pan' | 'measure';
+  wallColorStyle?: WallColorStyle;
+  customWallColor?: string;
+  cursorScreen?: { x: number; y: number } | null;
   draggingRoomId?: string | null;
   draggingOpeningId?: string | null;
   draggingPartitionKey?: string | null;
@@ -127,12 +133,75 @@ export function fitAutoLayoutViewport(
   };
 }
 
-function getWallPalette(thicknessCm: number, isManualOverride: boolean): {
+function adjustHexBrightness(hex: string, factor: number): string {
+  const clean = /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : '#3b82f6';
+  const r = Math.min(255, Math.max(0, Math.round(parseInt(clean.slice(1, 3), 16) * factor)));
+  const g = Math.min(255, Math.max(0, Math.round(parseInt(clean.slice(3, 5), 16) * factor)));
+  const b = Math.min(255, Math.max(0, Math.round(parseInt(clean.slice(5, 7), 16) * factor)));
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+}
+
+function getWallPalette(
+  thicknessCm: number,
+  isManualOverride: boolean,
+  wallColorStyle: WallColorStyle = 'by_thickness',
+  customWallColor?: string,
+  perWallColor?: string,
+  isNewConstruction?: boolean
+): {
   outline: string;
   fill: string;
   badgeText: string;
   tier: number;
 } {
+  if (perWallColor && /^#[0-9a-fA-F]{6}$/.test(perWallColor)) {
+    return {
+      outline: adjustHexBrightness(perWallColor, 1.38),
+      fill: adjustHexBrightness(perWallColor, 0.8),
+      badgeText: '#f8fafc',
+      tier: Math.abs(thicknessCm - 10) < 0.15 ? 1 : 0,
+    };
+  }
+  if (isNewConstruction) {
+    return {
+      outline: '#4ade80',
+      fill: '#15803d',
+      badgeText: '#bbf7d0',
+      tier: Math.abs(thicknessCm - 10) < 0.15 ? 1 : 0,
+    };
+  }
+  if (wallColorStyle === 'autocad_dark') {
+    return {
+      outline: isManualOverride ? '#fde68a' : '#f1f5f9',
+      fill: Math.abs(thicknessCm - 10) < 0.15 ? '#334155' : '#1e293b',
+      badgeText: '#f8fafc',
+      tier: Math.abs(thicknessCm - 10) < 0.15 ? 1 : 0,
+    };
+  }
+  if (wallColorStyle === 'blueprint') {
+    return {
+      outline: Math.abs(thicknessCm - 10) < 0.15 ? '#7dd3fc' : '#e0f2fe',
+      fill: Math.abs(thicknessCm - 10) < 0.15 ? '#0369a1' : '#0c4a6e',
+      badgeText: '#bae6fd',
+      tier: Math.abs(thicknessCm - 10) < 0.15 ? 1 : 0,
+    };
+  }
+  if (wallColorStyle === 'concrete') {
+    return {
+      outline: isManualOverride ? '#fcd34d' : '#e7e5e4',
+      fill: Math.abs(thicknessCm - 10) < 0.15 ? '#57534e' : '#44403c',
+      badgeText: '#f5f5f4',
+      tier: Math.abs(thicknessCm - 10) < 0.15 ? 1 : 0,
+    };
+  }
+  if (wallColorStyle === 'custom' && customWallColor && /^#[0-9a-fA-F]{6}$/.test(customWallColor)) {
+    return {
+      outline: adjustHexBrightness(customWallColor, 1.45),
+      fill: adjustHexBrightness(customWallColor, 0.72),
+      badgeText: '#f8fafc',
+      tier: Math.abs(thicknessCm - 10) < 0.15 ? 1 : 0,
+    };
+  }
   if (Math.abs(thicknessCm - 10) < 0.15) {
     return {
       outline: '#38bdf8',
@@ -356,22 +425,28 @@ function drawGrid(
   ctx.strokeStyle = 'rgba(51, 65, 85, 0.55)';
   ctx.stroke();
 
-  // Subtle origin axis crosshair
+  // AutoCAD-style subtle WCS origin axis lines (red X / green Y)
   const ox = Math.round(vp.offsetX) + 0.5;
   const oy = Math.round(vp.offsetY) + 0.5;
   if (ox >= -2 && ox <= width + 2) {
     ctx.beginPath();
     ctx.moveTo(ox, 0);
     ctx.lineTo(ox, height);
-    ctx.strokeStyle = 'rgba(16, 185, 129, 0.18)';
+    ctx.strokeStyle = 'rgba(34, 197, 94, 0.28)';
     ctx.stroke();
   }
   if (oy >= -2 && oy <= height + 2) {
     ctx.beginPath();
     ctx.moveTo(0, oy);
     ctx.lineTo(width, oy);
-    ctx.strokeStyle = 'rgba(16, 185, 129, 0.18)';
+    ctx.strokeStyle = 'rgba(239, 68, 68, 0.28)';
     ctx.stroke();
+  }
+  if (ox >= -12 && ox <= width + 12 && oy >= -12 && oy <= height + 12) {
+    ctx.beginPath();
+    ctx.arc(ox, oy, 3, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.45)';
+    ctx.fill();
   }
   ctx.restore();
 }
@@ -1358,11 +1433,16 @@ export function renderAutoLayout(
   }
 
   // 4. Merged Walls & Corner Caps — 2-pass silhouette-then-fill for seamless L/T/X joints
+  const wallStyle = options.wallColorStyle ?? 'by_thickness';
+  const customColor = options.customWallColor;
   const strokeExpand = Math.max(1.1, Math.min(1.8, vp.zoom * 0.025));
 
   // Pass 4a: Outer outline silhouette
+  const selectedWallSet = new Set<string>(options.selectedWallKeys ?? []);
+  if (options.selection?.kind === 'wall') selectedWallSet.add(options.selection.segmentKey);
+
   for (const cap of solved.cornerCaps) {
-    const pal = getWallPalette(cap.thicknessCm, false);
+    const pal = getWallPalette(cap.thicknessCm, false, wallStyle, customColor);
     const sx = vp.offsetX + cap.rx * vp.zoom;
     const sy = vp.offsetY + cap.ry * vp.zoom;
     const sw = cap.rw * vp.zoom;
@@ -1372,7 +1452,7 @@ export function renderAutoLayout(
   }
   for (const w of solved.walls) {
     if (w.isDeleted) continue;
-    const pal = getWallPalette(w.thicknessCm, w.isManualOverride);
+    const pal = getWallPalette(w.thicknessCm, w.isManualOverride, wallStyle, customColor, w.color, w.isNewConstruction);
     const { sx, sy, sw, sh } = getWallScreenRect(w, vp);
     const exp = w.isInternalPartition ? Math.max(1.25, strokeExpand) : strokeExpand;
     ctx.fillStyle = pal.outline;
@@ -1381,7 +1461,7 @@ export function renderAutoLayout(
 
   // Pass 4b: Solid interior fill (erases internal seam lines between adjacent segments & caps)
   for (const cap of solved.cornerCaps) {
-    const pal = getWallPalette(cap.thicknessCm, false);
+    const pal = getWallPalette(cap.thicknessCm, false, wallStyle, customColor);
     const sx = vp.offsetX + cap.rx * vp.zoom;
     const sy = vp.offsetY + cap.ry * vp.zoom;
     const sw = cap.rw * vp.zoom;
@@ -1391,15 +1471,22 @@ export function renderAutoLayout(
   }
   for (const w of solved.walls) {
     if (w.isDeleted) continue;
-    const pal = getWallPalette(w.thicknessCm, w.isManualOverride);
+    const pal = getWallPalette(w.thicknessCm, w.isManualOverride, wallStyle, customColor, w.color, w.isNewConstruction);
     const { sx, sy, sw, sh } = getWallScreenRect(w, vp);
-    ctx.fillStyle = w.isInternalPartition && Math.abs(w.thicknessCm - 10) < 0.15 ? '#0e7490' : pal.fill;
+    ctx.fillStyle =
+      !w.color &&
+      !w.isNewConstruction &&
+      wallStyle === 'by_thickness' &&
+      w.isInternalPartition &&
+      Math.abs(w.thicknessCm - 10) < 0.15
+        ? '#0e7490'
+        : pal.fill;
     ctx.fillRect(sx, sy, sw, sh);
   }
 
   // Pass 4c: Selected/dragging wall highlight, draggable partition affordance, manual override dash & labels
   for (const w of solved.walls) {
-    const isSel = options.selection?.kind === 'wall' && options.selection.segmentKey === w.segmentKey;
+    const isSel = selectedWallSet.has(w.segmentKey);
     const isDragPart = options.draggingPartitionKey === w.segmentKey;
     const { sx, sy, sw, sh } = getWallScreenRect(w, vp);
     const segPx = w.orientation === 'h' ? sw : sh;
@@ -1408,7 +1495,7 @@ export function renderAutoLayout(
 
     if (w.isDeleted) {
       ctx.save();
-      ctx.strokeStyle = isSel ? '#10b981' : 'rgba(148, 163, 184, 0.36)';
+      ctx.strokeStyle = isSel ? '#38bdf8' : 'rgba(148, 163, 184, 0.36)';
       ctx.lineWidth = isSel ? 2.2 : 1.1;
       ctx.setLineDash([6, 5]);
       ctx.strokeRect(sx + 0.5, sy + 0.5, Math.max(1, sw - 1), Math.max(1, sh - 1));
@@ -1433,11 +1520,29 @@ export function renderAutoLayout(
 
     if (isSel || isDragPart) {
       ctx.save();
-      ctx.strokeStyle = '#10b981';
+      // Cyan selection ring clearly stands out even on green new-construction walls!
+      ctx.strokeStyle = isDragPart ? '#34d399' : '#38bdf8';
       ctx.lineWidth = isDragPart ? 3 : 2.6;
       ctx.strokeRect(sx - 2, sy - 2, sw + 4, sh + 4);
-      ctx.fillStyle = isDragPart ? 'rgba(16, 185, 129, 0.4)' : 'rgba(16, 185, 129, 0.25)';
+      ctx.fillStyle = isDragPart ? 'rgba(16, 185, 129, 0.36)' : 'rgba(56, 189, 248, 0.2)';
       ctx.fillRect(sx, sy, sw, sh);
+      ctx.restore();
+    } else if (w.isNewConstruction && !w.color && segPx >= 18) {
+      // Subtle diagonal architectural hatch indicator so green masonry walls are unmistakable on screen
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(sx, sy, sw, sh);
+      ctx.clip();
+      ctx.strokeStyle = 'rgba(187, 247, 208, 0.38)';
+      ctx.lineWidth = 1;
+      const step = 8;
+      const maxDim = sw + sh;
+      ctx.beginPath();
+      for (let d = -sh; d < maxDim; d += step) {
+        ctx.moveTo(sx + d, sy + sh);
+        ctx.lineTo(sx + d + sh, sy);
+      }
+      ctx.stroke();
       ctx.restore();
     } else if (w.isManualOverride && segPx >= 18) {
       ctx.save();
@@ -1929,6 +2034,31 @@ export function renderAutoLayout(
       const selPm = options.pinnedMeasurements.find((m) => m.id === selectedMeasId);
       if (selPm) drawSavedMeasurement(ctx, selPm, vp, true);
     }
+  }
+
+  // Subtle AutoCAD-style pointer crosshair (measure mode or zoomed desktop navigation)
+  if (
+    options.cursorScreen &&
+    activeTool === 'measure' &&
+    options.cursorScreen.x >= 0 &&
+    options.cursorScreen.y >= 0 &&
+    options.cursorScreen.x <= width &&
+    options.cursorScreen.y <= height
+  ) {
+    const cx = Math.round(options.cursorScreen.x) + 0.5;
+    const cy = Math.round(options.cursorScreen.y) + 0.5;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(cx, 0);
+    ctx.lineTo(cx, height);
+    ctx.moveTo(0, cy);
+    ctx.lineTo(width, cy);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
   }
 
   if (options.activeMeasurement) {

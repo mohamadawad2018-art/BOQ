@@ -136,7 +136,6 @@ const SPACE_PRESETS: SpaceType[] = [
   'office_dorm',
   'bathrooms',
   'prefab_dorm',
-  'prefab_bathrooms',
   'buffet_kitchen',
   'corridor',
   'staircase',
@@ -180,6 +179,8 @@ export const BlockCard: React.FC<BlockCardProps> = ({
   const [showAddFloorMenu, setShowAddFloorMenu] = useState(false);
   const [showFloorPhotos, setShowFloorPhotos] = useState(Boolean(initialUi.showFloorPhotos));
   const [showRoofOptions, setShowRoofOptions] = useState(false);
+  const [floorHeightDraft, setFloorHeightDraft] = useState<string>('');
+  const [floorHeightFocused, setFloorHeightFocused] = useState(false);
   const [showNotes, setShowNotes] = useState(() =>
     initialUi.showNotes !== undefined ? initialUi.showNotes : Boolean(block.generalNotes.trim())
   );
@@ -386,6 +387,11 @@ export const BlockCard: React.FC<BlockCardProps> = ({
       ...JSON.parse(JSON.stringify(source)),
       id: createId('sp'),
       name: `${source.name} (نسخة)`,
+      subRooms: (source.subRooms || []).map((sr) => ({ ...sr, id: createId('sr') })),
+      doors: (source.doors || []).map((d) => ({ ...d, id: createId('dr') })),
+      windows: (source.windows || []).map((w) => ({ ...w, id: createId('wn') })),
+      customItems: (source.customItems || []).map((ci) => ({ ...ci, id: createId('ci') })),
+      photos: [],
     };
     setNewlyAddedSpaceId(cloned.id);
     setActiveSpaceSignal((prev) => ({ targetId: cloned.id, seq: (prev?.seq || 0) + 1 }));
@@ -806,15 +812,42 @@ export const BlockCard: React.FC<BlockCardProps> = ({
               <label className="inline-flex items-center gap-1.5 min-h-[38px] rounded-lg bg-[#0b0f19] border border-slate-700 px-2.5 text-[11px] font-semibold text-slate-300">
                 <span>الارتفاع:</span>
                 <input
-                  type="number"
-                  step="0.1"
-                  min="1"
-                  max="20"
+                  type="text"
+                  inputMode="decimal"
                   aria-label="ارتفاع الطابق بالمتر"
-                  value={getFloorHeight(effectiveActiveFloor)}
-                  onChange={(e) =>
-                    updateFloorHeight(effectiveActiveFloor.id, parseFloat(e.target.value))
+                  value={
+                    floorHeightFocused
+                      ? floorHeightDraft
+                      : String(getFloorHeight(effectiveActiveFloor))
                   }
+                  onFocus={(e) => {
+                    setFloorHeightFocused(true);
+                    setFloorHeightDraft(String(getFloorHeight(effectiveActiveFloor)));
+                    e.target.select();
+                  }}
+                  onChange={(e) => {
+                    const normalized = e.target.value
+                      .replace(/[\u060C\u066B,]/g, '.')
+                      .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+                      .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+                    if (normalized === '' || /^\d*\.?\d*$/.test(normalized)) {
+                      setFloorHeightDraft(normalized);
+                      const parsed = parseFloat(normalized);
+                      if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 20) {
+                        updateFloorHeight(effectiveActiveFloor.id, parsed);
+                      }
+                    }
+                  }}
+                  onBlur={() => {
+                    setFloorHeightFocused(false);
+                    const parsed = parseFloat(floorHeightDraft);
+                    if (Number.isFinite(parsed) && parsed > 0) {
+                      updateFloorHeight(
+                        effectiveActiveFloor.id,
+                        Math.min(20, Math.max(1, parsed))
+                      );
+                    }
+                  }}
                   className="font-num w-14 bg-transparent text-center font-bold text-emerald-300 outline-none"
                 />
                 <span className="text-slate-500">م</span>
@@ -944,6 +977,9 @@ export const BlockCard: React.FC<BlockCardProps> = ({
                   currency={currency}
                   defaultExpanded={sp.id === newlyAddedSpaceId}
                   autoScroll={sp.id === newlyAddedSpaceId}
+                  onAutoScrollDone={() =>
+                    setNewlyAddedSpaceId((cur) => (cur === sp.id ? null : cur))
+                  }
                   expandSignal={expandSignal}
                   activeSpaceSignal={activeSpaceSignal}
                   onExpandSelf={() =>

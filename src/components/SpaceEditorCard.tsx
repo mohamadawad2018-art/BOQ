@@ -8,10 +8,12 @@ import {
   DoorOpen,
   Grid2x2,
   Hammer,
+  History,
   Layers,
   Minus,
   Package,
   Plus,
+  RotateCcw,
   Search,
   SlidersHorizontal,
   Trash2,
@@ -30,13 +32,18 @@ import {
   WindowType,
 } from '../types/boq';
 import {
+  applySnapshotToSpace,
   applySpaceTypePreset,
+  buildSpaceDimensionSnapshot,
   calcAutoMarbleThresholdLength,
   calcAutoSkirtingLength,
   calcAutoStairSkirtingLength,
   calcMasonryArea,
   calculateSpace,
+  calculateSpaceBefore,
+  calculateSpaceCurrent,
   CEILING_TYPE_LABELS,
+  createEmptyMasonry,
   createId,
   DEFAULT_FALSE_CEILING_DROP_M,
   DEFAULT_SUB_WALL_HEIGHT_M,
@@ -45,6 +52,7 @@ import {
   getPrefabSupplyOption,
   getRoomMetrics,
   getSpacePrefabSelections,
+  hasSpaceDimensionDiff,
   isBathroomSpaceType,
   isCeramicFloorMandatorySpaceType,
   PREFAB_SUPPLY_CATEGORY_LABELS,
@@ -75,6 +83,7 @@ interface SpaceEditorCardProps {
   expandSignal?: { value: boolean; seq: number } | null;
   activeSpaceSignal?: { targetId: string | null; seq: number } | null;
   autoScroll?: boolean;
+  onAutoScrollDone?: () => void;
   onExpandSelf?: () => void;
   onChange: (updated: Space) => void;
   onDuplicate: () => void;
@@ -85,7 +94,6 @@ const SPACE_TYPE_LIST: SpaceType[] = [
   'office_dorm',
   'bathrooms',
   'prefab_dorm',
-  'prefab_bathrooms',
   'buffet_kitchen',
   'corridor',
   'staircase',
@@ -109,6 +117,7 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
   expandSignal = null,
   activeSpaceSignal = null,
   autoScroll = false,
+  onAutoScrollDone,
   onExpandSelf,
   onChange,
   onDuplicate,
@@ -143,6 +152,7 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
   const [showApAdvanced, setShowApAdvanced] = useState(() =>
     Boolean(space.plasterAboveFalseCeiling || safeNum(space.subMasonryLengthM) > 0)
   );
+  const [showCompareDetails, setShowCompareDetails] = useState(false);
   const cardRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -176,10 +186,35 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
     }
   }, [activeSpaceSignal, space.id]);
 
+  const onAutoScrollDoneRef = useRef(onAutoScrollDone);
+  onAutoScrollDoneRef.current = onAutoScrollDone;
+
   useEffect(() => {
-    if (autoScroll && cardRef.current) {
-      cardRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }
+    if (!autoScroll) return;
+    let raf1 = 0;
+    let raf2 = 0;
+    const timerId = window.setTimeout(() => {
+      raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => {
+          const el = cardRef.current;
+          if (el) {
+            const headerEl = document.querySelector('header');
+            const headerH = headerEl ? headerEl.getBoundingClientRect().height : 72;
+            const targetTop = Math.max(
+              0,
+              el.getBoundingClientRect().top + window.scrollY - headerH - 12
+            );
+            window.scrollTo({ top: targetTop, behavior: 'smooth' });
+          }
+          onAutoScrollDoneRef.current?.();
+        });
+      });
+    }, 60);
+    return () => {
+      window.clearTimeout(timerId);
+      if (raf1) window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
   }, [autoScroll]);
 
   const calc = calculateSpace(space);
@@ -688,7 +723,7 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
     field: 'block20' | 'block15' | 'block10',
     patch: Partial<MasonryEntry>
   ) => {
-    update({ [field]: { ...space[field], ...patch } });
+    update({ [field]: { ...(space[field] || createEmptyMasonry()), ...patch } });
   };
 
   // Non-zero summary items for quick verification strip
@@ -701,13 +736,24 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
   const showSinkInput =
     space.spaceType === 'buffet_kitchen' || sinkManuallyShown || space.sinkLength > 0;
 
+  const hasSnapshot = Boolean(space.preEditSnapshot);
+  const isBeforeApproved = hasSnapshot && space.approvedVersion === 'before';
+  const currentCalc = hasSnapshot ? calculateSpaceCurrent(space) : calc;
+  const beforeCalc = hasSnapshot ? calculateSpaceBefore(space) : null;
+  const hasDiff = hasSnapshot ? hasSpaceDimensionDiff(space) : false;
+  const deltaFloorTotal = beforeCalc ? round2((currentCalc.singleFloorArea - beforeCalc.singleFloorArea) * mult) : 0;
+  const deltaWallTotal = beforeCalc ? round2((currentCalc.singleNetWallArea - beforeCalc.singleNetWallArea) * mult) : 0;
+  const formatDelta = (val: number) => `${val > 0 ? '+' : ''}${formatNum(val)}`;
+
   return (
     <div
       ref={cardRef}
-      className={`boq-space-card rounded-2xl bg-[#111827] border transition-colors ${
-        expanded
-          ? 'border-emerald-500/35 shadow-[0_0_24px_-12px_rgba(16,185,129,0.28)]'
-          : 'border-slate-800/90 hover:border-slate-700'
+      className={`boq-space-card scroll-mt-24 rounded-2xl bg-[#111827] border transition-colors ${
+        isBeforeApproved
+          ? 'border-amber-500/45 shadow-[0_0_24px_-12px_rgba(245,158,11,0.22)]'
+          : expanded
+            ? 'border-emerald-500/35 shadow-[0_0_24px_-12px_rgba(16,185,129,0.28)]'
+            : 'border-slate-800/90 hover:border-slate-700'
       }`}
     >
       {/* Space Card Header */}
@@ -820,6 +866,23 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
         </button>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {!hasSnapshot && (
+            <button
+              type="button"
+              onClick={() =>
+                onChange({
+                  ...space,
+                  preEditSnapshot: buildSpaceDimensionSnapshot(space, 'manual'),
+                  approvedVersion: 'after',
+                })
+              }
+              title="حفظ الأبعاد الحالية كمرجع للمقارنة قبل التعديل"
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-2.5 rounded-xl border border-slate-800 bg-[#0b0f19] text-xs font-medium text-slate-300 hover:border-amber-500/45 hover:text-amber-300 transition-colors whitespace-nowrap"
+            >
+              <History className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">حفظ مرجع</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onDuplicate}
@@ -840,6 +903,181 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Pre-Edit vs Post-Edit Quantity Comparison & Approval Bar (always visible when snapshot exists) */}
+      {hasSnapshot && space.preEditSnapshot && beforeCalc && (
+        <div
+          className={`border-t px-3.5 sm:px-4 py-2.5 ${
+            isBeforeApproved
+              ? 'border-amber-500/30 bg-amber-950/20'
+              : hasDiff
+                ? 'border-cyan-500/25 bg-cyan-950/15'
+                : 'border-slate-800/80 bg-[#0d1422]'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span
+                className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 font-semibold ${
+                  isBeforeApproved
+                    ? 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
+                    : 'bg-emerald-500/15 text-emerald-200 border border-emerald-500/35'
+                }`}
+              >
+                <History className="h-3 w-3" />
+                {isBeforeApproved ? 'المعتمد: قبل التعديل' : 'المعتمد: بعد التعديل'}
+              </span>
+              {hasDiff ? (
+                <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-num text-slate-300">
+                  <span className={deltaFloorTotal === 0 ? 'text-slate-400' : deltaFloorTotal > 0 ? 'text-emerald-300' : 'text-rose-300'}>
+                    فرق الأرضية: {formatDelta(deltaFloorTotal)} م²
+                  </span>
+                  <span className={deltaWallTotal === 0 ? 'text-slate-400' : deltaWallTotal > 0 ? 'text-emerald-300' : 'text-rose-300'}>
+                    فرق الجدران: {formatDelta(deltaWallTotal)} م²
+                  </span>
+                </span>
+              ) : (
+                <span className="text-[11px] text-slate-400">مرجع محفوظ (لا يوجد فرق حالياً)</span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="inline-flex rounded-xl border border-slate-700/90 bg-[#0b0f19] p-0.5 text-[11px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => onChange({ ...space, approvedVersion: 'before' })}
+                  className={`min-h-[30px] rounded-lg px-2.5 transition-colors whitespace-nowrap ${
+                    isBeforeApproved
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-slate-300 hover:text-amber-200'
+                  }`}
+                >
+                  قبل التعديل
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChange({ ...space, approvedVersion: 'after' })}
+                  className={`min-h-[30px] rounded-lg px-2.5 transition-colors whitespace-nowrap ${
+                    !isBeforeApproved
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'text-slate-300 hover:text-emerald-200'
+                  }`}
+                >
+                  بعد التعديل
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCompareDetails((v) => !v)}
+                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-2.5 text-[11px] font-semibold text-slate-300 hover:border-cyan-400/50 hover:text-cyan-200 whitespace-nowrap"
+              >
+                {showCompareDetails ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                <span>التفاصيل</span>
+              </button>
+            </div>
+          </div>
+
+          {showCompareDetails && (
+            <div className="mt-2.5 space-y-2 border-t border-slate-800/80 pt-2.5">
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[340px] text-[11px] text-right">
+                  <thead>
+                    <tr className="text-slate-400 border-b border-slate-800">
+                      <th className="py-1 font-medium">البند</th>
+                      <th className="py-1 font-medium text-amber-300">قبل التعديل</th>
+                      <th className="py-1 font-medium text-emerald-300">بعد التعديل</th>
+                      <th className="py-1 font-medium text-cyan-300">الفرق</th>
+                    </tr>
+                  </thead>
+                  <tbody className="font-num divide-y divide-slate-800/60">
+                    {!isAreaPerimeter && (
+                      <>
+                        <tr>
+                          <td className="py-1 text-slate-300 font-sans">الطول (م)</td>
+                          <td className="py-1 text-slate-200">{formatNum(space.preEditSnapshot.length)}</td>
+                          <td className="py-1 text-slate-200">{formatNum(space.length)}</td>
+                          <td className="py-1 text-slate-400">{formatDelta(round2(space.length - space.preEditSnapshot.length))}</td>
+                        </tr>
+                        <tr>
+                          <td className="py-1 text-slate-300 font-sans">العرض (م)</td>
+                          <td className="py-1 text-slate-200">{formatNum(space.preEditSnapshot.width)}</td>
+                          <td className="py-1 text-slate-200">{formatNum(space.width)}</td>
+                          <td className="py-1 text-slate-400">{formatDelta(round2(space.width - space.preEditSnapshot.width))}</td>
+                        </tr>
+                      </>
+                    )}
+                    <tr>
+                      <td className="py-1 text-slate-300 font-sans">الارتفاع (م)</td>
+                      <td className="py-1 text-slate-200">{formatNum(space.preEditSnapshot.height)}</td>
+                      <td className="py-1 text-slate-200">{formatNum(space.height)}</td>
+                      <td className="py-1 text-slate-400">{formatDelta(round2(space.height - space.preEditSnapshot.height))}</td>
+                    </tr>
+                    <tr>
+                      <td className="py-1 text-slate-300 font-sans">الأرضية (م²){mult > 1 ? ` ×${mult}` : ''}</td>
+                      <td className="py-1 text-amber-200 font-semibold">{formatNum(beforeCalc.singleFloorArea * mult)}</td>
+                      <td className="py-1 text-emerald-200 font-semibold">{formatNum(currentCalc.singleFloorArea * mult)}</td>
+                      <td className={deltaFloorTotal === 0 ? 'py-1 text-slate-400' : deltaFloorTotal > 0 ? 'py-1 text-emerald-300 font-semibold' : 'py-1 text-rose-300 font-semibold'}>
+                        {formatDelta(deltaFloorTotal)}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-1 text-slate-300 font-sans">صافي الجدران (م²){mult > 1 ? ` ×${mult}` : ''}</td>
+                      <td className="py-1 text-amber-200 font-semibold">{formatNum(beforeCalc.singleNetWallArea * mult)}</td>
+                      <td className="py-1 text-emerald-200 font-semibold">{formatNum(currentCalc.singleNetWallArea * mult)}</td>
+                      <td className={deltaWallTotal === 0 ? 'py-1 text-slate-400' : deltaWallTotal > 0 ? 'py-1 text-emerald-300 font-semibold' : 'py-1 text-rose-300 font-semibold'}>
+                        {formatDelta(deltaWallTotal)}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => onChange(applySnapshotToSpace(space))}
+                  className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 font-semibold text-amber-200 hover:bg-amber-500/25"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>تطبيق قيم قبل نهائياً</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChange({
+                      ...space,
+                      preEditSnapshot: buildSpaceDimensionSnapshot(space, 'manual'),
+                      approvedVersion: 'after',
+                    })
+                  }
+                  className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-2.5 font-semibold text-slate-200 hover:border-cyan-400/50 hover:text-cyan-200"
+                >
+                  <Check className="h-3 w-3" />
+                  <span>تحديث المرجع بالحالي</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCompareDetails(false);
+                    onChange({
+                      ...space,
+                      preEditSnapshot: undefined,
+                      approvedVersion: 'after',
+                    });
+                  }}
+                  className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-800 bg-[#0b0f19] px-2.5 font-semibold text-slate-400 hover:border-rose-500/40 hover:text-rose-300"
+                >
+                  <X className="h-3 w-3" />
+                  <span>مسح المقارنة</span>
+                </button>
+                <span className="ms-auto text-[10px] text-slate-500">
+                  المصدر: {space.preEditSnapshot.source === 'survey' ? 'تعديل المخطط' : 'مرجع يدوي'}
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Expanded Space Form */}
       {expanded && (

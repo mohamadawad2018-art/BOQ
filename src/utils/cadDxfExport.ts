@@ -109,6 +109,13 @@ export const ARCH_DXF_LAYER_LIST: ArchDxfLayerMeta[] = [
     aciByStyle: { arch_bw: 253, color_print: 253, dark_cad: 8 },
   },
   {
+    name: 'A-WALL-NEW',
+    desc: 'جدران أعمال البناء الجديدة (أخضر — تلقائي من الكميات أو مخصّص)',
+    lineweightMm: 0.35,
+    lweightCode: 35,
+    aciByStyle: { arch_bw: 3, color_print: 3, dark_cad: 3 },
+  },
+  {
     name: 'A-DOOR',
     desc: 'بلوكات الأبواب الموحّدة بسماكة 4.5 سم وأقواس الفتح',
     lineweightMm: 0.15,
@@ -346,7 +353,8 @@ interface DxfWriter {
     pts: ReadonlyArray<Pt2>,
     closed: boolean,
     aci?: number,
-    ltype?: 'DASHED'
+    ltype?: 'DASHED',
+    trueColorHex?: string
   ) => void;
   emitRect: (
     layer: string,
@@ -419,7 +427,8 @@ interface DxfWriter {
     loops: ReadonlyArray<ReadonlyArray<Pt2>>,
     spacingM: number,
     seedPts?: ReadonlyArray<Pt2>,
-    aci?: number
+    aci?: number,
+    trueColorHex?: string
   ) => void;
   /** Registers a named BLOCK once (idempotent) and returns its sanitized ASCII name. */
   ensureBlock: (
@@ -899,7 +908,44 @@ function createDxfWriter(cfg: WriterConfig): DxfWriter {
   activeOwnerHandle = '1F';
   activeCoordScale = scale;
 
-  const emitEntityHeader = (type: string, layer: string, aci = 256, ltype?: 'DASHED') => {
+  const parseHexColorForDxf = (hex?: string): { aci: number; rgbInt: number } | null => {
+    if (!hex || !/^#[0-9a-fA-F]{6}$/.test(hex.trim())) return null;
+    const clean = hex.trim().slice(1);
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    const palette: Array<[number, number, number, number]> = [
+      [1, 255, 0, 0],
+      [2, 255, 255, 0],
+      [3, 0, 255, 0],
+      [4, 0, 255, 255],
+      [5, 0, 0, 255],
+      [6, 255, 0, 255],
+      [7, 255, 255, 255],
+      [30, 255, 127, 0],
+      [94, 34, 197, 94],
+      [140, 56, 189, 248],
+      [200, 192, 132, 252],
+    ];
+    let bestAci = 7;
+    let bestDist = Infinity;
+    for (const [aciCode, pr, pg, pb] of palette) {
+      const d = (r - pr) ** 2 + (g - pg) ** 2 + (b - pb) ** 2;
+      if (d < bestDist) {
+        bestDist = d;
+        bestAci = aciCode;
+      }
+    }
+    return { aci: bestAci, rgbInt: (r << 16) | (g << 8) | b };
+  };
+
+  const emitEntityHeader = (
+    type: string,
+    layer: string,
+    aci = 256,
+    ltype?: 'DASHED',
+    trueColorHex?: string
+  ) => {
     push(0, type);
     if (isR2007) {
       push(5, allocHandle());
@@ -908,7 +954,13 @@ function createDxfWriter(cfg: WriterConfig): DxfWriter {
     }
     push(8, layer);
     if (ltype) push(6, ltype);
-    if (aci !== 256 && aci >= 1 && aci <= 255) push(62, aci);
+    const parsedColor = parseHexColorForDxf(trueColorHex);
+    if (parsedColor) {
+      push(62, parsedColor.aci);
+      if (isR2007) push(420, parsedColor.rgbInt);
+    } else if (aci !== 256 && aci >= 1 && aci <= 255) {
+      push(62, aci);
+    }
     if (isR2007) push(370, -1); // BYLAYER
   };
 
@@ -925,10 +977,17 @@ function createDxfWriter(cfg: WriterConfig): DxfWriter {
     push(31, '0');
   };
 
-  const emitPolyline: DxfWriter['emitPolyline'] = (layer, pts, closed, aci = 256, ltype) => {
+  const emitPolyline: DxfWriter['emitPolyline'] = (
+    layer,
+    pts,
+    closed,
+    aci = 256,
+    ltype,
+    trueColorHex
+  ) => {
     if (pts.length < 2) return;
     if (isR2007) {
-      emitEntityHeader('LWPOLYLINE', layer, aci, ltype);
+      emitEntityHeader('LWPOLYLINE', layer, aci, ltype, trueColorHex);
       push(100, 'AcDbPolyline');
       push(90, pts.length);
       push(70, closed ? 1 : 0);
@@ -940,10 +999,12 @@ function createDxfWriter(cfg: WriterConfig): DxfWriter {
       return;
     }
     // Strict R12 POLYLINE / VERTEX / SEQEND
+    const parsedColor = parseHexColorForDxf(trueColorHex);
+    const effectiveAci = parsedColor ? parsedColor.aci : aci;
     push(0, 'POLYLINE');
     push(8, layer);
     if (ltype) push(6, ltype);
-    if (aci !== 256 && aci >= 1 && aci <= 255) push(62, aci);
+    if (effectiveAci !== 256 && effectiveAci >= 1 && effectiveAci <= 255) push(62, effectiveAci);
     push(66, 1);
     push(10, '0');
     push(20, '0');
@@ -1161,7 +1222,14 @@ function createDxfWriter(cfg: WriterConfig): DxfWriter {
     emitText(layer, mx, my, label, 0.13, angle, 'center');
   };
 
-  const emitHatch: DxfWriter['emitHatch'] = (layer, loops, spacingM, seedPts = [], aci = 256) => {
+  const emitHatch: DxfWriter['emitHatch'] = (
+    layer,
+    loops,
+    spacingM,
+    seedPts = [],
+    aci = 256,
+    trueColorHex
+  ) => {
     if (!isR2007 || loops.length === 0) return;
 
     const polyArea2 = (pts: Pt2[]): number => {
@@ -1236,7 +1304,7 @@ function createDxfWriter(cfg: WriterConfig): DxfWriter {
     const offY = spacingU * Math.SQRT1_2;
     const validSeeds = seedPts.filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
 
-    emitEntityHeader('HATCH', layer, aci);
+    emitEntityHeader('HATCH', layer, aci, undefined, trueColorHex);
     push(100, 'AcDbHatch');
     push(10, '0');
     push(20, '0');
@@ -2219,6 +2287,47 @@ function emitArchitecturalAutoLayoutEntities(
   // 3. Seamless unioned 10 cm sub-partitions (0.25 mm)
   for (const loop of geom.subWalls.loops) {
     w.emitPolyline('A-WALL-SUB', flipPts(loop), true);
+  }
+
+  // 3b. New masonry construction walls ('أعمال بناء') — dedicated green layer A-WALL-NEW (ACI 3)
+  if (geom.newWalls.loops.length > 0) {
+    if (w.version === 'r2007') {
+      w.emitHatch(
+        'A-WALL-NEW',
+        geom.newWalls.loops.map(flipPts),
+        0.14,
+        pickLargestRectCenter(geom.newWalls.fillRects).map((p) => ({ x: fx(p.x), y: fy(p.y) })),
+        3
+      );
+    } else if (geom.newHatch.length > 0) {
+      const blk = w.ensureBlock('HATCH_WALLS_NEW', () => {
+        for (const seg of geom.newHatch) {
+          w.emitLine('0', seg.x1, -seg.y1, seg.x2, -seg.y2, 3);
+        }
+      });
+      w.emitInsert('A-WALL-NEW', blk, ox, oy, 1, 1, 0);
+    }
+    for (const loop of geom.newWalls.loops) {
+      w.emitPolyline('A-WALL-NEW', flipPts(loop), true, 3);
+    }
+  }
+
+  // 3c. Individual custom-colored walls (exact DXF True Color 420 + nearest ACI 62)
+  for (const cw of geom.customColoredWalls) {
+    const targetLayer = cw.isSub ? 'A-WALL-SUB' : 'A-WALL-INT';
+    if (w.version === 'r2007') {
+      w.emitHatch(
+        targetLayer,
+        cw.walls.loops.map(flipPts),
+        cw.isSub ? 0.18 : 0.14,
+        pickLargestRectCenter(cw.walls.fillRects).map((p) => ({ x: fx(p.x), y: fy(p.y) })),
+        256,
+        cw.color
+      );
+    }
+    for (const loop of cw.walls.loops) {
+      w.emitPolyline(targetLayer, flipPts(loop), true, 256, undefined, cw.color);
+    }
   }
 
   // 4. Doors (unified reusable center-anchored BLOCK/INSERT — flip in place with Scale X/Y = -1)
@@ -3342,7 +3451,7 @@ export function parseDxfPreview(dxfText: string): DxfPreviewData {
 
     if (type === 'LINE') {
       target().push({ kind: 'line', x1: getNum(10), y1: getNum(20), x2: getNum(11), y2: getNum(21), layer });
-      if (inModel && (layer === 'A-WALL-EXT' || layer === 'A-WALL-INT' || layer === 'A-WALL-SUB')) wallCount++;
+      if (inModel && (layer === 'A-WALL-EXT' || layer === 'A-WALL-INT' || layer === 'A-WALL-SUB' || layer === 'A-WALL-NEW')) wallCount++;
     } else if (type === 'LWPOLYLINE') {
       const pts: Pt2[] = [];
       let pendingX: number | null = null;
@@ -3355,7 +3464,7 @@ export function parseDxfPreview(dxfText: string): DxfPreviewData {
       }
       if (pts.length >= 2) {
         target().push({ kind: 'poly', pts, closed: (getNum(70) & 1) === 1, layer });
-        if (inModel && (layer === 'A-WALL-EXT' || layer === 'A-WALL-INT' || layer === 'A-WALL-SUB' || layer === 'A-COLS')) wallCount++;
+        if (inModel && (layer === 'A-WALL-EXT' || layer === 'A-WALL-INT' || layer === 'A-WALL-SUB' || layer === 'A-WALL-NEW' || layer === 'A-COLS')) wallCount++;
       }
     } else if (type === 'POLYLINE') {
       const closed = (getNum(70) & 1) === 1;
@@ -3386,7 +3495,7 @@ export function parseDxfPreview(dxfText: string): DxfPreviewData {
       }
       if (pts.length >= 2) {
         target().push({ kind: 'poly', pts, closed, layer });
-        if (inModel && (layer === 'A-WALL-EXT' || layer === 'A-WALL-INT' || layer === 'A-WALL-SUB' || layer === 'A-COLS')) wallCount++;
+        if (inModel && (layer === 'A-WALL-EXT' || layer === 'A-WALL-INT' || layer === 'A-WALL-SUB' || layer === 'A-WALL-NEW' || layer === 'A-COLS')) wallCount++;
       }
     } else if (type === 'CIRCLE') {
       const r = getNum(40);
@@ -3495,7 +3604,7 @@ export function parseDxfPreview(dxfText: string): DxfPreviewData {
   const pickBucket = (layer: string, isHatchFill = false): string[] => {
     if (isHatchFill) return buckets.hatchFill;
     if (layer === 'A-WALL-HATCH') return buckets.hatchLine;
-    if (layer === 'A-WALL-EXT' || layer === 'A-WALL-INT' || layer === 'A-COLS') return buckets.walls;
+    if (layer === 'A-WALL-EXT' || layer === 'A-WALL-INT' || layer === 'A-WALL-NEW' || layer === 'A-COLS') return buckets.walls;
     if (layer === 'A-WALL-SUB') return buckets.subWalls;
     if (layer === 'A-DOOR') return buckets.doors;
     if (layer === 'A-WIND') return buckets.windows;
