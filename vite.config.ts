@@ -91,7 +91,7 @@ export default defineConfig(() => {
           short_name: 'حصر BOQ',
           description:
             'تطبيق حصر كميات ميداني يعمل بدون إنترنت تماماً لمشاريع تأهيل الأبنية مع تصدير Excel RTL.',
-          theme_color: '#0b0f19',
+          theme_color: '#0B1622',
           background_color: '#0b0f19',
           display: 'standalone',
           start_url: './',

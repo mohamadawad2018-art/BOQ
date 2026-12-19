@@ -28,7 +28,9 @@ jobs:
 
       - name: Wrap into Android APK
         run: |
-          node -e 'require("fs").writeFileSync("capacitor.config.json", JSON.stringify({appId:"com.mohamadawad.boq",appName:"BOQ",webDir:"dist"},null,2))'
+          if [ ! -f capacitor.config.json ]; then
+            node -e 'require("fs").writeFileSync("capacitor.config.json", JSON.stringify({appId:"com.mohamadawad.boq",appName:"BOQ",webDir:"dist",backgroundColor:"#0B1622",android:{backgroundColor:"#0B1622"},plugins:{StatusBar:{overlaysWebView:false,style:"DARK",backgroundColor:"#0B1622"}}},null,2))'
+          fi
           npx cap add android
           npx cap sync
           node scripts/configure-android-apk.mjs

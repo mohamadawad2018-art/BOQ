@@ -29,7 +29,7 @@ export const UpdateGuideModal: React.FC<UpdateGuideModalProps> = ({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto"
       dir="rtl"
     >
-      <div className="w-full max-w-lg rounded-2xl bg-[#111827] border border-cyan-500/40 shadow-2xl overflow-hidden my-auto">
+      <div className="modal-scroll-safe w-full max-w-lg rounded-2xl bg-[#111827] border border-cyan-500/40 shadow-2xl my-auto">
         <div className="flex items-start justify-between gap-3 px-4 sm:px-5 py-4 border-b border-slate-800/90 bg-[#0b0f19]/70">
           <div className="flex items-center gap-3 min-w-0">
             <div

@@ -1,0 +1,16 @@
+{
+  "appId": "com.mohamadawad.boq",
+  "appName": "BOQ",
+  "webDir": "dist",
+  "backgroundColor": "#0B1622",
+  "android": {
+    "backgroundColor": "#0B1622"
+  },
+  "plugins": {
+    "StatusBar": {
+      "overlaysWebView": false,
+      "style": "DARK",
+      "backgroundColor": "#0B1622"
+    }
+  }
+}

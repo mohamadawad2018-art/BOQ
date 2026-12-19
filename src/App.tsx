@@ -1,4 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
+import { StatusBar, Style } from '@capacitor/status-bar';
 import {
   ArrowRight,
   Building2,
@@ -10,6 +13,7 @@ import {
   DraftingCompass,
   Edit3,
   FileCode2,
+  FileUp,
   HelpCircle,
   Home,
   KeyRound,
@@ -20,6 +24,7 @@ import {
   Plus,
   RotateCcw,
   Settings2,
+  Share2,
   Sparkles,
   Sun,
   Table2,
@@ -88,7 +93,18 @@ import {
   subscribeMobileDownloadFallback,
 } from './utils/mobileDownload';
 import { MobileDownloadModal } from './components/MobileDownloadModal';
+import {
+  ProjectImportModal,
+  type ProjectImportModalState,
+} from './components/ProjectImportModal';
 import { UpdateGuideModal } from './components/UpdateGuideModal';
+import {
+  cloneProjectWithNewIds,
+  parseProjectImportText,
+  readIncomingProjectUrl,
+  restoreImportedPhotos,
+  shareProjectFile,
+} from './services/projectShareService';
 import {
   type AppThemeConfig,
   applyThemeToDocument,
@@ -183,10 +199,20 @@ export default function App() {
     confirmLabel: string;
     onConfirm: () => void;
   } | null>(null);
+  const [projectImportModal, setProjectImportModal] = useState<ProjectImportModalState>({
+    open: false,
+    project: null,
+    existingProject: null,
+    error: null,
+  });
 
   const isOwner = unlockedSession?.mode === 'owner';
 
+  const mainScrollRef = useRef<HTMLElement | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const projectImportInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingImportPhotosRef = useRef<Record<string, string> | undefined>(undefined);
+  const handledLaunchUrlRef = useRef<string | null>(null);
   const headerMenuRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const secretTapCountRef = useRef<number>(0);
@@ -209,10 +235,19 @@ export default function App() {
   const hasRestoredScrollRef = useRef(false);
   const scrollTrackingArmedRef = useRef(false);
 
+  const scrollMainToTop = useCallback((behavior: ScrollBehavior = 'smooth') => {
+    const el = mainScrollRef.current;
+    if (el) {
+      el.scrollTo({ top: 0, behavior });
+    } else {
+      window.scrollTo({ top: 0, behavior });
+    }
+  }, []);
+
   const navigateToTab = (nextTab: ActiveTab) => {
     const current = activeTabRef.current;
     if (nextTab === current) {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      scrollMainToTop('smooth');
       return;
     }
     if (nextTab === 'home') {
@@ -233,7 +268,7 @@ export default function App() {
       }
     }
     setActiveTab(nextTab);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    scrollMainToTop('smooth');
   };
 
   const performBackStep = () => {
@@ -247,7 +282,7 @@ export default function App() {
       tabHistoryRef.current = [];
     }
     setActiveTab(targetTab);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    scrollMainToTop('smooth');
   };
 
   const handleGoBack = () => {
@@ -419,13 +454,15 @@ export default function App() {
   // Emergency synchronous persistence & scroll tracking across refresh, backgrounding, or abrupt shutdown
   useEffect(() => {
     let scrollTimer: number | null = null;
+    const scrollEl = mainScrollRef.current;
+    const getScrollY = () => (scrollEl ? scrollEl.scrollTop : window.scrollY);
     const handleScroll = () => {
       if (!scrollTrackingArmedRef.current) return;
       if (scrollTimer !== null) {
         window.clearTimeout(scrollTimer);
       }
       scrollTimer = window.setTimeout(() => {
-        saveScrollResume(window.scrollY);
+        saveScrollResume(getScrollY());
       }, 150);
     };
 
@@ -442,7 +479,7 @@ export default function App() {
         projectInfoExpanded: projectInfoExpandedRef.current,
         toolsExpanded: toolsExpandedRef.current,
         ...(scrollTrackingArmedRef.current
-          ? { scrollY: Math.max(0, Math.round(window.scrollY)) }
+          ? { scrollY: Math.max(0, Math.round(getScrollY())) }
           : {}),
       });
     };
@@ -453,7 +490,8 @@ export default function App() {
       }
     };
 
-    window.addEventListener('scroll', handleScroll, { passive: true });
+    const scrollTarget: EventTarget = scrollEl || window;
+    scrollTarget.addEventListener('scroll', handleScroll, { passive: true });
     window.addEventListener('pagehide', flushOnLifecycleExit);
     window.addEventListener('beforeunload', flushOnLifecycleExit);
     document.addEventListener('visibilitychange', handleVisibilityFlush);
@@ -462,12 +500,12 @@ export default function App() {
       if (scrollTimer !== null) {
         window.clearTimeout(scrollTimer);
       }
-      window.removeEventListener('scroll', handleScroll);
+      scrollTarget.removeEventListener('scroll', handleScroll);
       window.removeEventListener('pagehide', flushOnLifecycleExit);
       window.removeEventListener('beforeunload', flushOnLifecycleExit);
       document.removeEventListener('visibilitychange', handleVisibilityFlush);
     };
-  }, []);
+  }, [activeTab]);
 
   // Ensure non-owners can never remain on the owner-only passwords tab
   useEffect(() => {
@@ -493,6 +531,20 @@ export default function App() {
     return subscribeMobileDownloadFallback((payload) => {
       setMobileDownloadPayload(payload);
     });
+  }, []);
+
+  // Configure native Android/iOS StatusBar cleanly so WebView never overlaps system icons
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    void (async () => {
+      try {
+        await StatusBar.setOverlaysWebView({ overlay: false });
+        await StatusBar.setStyle({ style: Style.Dark });
+        await StatusBar.setBackgroundColor({ color: '#0B1622' });
+      } catch {
+        // Ignore on unsupported platforms/webviews
+      }
+    })();
   }, []);
 
   // Lock non-owner sessions locally if passcode version is bumped
@@ -579,7 +631,7 @@ export default function App() {
         : prev.projects,
     }));
     setActiveTab('survey');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    scrollMainToTop('smooth');
   };
 
   // =========================================================================
@@ -612,7 +664,7 @@ export default function App() {
     if (!nextProjectName.trim() && !nextBuildingName.trim()) {
       setProjectInfoExpanded(true);
     }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    scrollMainToTop('smooth');
     showToast('تم حفظ المشروع في «سجل المشاريع» وإنشاء مشروع جديد');
   };
 
@@ -629,7 +681,7 @@ export default function App() {
     if (!nextProjectName.trim() && !nextBuildingName.trim()) {
       setProjectInfoExpanded(true);
     }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    scrollMainToTop('smooth');
     showToast('تم تصفير الملف الحالي لإنشاء مشروع جديد');
   };
 
@@ -639,7 +691,7 @@ export default function App() {
       activeProjectId: projectId,
     }));
     setActiveTab('survey');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    scrollMainToTop('smooth');
     const target = workspace.projects.find((p) => p.id === projectId);
     showToast(`تم فتح المشروع "${target?.name || 'بدون اسم'}" للتعديل`);
   };
@@ -728,7 +780,7 @@ export default function App() {
       activeProjectId: cloned.id,
     }));
     setActiveTab('survey');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    scrollMainToTop('smooth');
     showToast(`تم نسخ المشروع كـ "${cloned.name}"`);
   };
 
@@ -841,7 +893,7 @@ export default function App() {
       blocks: proj.blocks.map((b) => ({ ...b, isClosed: true })),
     }));
     setActiveTab('summary');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    scrollMainToTop('smooth');
     showToast(
       `تم إغلاق المشروع "${activeProject.name.trim() || 'الحالي'}" والانتقال إلى ملخص الكميات الإجمالي والتفصيلي`
     );
@@ -1184,6 +1236,200 @@ export default function App() {
     e.target.value = '';
   };
 
+  // =========================================================================
+  // PROJECT SHARE & IMPORT (BOQ-App v1.0 JSON + Android Open With)
+  // =========================================================================
+  const openParsedProjectImport = useCallback((rawText: string) => {
+    const parsed = parseProjectImportText(rawText);
+    if (!parsed.ok) {
+      pendingImportPhotosRef.current = undefined;
+      setProjectImportModal({
+        open: true,
+        project: null,
+        existingProject: null,
+        error: parsed.error,
+      });
+      return;
+    }
+    pendingImportPhotosRef.current = parsed.photosData;
+    const existing =
+      workspaceRef.current.projects.find((p) => p.id === parsed.project.id) || null;
+    setProjectImportModal({
+      open: true,
+      project: parsed.project,
+      existingProject: existing,
+      exportedAt: parsed.exportedAt,
+      version: parsed.version,
+      error: null,
+      photosCount: parsed.photosData ? Object.keys(parsed.photosData).length : 0,
+    });
+  }, []);
+
+  const handleShareProject = async (projectToShare: Project) => {
+    try {
+      const result = await shareProjectFile(projectToShare);
+      if (result.aborted) return;
+      if (result.method === 'download') {
+        showToast(`تم تنزيل ملف المشروع (${result.filename}) وجاهز للمشاركة`);
+      } else {
+        showToast(`تم تجهيز ومشاركة ملف المشروع (${result.filename})`);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر مشاركة ملف المشروع');
+    }
+  };
+
+  const handleImportProjectFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      openParsedProjectImport(String(reader.result || ''));
+    };
+    reader.onerror = () => {
+      pendingImportPhotosRef.current = undefined;
+      setProjectImportModal({
+        open: true,
+        project: null,
+        existingProject: null,
+        error: 'تعذر قراءة الملف المحدد. يرجى التأكد من أن الملف غير تالف وأعد المحاولة.',
+      });
+    };
+    reader.readAsText(file, 'utf-8');
+    e.target.value = '';
+  };
+
+  const handleConfirmImportProjectAsNew = async () => {
+    const incoming = projectImportModal.project;
+    if (!incoming) return;
+    const isDuplicate = Boolean(projectImportModal.existingProject);
+    const { project: importedCopy, photoIdMap } = cloneProjectWithNewIds(incoming, {
+      keepName: !isDuplicate,
+      nameSuffix: ' (مستورد)',
+    });
+    const photosData = pendingImportPhotosRef.current;
+    pendingImportPhotosRef.current = undefined;
+    if (photosData) {
+      try {
+        await restoreImportedPhotos(photosData, photoIdMap);
+      } catch {
+        // Non-fatal: still import project data cleanly
+      }
+    }
+    setWorkspace((prev) => ({
+      ...prev,
+      projects: [importedCopy, ...prev.projects],
+      activeProjectId: importedCopy.id,
+    }));
+    setProjectImportModal({ open: false, project: null, existingProject: null, error: null });
+    setActiveTab('survey');
+    scrollMainToTop('smooth');
+    showToast(`تم استيراد وفتح المشروع «${importedCopy.name || 'مشروع'}» بنجاح`);
+  };
+
+  const handleConfirmReplaceExistingProject = async () => {
+    const incoming = projectImportModal.project;
+    const existing = projectImportModal.existingProject;
+    if (!incoming || !existing) return;
+    const photosData = pendingImportPhotosRef.current;
+    pendingImportPhotosRef.current = undefined;
+    if (photosData) {
+      try {
+        await restoreImportedPhotos(photosData);
+      } catch {
+        // Non-fatal
+      }
+    }
+    const updatedProject: Project = {
+      ...incoming,
+      id: existing.id,
+      updatedAt: new Date().toISOString(),
+    };
+    setWorkspace((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === existing.id ? updatedProject : p)),
+      activeProjectId: existing.id,
+    }));
+    setProjectImportModal({ open: false, project: null, existingProject: null, error: null });
+    setActiveTab('survey');
+    scrollMainToTop('smooth');
+    showToast(`تم تحديث المشروع «${updatedProject.name || 'مشروع'}» ببيانات الملف المستورد`);
+  };
+
+  // Listen for Android "Open With" intents (WhatsApp, Telegram, Files) via @capacitor/app
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let disposed = false;
+    let removeListener: (() => Promise<void>) | null = null;
+
+    const handleIncomingUrl = async (incomingUrl: string | undefined | null) => {
+      if (!incomingUrl || disposed) return;
+      const trimmed = incomingUrl.trim();
+      if (
+        !trimmed ||
+        (!trimmed.startsWith('content://') &&
+          !trimmed.startsWith('file://') &&
+          !trimmed.toLowerCase().endsWith('.json'))
+      ) {
+        return;
+      }
+      if (handledLaunchUrlRef.current === trimmed) return;
+      handledLaunchUrlRef.current = trimmed;
+      try {
+        const rawText = await readIncomingProjectUrl(trimmed);
+        if (!disposed) {
+          openParsedProjectImport(rawText);
+        }
+      } catch (err) {
+        if (!disposed) {
+          pendingImportPhotosRef.current = undefined;
+          setProjectImportModal({
+            open: true,
+            project: null,
+            existingProject: null,
+            error:
+              err instanceof Error
+                ? err.message
+                : 'تعذر فتح الملف الوارد. جرّب حفظه واستيراده يدوياً من الشاشة الرئيسية.',
+          });
+        }
+      }
+    };
+
+    void CapacitorApp.getLaunchUrl()
+      .then((launch) => {
+        if (launch?.url) {
+          void handleIncomingUrl(launch.url);
+        }
+      })
+      .catch(() => {
+        // Ignore when launch URL is unavailable
+      });
+
+    void CapacitorApp.addListener('appUrlOpen', (event) => {
+      // Reset dedupe so re-opening the same file path via WhatsApp/Telegram works again
+      handledLaunchUrlRef.current = null;
+      void handleIncomingUrl(event?.url);
+    })
+      .then((listener) => {
+        if (disposed) {
+          void listener.remove();
+        } else {
+          removeListener = () => listener.remove();
+        }
+      })
+      .catch(() => {
+        // Ignore listener errors
+      });
+
+    return () => {
+      disposed = true;
+      if (removeListener) {
+        void removeListener();
+      }
+    };
+  }, [openParsedProjectImport]);
+
   const handleExportProjectExcel = async (projectToExport: Project) => {
     try {
       const resolvedPrices = getEffectiveUnitPrices(projectToExport, priceRegistry);
@@ -1477,9 +1723,19 @@ export default function App() {
     }
     let timerId: number | null = null;
     const rafId = window.requestAnimationFrame(() => {
-      window.scrollTo({ top: targetY, behavior: 'auto' });
-      timerId = window.setTimeout(() => {
+      const el = mainScrollRef.current;
+      if (el) {
+        el.scrollTo({ top: targetY, behavior: 'auto' });
+      } else {
         window.scrollTo({ top: targetY, behavior: 'auto' });
+      }
+      timerId = window.setTimeout(() => {
+        const elLater = mainScrollRef.current;
+        if (elLater) {
+          elLater.scrollTo({ top: targetY, behavior: 'auto' });
+        } else {
+          window.scrollTo({ top: targetY, behavior: 'auto' });
+        }
         scrollTrackingArmedRef.current = true;
       }, 90);
     });
@@ -1493,16 +1749,18 @@ export default function App() {
   // Enforce local offline passcode gate whenever enabled
   if (accessState.passcodeEnabled && !isOwner && !unlockedSession) {
     return (
-      <div className="app-shell-bg min-h-dvh overflow-x-hidden bg-[#0b0f19]">
-        <div className="flex justify-center pt-3 px-3">
-          <LiveDateTimeBadge compact />
+      <div className="app-shell-bg app-shell-container bg-[#0b0f19] pt-safe pb-safe px-safe">
+        <div className="app-scroll-area">
+          <div className="flex justify-center pt-3 px-3">
+            <LiveDateTimeBadge compact />
+          </div>
+          <AppPasscodeGate
+            accessState={accessState}
+            revokedNotice={revokedNotice}
+            onUnlocked={handlePasscodeUnlocked}
+            onOpenOwnerLogin={() => setOwnerLoginOpen(true)}
+          />
         </div>
-        <AppPasscodeGate
-          accessState={accessState}
-          revokedNotice={revokedNotice}
-          onUnlocked={handlePasscodeUnlocked}
-          onOpenOwnerLogin={() => setOwnerLoginOpen(true)}
-        />
         <OwnerLoginModal
           open={ownerLoginOpen}
           accessState={accessState}
@@ -1514,16 +1772,10 @@ export default function App() {
   }
 
   return (
-    <div
-      className={`app-shell-bg overflow-x-hidden bg-[#0b0f19] text-slate-100 ${
-        activeTab === 'cad'
-          ? 'flex h-dvh flex-col overflow-hidden overscroll-none pb-0'
-          : 'min-h-dvh pb-24 md:pb-12'
-      }`}
-    >
+    <div className="app-shell-bg app-shell-container bg-[#0b0f19] text-slate-100">
       {/* Centered Logo + Centered Date/Time & Copyright + Left Three-Dots Menu */}
-      <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#0b0f19]/92 backdrop-blur-md">
-        <div className="border-b border-slate-800/60 bg-[#111827]/70">
+      <header className="app-header-safe z-30 border-b border-slate-800/90 bg-[#0B1622] px-safe backdrop-blur-md">
+        <div className="border-b border-slate-800/60 bg-[#0B1622]/95">
           <div className="mx-auto max-w-7xl px-3 sm:px-6 py-2">
             <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
               {/* Right side (RTL start): Back button when inside any section + optional engineer profile greeting */}
@@ -1767,6 +2019,35 @@ export default function App() {
                       <span>تصدير ملف Excel</span>
                     </button>
 
+                    {/* 3a. مشاركة واستيراد المشروع */}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setHeaderMenuOpen(false);
+                        setThemesMenuOpen(false);
+                        void handleShareProject(activeProject);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-bold text-cyan-300 hover:bg-cyan-500/15 transition-colors"
+                    >
+                      <Share2 className="h-4 w-4 text-cyan-400" />
+                      <span>مشاركة المشروع</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setHeaderMenuOpen(false);
+                        setThemesMenuOpen(false);
+                        projectImportInputRef.current?.click();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-bold text-slate-100 hover:bg-slate-800/80 transition-colors"
+                    >
+                      <FileUp className="h-4 w-4 text-emerald-400" />
+                      <span>استيراد مشروع</span>
+                    </button>
+
                     {/* 3b. الحاسبة */}
                     <button
                       type="button"
@@ -1936,14 +2217,22 @@ export default function App() {
         </nav>
       </header>
 
-      {/* Main Content Container */}
+      {/* Main Content Container (sole scrollable region between fixed header and fixed bottom nav) */}
       <main
+        ref={mainScrollRef}
         className={
           activeTab === 'cad'
-            ? 'flex flex-1 min-h-0 w-full flex-col overflow-hidden overscroll-none'
-            : 'mx-auto max-w-7xl px-3 sm:px-6 pt-3.5 sm:pt-5 space-y-4 sm:space-y-5'
+            ? 'flex flex-1 min-h-0 w-full flex-col overflow-hidden overscroll-none px-safe'
+            : 'app-scroll-area w-full'
         }
       >
+        <div
+          className={
+            activeTab === 'cad'
+              ? 'flex flex-1 min-h-0 w-full flex-col overflow-hidden'
+              : 'mx-auto max-w-7xl px-safe-page pt-3.5 sm:pt-5 pb-6 space-y-4 sm:space-y-5'
+          }
+        >
         {/* Startup Greeting Banner: بسم الله الرحمن الرحيم + مرحبا م. فلان الفلاني */}
         {showWelcomeBanner && activeTab !== 'cad' && (
           <section className="rounded-2xl bg-[#111827] border border-emerald-500/35 px-4 py-3 flex items-center justify-between gap-3 shadow-[0_0_24px_-14px_rgba(16,185,129,0.45)]">
@@ -1975,12 +2264,19 @@ export default function App() {
           </section>
         )}
 
-        {/* Global hidden JSON import input (accessible from any tab or banner) */}
+        {/* Global hidden JSON import inputs (workspace backup + single project .boq.json) */}
         <input
           ref={importInputRef}
           type="file"
           accept=".json,application/json"
           onChange={handleImportJSONFile}
+          className="hidden"
+        />
+        <input
+          ref={projectImportInputRef}
+          type="file"
+          accept=".json,.boq.json,application/json,application/octet-stream"
+          onChange={handleImportProjectFile}
           className="hidden"
         />
 
@@ -2034,7 +2330,18 @@ export default function App() {
                 </div>
               </button>
 
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleShareProject(activeProject)}
+                  aria-label="مشاركة المشروع"
+                  title="مشاركة المشروع كملف BOQ"
+                  className="inline-flex items-center gap-1.5 min-h-[44px] rounded-xl border border-cyan-500/45 bg-cyan-500/12 px-3 text-xs font-bold text-cyan-200 hover:bg-cyan-500/20 transition-colors whitespace-nowrap"
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                  <span>مشاركة المشروع</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => setResetModalOpen(true)}
@@ -2064,6 +2371,24 @@ export default function App() {
             {/* Collapsible Backup & Install Tools Strip */}
             {toolsExpanded && (
               <div className="border-t border-slate-800/80 bg-[#0b0f19]/60 px-3.5 sm:px-5 py-2.5 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleShareProject(activeProject)}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] rounded-xl bg-cyan-600/20 border border-cyan-500/45 px-3 text-xs font-bold text-cyan-200 hover:bg-cyan-600/30 transition-colors whitespace-nowrap"
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                  <span>مشاركة المشروع (.boq.json)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => projectImportInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] rounded-xl bg-emerald-600/15 border border-emerald-500/40 px-3 text-xs font-bold text-emerald-300 hover:bg-emerald-600/25 transition-colors whitespace-nowrap"
+                >
+                  <FileUp className="h-3.5 w-3.5" />
+                  <span>استيراد مشروع</span>
+                </button>
+
                 <button
                   type="button"
                   disabled={downloadingTool}
@@ -2211,6 +2536,8 @@ export default function App() {
             onOpenCalculator={() => setCalculatorOpen(true)}
             onOpenTrash={() => setTrashOpen(true)}
             onExportExcel={() => void handleExportProjectExcel(activeProject)}
+            onCreateNewProject={() => setResetModalOpen(true)}
+            onImportProject={() => projectImportInputRef.current?.click()}
           />
         )}
 
@@ -2390,6 +2717,8 @@ export default function App() {
             priceRegistry={priceRegistry}
             onOpenProject={handleOpenProjectFromRegistry}
             onExportProjectExcel={handleExportProjectExcel}
+            onShareProject={(proj) => void handleShareProject(proj)}
+            onImportProject={() => projectImportInputRef.current?.click()}
             onCloneProject={handleCloneProjectFromRegistry}
             onDeleteProject={handleRequestDeleteProject}
             onOpenResetModal={() => setResetModalOpen(true)}
@@ -2423,11 +2752,12 @@ export default function App() {
             </p>
           </footer>
         )}
+        </div>
       </main>
 
-      {/* Mobile Bottom Navigation Bar (hidden in Mini-CAD mode so the drawing toolbar owns the thumb zone) */}
+      {/* Mobile Bottom Navigation Bar (fixed flex child below scroll area, hidden in Mini-CAD mode) */}
       {activeTab !== 'cad' && (
-        <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-slate-800/90 bg-[#0b0f19]/95 backdrop-blur-md pb-safe">
+        <nav className="md:hidden app-bottom-safe z-30 border-t border-slate-800/90 bg-[#0B1622]/95 backdrop-blur-md px-safe">
           <div className="grid grid-cols-5 h-16 px-1.5 gap-1 items-center">
             <button
               type="button"
@@ -2541,7 +2871,7 @@ export default function App() {
 
       {/* Action Feedback Toast with Instant Undo */}
       {toast && (
-        <div className="fixed bottom-16 md:bottom-5 right-4 left-4 sm:left-auto z-50 flex items-center justify-between gap-3 rounded-xl bg-[#111827] border border-emerald-500/40 px-4 py-3 text-xs font-medium text-slate-100 shadow-2xl">
+        <div className="fixed bottom-20 md:bottom-5 right-4 left-4 sm:left-auto z-50 flex items-center justify-between gap-3 rounded-xl bg-[#111827] border border-emerald-500/40 px-4 py-3 text-xs font-medium text-slate-100 shadow-2xl">
           <span>{toast.text}</span>
           {toast.undoTrashItem && (
             <button
@@ -2611,6 +2941,17 @@ export default function App() {
         open={calculatorOpen}
         onClose={() => setCalculatorOpen(false)}
         onNotify={showToast}
+      />
+
+      {/* Project Import Confirmation / Error Modal */}
+      <ProjectImportModal
+        state={projectImportModal}
+        onClose={() => {
+          pendingImportPhotosRef.current = undefined;
+          setProjectImportModal({ open: false, project: null, existingProject: null, error: null });
+        }}
+        onImportAsNew={() => void handleConfirmImportProjectAsNew()}
+        onReplaceExisting={() => void handleConfirmReplaceExistingProject()}
       />
 
       {/* Non-intrusive Offline Indicator */}

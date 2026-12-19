@@ -19,6 +19,17 @@
     --app-accent-soft: rgba(16, 185, 129, 0.15);
   }
 
+  html,
+  body,
+  #root {
+    height: 100dvh;
+    width: 100%;
+    max-width: 100vw;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+  }
+
   html {
     font-family: var(--font-sans);
     background-color: var(--app-page-bg);
@@ -27,10 +38,8 @@
   }
 
   body {
-    margin: 0;
     background-color: var(--app-page-bg);
     color: var(--app-text);
-    overflow-x: hidden;
     overscroll-behavior-y: contain;
   }
 
@@ -66,11 +75,15 @@
   color: var(--app-text) !important;
 }
 
-/* Sticky Top Header & Bottom Mobile Navigation */
+/* Fixed Flex Top Header & Bottom Mobile Navigation */
 :root[data-theme-mode="light"] header.sticky,
 :root[data-theme-mode="custom"] header.sticky,
+:root[data-theme-mode="light"] header.app-header-safe,
+:root[data-theme-mode="custom"] header.app-header-safe,
 :root[data-theme-mode="light"] nav.fixed,
-:root[data-theme-mode="custom"] nav.fixed {
+:root[data-theme-mode="custom"] nav.fixed,
+:root[data-theme-mode="light"] nav.app-bottom-safe,
+:root[data-theme-mode="custom"] nav.app-bottom-safe {
   background-color: var(--app-surface-bg) !important;
   border-color: var(--app-border) !important;
 }
@@ -206,7 +219,9 @@
 }
 
 :root[data-theme-mode="custom"] nav.fixed button.text-emerald-400,
-:root[data-theme-mode="custom"] nav.fixed button.text-cyan-400 {
+:root[data-theme-mode="custom"] nav.fixed button.text-cyan-400,
+:root[data-theme-mode="custom"] nav.app-bottom-safe button.text-emerald-400,
+:root[data-theme-mode="custom"] nav.app-bottom-safe button.text-cyan-400 {
   color: var(--app-accent) !important;
 }
 
@@ -232,8 +247,68 @@
   background: #64748b;
 }
 
+.app-shell-container {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  width: 100%;
+  max-width: 100vw;
+  overflow: hidden;
+}
+
+.app-header-safe {
+  flex-shrink: 0;
+  padding-top: max(env(safe-area-inset-top, 0px), 12px);
+}
+
+.app-scroll-area {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+}
+
+.app-bottom-safe {
+  flex-shrink: 0;
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), 8px);
+}
+
+.modal-scroll-safe {
+  max-height: 90dvh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.pt-safe {
+  padding-top: max(env(safe-area-inset-top, 0px), 12px);
+}
+
+.px-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+.px-safe-page {
+  padding-left: max(0.75rem, env(safe-area-inset-left, 0px));
+  padding-right: max(0.75rem, env(safe-area-inset-right, 0px));
+}
+
+@media (min-width: 640px) {
+  .px-safe-page {
+    padding-left: max(1.5rem, env(safe-area-inset-left, 0px));
+    padding-right: max(1.5rem, env(safe-area-inset-right, 0px));
+  }
+}
+
 .pb-safe {
-  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
+}
+
+.pt-safe-drawer {
+  padding-top: max(env(safe-area-inset-top, 0px), 12px);
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), 8px);
 }
 
 @media print {
@@ -243,7 +318,13 @@
     display: none !important;
   }
   body,
-  html {
+  html,
+  #root,
+  .app-shell-container,
+  .app-scroll-area {
+    height: auto !important;
+    max-width: none !important;
+    overflow: visible !important;
     background: #ffffff !important;
     color: #0f172a !important;
   }

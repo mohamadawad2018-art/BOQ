@@ -10,17 +10,45 @@ if (!fs.existsSync(androidDir)) {
 }
 
 let appId = 'com.mohamadawad.boq';
-const capConfigPath = path.join(rootDir, 'capacitor.config.json');
-if (fs.existsSync(capConfigPath)) {
+let statusBarBgColor = '#0B1622';
+let statusBarStyle = 'DARK';
+
+const capConfigJsonPath = path.join(rootDir, 'capacitor.config.json');
+const capConfigTsPath = path.join(rootDir, 'capacitor.config.ts');
+
+if (fs.existsSync(capConfigJsonPath)) {
   try {
-    const cfg = JSON.parse(fs.readFileSync(capConfigPath, 'utf8'));
+    const cfg = JSON.parse(fs.readFileSync(capConfigJsonPath, 'utf8'));
     if (cfg && typeof cfg.appId === 'string' && cfg.appId.trim()) {
       appId = cfg.appId.trim();
     }
+    const sb = cfg?.plugins?.StatusBar;
+    if (sb && typeof sb.backgroundColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(sb.backgroundColor.trim())) {
+      statusBarBgColor = sb.backgroundColor.trim();
+    } else if (typeof cfg?.backgroundColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(cfg.backgroundColor.trim())) {
+      statusBarBgColor = cfg.backgroundColor.trim();
+    }
+    if (sb && typeof sb.style === 'string' && sb.style.trim()) {
+      statusBarStyle = sb.style.trim().toUpperCase();
+    }
   } catch {
-    // keep default appId
+    // keep defaults
+  }
+} else if (fs.existsSync(capConfigTsPath)) {
+  try {
+    const rawTs = fs.readFileSync(capConfigTsPath, 'utf8');
+    const appIdMatch = rawTs.match(/appId\s*:\s*['"]([^'"]+)['"]/);
+    if (appIdMatch?.[1]?.trim()) appId = appIdMatch[1].trim();
+    const bgMatch = rawTs.match(/backgroundColor\s*:\s*['"](#[0-9a-fA-F]{6})['"]/);
+    if (bgMatch?.[1]) statusBarBgColor = bgMatch[1];
+    const styleMatch = rawTs.match(/style\s*:\s*['"](DARK|LIGHT)['"]/i);
+    if (styleMatch?.[1]) statusBarStyle = styleMatch[1].toUpperCase();
+  } catch {
+    // keep defaults
   }
 }
+
+const useLightStatusIcons = statusBarStyle === 'LIGHT';
 
 // ---------------------------------------------------------------------------
 // 1. Update AndroidManifest.xml with Downloads/Storage permissions & <queries>
@@ -93,8 +121,25 @@ if (!manifest.includes('androidx.core.content.FileProvider')) {
   manifest = manifest.replace('</application>', `${providerBlock}\n    </application>`);
 }
 
+if (!manifest.includes('boq-open-with-intent')) {
+  const openWithIntentFilter = `            <!-- boq-open-with-intent -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>`;
+  const activityCloseRegex = /(<activity\b[\s\S]*?)(<\/activity>)/;
+  if (activityCloseRegex.test(manifest)) {
+    manifest = manifest.replace(activityCloseRegex, `$1${openWithIntentFilter}\n        $2`);
+  }
+}
+
 fs.writeFileSync(manifestPath, manifest, 'utf8');
-console.log('Updated AndroidManifest.xml with storage permissions and Excel queries.');
+console.log('Updated AndroidManifest.xml with storage permissions, Excel queries, and BOQ Open With intent-filter.');
 
 // ---------------------------------------------------------------------------
 // 2. Ensure comprehensive res/xml/file_paths.xml for FileProvider
@@ -134,6 +179,7 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
@@ -141,6 +187,9 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.util.Base64;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
 import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
@@ -149,9 +198,16 @@ import androidx.annotation.NonNull;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -159,6 +215,8 @@ import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
     private static final int REQ_STORAGE_PERMISSION = 9421;
+    private static final int SYSTEM_BAR_COLOR = Color.parseColor("${statusBarBgColor}");
+    private static final boolean USE_LIGHT_STATUS_BAR_ICONS = ${useLightStatusIcons ? 'true' : 'false'};
     private byte[] pendingBytes = null;
     private String pendingFilename = null;
     private String pendingMimeType = null;
@@ -166,9 +224,11 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        configureSystemBars();
 
         WebView webView = getBridge() != null ? getBridge().getWebView() : null;
         if (webView != null) {
+            webView.setBackgroundColor(SYSTEM_BAR_COLOR);
             webView.addJavascriptInterface(new BoqDownloadBridge(), "BOQAndroidNative");
             webView.setDownloadListener(new DownloadListener() {
                 @Override
@@ -184,6 +244,57 @@ public class MainActivity extends BridgeActivity {
                     }
                 }
             });
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            applySystemBarAppearance();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applySystemBarAppearance() {
+        Window window = getWindow();
+        if (window == null) return;
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
+        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
+        window.setStatusBarColor(SYSTEM_BAR_COLOR);
+        window.setNavigationBarColor(SYSTEM_BAR_COLOR);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.setNavigationBarContrastEnforced(false);
+        }
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, window.getDecorView());
+        if (controller != null) {
+            controller.setAppearanceLightStatusBars(USE_LIGHT_STATUS_BAR_ICONS);
+            controller.setAppearanceLightNavigationBars(USE_LIGHT_STATUS_BAR_ICONS);
+        }
+    }
+
+    private void configureSystemBars() {
+        Window window = getWindow();
+        if (window == null) return;
+
+        WindowCompat.setDecorFitsSystemWindows(window, true);
+        applySystemBarAppearance();
+
+        View contentView = findViewById(android.R.id.content);
+        if (contentView != null) {
+            contentView.setBackgroundColor(SYSTEM_BAR_COLOR);
+            ViewCompat.setOnApplyWindowInsetsListener(contentView, (view, windowInsets) -> {
+                Insets bars = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+                );
+                Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+                int bottomPadding = Math.max(bars.bottom, ime.bottom);
+                view.setPadding(bars.left, bars.top, bars.right, bottomPadding);
+                view.setBackgroundColor(SYSTEM_BAR_COLOR);
+                return WindowInsetsCompat.CONSUMED;
+            });
+            ViewCompat.requestApplyInsets(contentView);
         }
     }
 
@@ -478,6 +589,51 @@ public class MainActivity extends BridgeActivity {
                 return "{\\"ok\\":false,\\"error\\":\\"" + String.valueOf(e.getMessage()).replace("\\"", "'") + "\\"}";
             }
         }
+
+        @JavascriptInterface
+        public String readContentUri(String uriString) {
+            JSONObject res = new JSONObject();
+            try {
+                if (uriString == null || uriString.trim().isEmpty()) {
+                    res.put("ok", false);
+                    res.put("error", "مسار الملف فارغ");
+                    return res.toString();
+                }
+                Uri uri = Uri.parse(uriString.trim());
+                try (InputStream is = getContentResolver().openInputStream(uri)) {
+                    if (is == null) {
+                        res.put("ok", false);
+                        res.put("error", "تعذر فتح محتوى الملف");
+                        return res.toString();
+                    }
+                    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                    byte[] chunk = new byte[16384];
+                    int total = 0;
+                    int maxBytes = 50 * 1024 * 1024;
+                    int nRead;
+                    while ((nRead = is.read(chunk, 0, chunk.length)) != -1) {
+                        total += nRead;
+                        if (total > maxBytes) {
+                            res.put("ok", false);
+                            res.put("error", "حجم الملف أكبر من الحد المسموح (50 ميجابايت)");
+                            return res.toString();
+                        }
+                        buffer.write(chunk, 0, nRead);
+                    }
+                    String text = new String(buffer.toByteArray(), StandardCharsets.UTF_8);
+                    res.put("ok", true);
+                    res.put("text", text);
+                    return res.toString();
+                }
+            } catch (Exception e) {
+                try {
+                    res.put("ok", false);
+                    res.put("error", String.valueOf(e.getMessage()));
+                } catch (Exception ignored) {
+                }
+                return res.toString();
+            }
+        }
     }
 }
 `;
@@ -530,3 +686,68 @@ if (fs.existsSync(androidIconsSrcDir)) {
   console.log('Configured Android launcher icons (mipmap-* & adaptive #0A311E background).');
 }
 
+// ---------------------------------------------------------------------------
+// 5. Configure res/values/styles.xml for native dark status bar (#0B1622)
+//    so the launch frame and WebView never overlap system bars
+// ---------------------------------------------------------------------------
+const stylesValuesDir = path.join(resDir, 'values');
+fs.mkdirSync(stylesValuesDir, { recursive: true });
+const stylesXmlPath = path.join(stylesValuesDir, 'styles.xml');
+
+const styleItemsToEnsure = [
+  { name: 'android:statusBarColor', value: statusBarBgColor },
+  { name: 'android:navigationBarColor', value: statusBarBgColor },
+  { name: 'android:windowBackground', value: statusBarBgColor },
+  { name: 'android:windowLightStatusBar', value: useLightStatusIcons ? 'true' : 'false' },
+  { name: 'android:windowDrawsSystemBarBackgrounds', value: 'true' },
+  { name: 'android:windowTranslucentStatus', value: 'false' },
+  { name: 'android:windowTranslucentNavigation', value: 'false' },
+];
+
+if (fs.existsSync(stylesXmlPath)) {
+  let stylesXml = fs.readFileSync(stylesXmlPath, 'utf8');
+  const styleBlockRegex = /(<style[^>]*name="(?:AppTheme\.NoActionBar|AppTheme\.NoActionBarLaunch|AppTheme)"[^>]*>)([\s\S]*?)(<\/style>)/g;
+  let patchedAny = false;
+
+  stylesXml = stylesXml.replace(styleBlockRegex, (_full, openTag, body, closeTag) => {
+    patchedAny = true;
+    let nextBody = body;
+    for (const item of styleItemsToEnsure) {
+      const escapedName = item.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const itemRegex = new RegExp(`<item\\s+name="${escapedName}"[^>]*>[\\s\\S]*?<\\/item>`);
+      const newItem = `<item name="${item.name}">${item.value}</item>`;
+      if (itemRegex.test(nextBody)) {
+        nextBody = nextBody.replace(itemRegex, newItem);
+      } else {
+        nextBody = `${nextBody.replace(/\s*$/, '')}\n        ${newItem}\n    `;
+      }
+    }
+    return `${openTag}${nextBody}${closeTag}`;
+  });
+
+  if (patchedAny) {
+    fs.writeFileSync(stylesXmlPath, stylesXml, 'utf8');
+    console.log(`Updated res/values/styles.xml with statusBarColor=${statusBarBgColor}.`);
+  } else {
+    console.log('Skipped styles.xml patching (no AppTheme style blocks matched).');
+  }
+} else {
+  const fallbackStylesXml = `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
+        <item name="android:background">@null</item>
+        <item name="android:statusBarColor">${statusBarBgColor}</item>
+        <item name="android:navigationBarColor">${statusBarBgColor}</item>
+        <item name="android:windowBackground">${statusBarBgColor}</item>
+        <item name="android:windowLightStatusBar">${useLightStatusIcons ? 'true' : 'false'}</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:windowTranslucentStatus">false</item>
+        <item name="android:windowTranslucentNavigation">false</item>
+    </style>
+</resources>
+`;
+  fs.writeFileSync(stylesXmlPath, fallbackStylesXml, 'utf8');
+  console.log(`Created res/values/styles.xml with statusBarColor=${statusBarBgColor}.`);
+}

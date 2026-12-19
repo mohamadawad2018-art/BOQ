@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { DraftingCompass, X } from 'lucide-react';
+import { DraftingCompass, FileUp, FolderPlus, X } from 'lucide-react';
 import type { ResumableMainTab } from '../services/sessionResumeService';
 
 interface HomeLauncherViewProps {
@@ -7,6 +7,8 @@ interface HomeLauncherViewProps {
   onOpenCalculator: () => void;
   onOpenTrash: () => void;
   onExportExcel: () => void;
+  onCreateNewProject: () => void;
+  onImportProject: () => void;
 }
 
 interface LauncherCardConfig {
@@ -57,6 +59,8 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   onOpenCalculator,
   onOpenTrash,
   onExportExcel,
+  onCreateNewProject,
+  onImportProject,
 }) => {
   const [holdingCardId, setHoldingCardId] = useState<string | null>(null);
   const [holdFillActive, setHoldFillActive] = useState<boolean>(false);
@@ -250,8 +254,28 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
 
   return (
     <section className="space-y-4">
-      <div className="px-1 text-center">
+      <div className="px-1 text-center space-y-3">
         <h1 className="text-base sm:text-lg font-bold text-slate-100">الأقسام الرئيسية</h1>
+
+        <div className="flex flex-wrap items-center justify-center gap-2.5">
+          <button
+            type="button"
+            onClick={onCreateNewProject}
+            className="inline-flex flex-1 sm:flex-none min-w-[155px] items-center justify-center gap-2 min-h-[46px] rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 text-xs sm:text-sm font-bold text-white shadow-[0_0_20px_-8px_rgba(16,185,129,0.65)] transition-colors whitespace-nowrap"
+          >
+            <FolderPlus className="h-4 w-4 shrink-0" />
+            <span>إنشاء مشروع جديد</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onImportProject}
+            className="inline-flex flex-1 sm:flex-none min-w-[155px] items-center justify-center gap-2 min-h-[46px] rounded-xl border border-cyan-500/45 bg-cyan-500/12 hover:bg-cyan-500/20 px-4 text-xs sm:text-sm font-bold text-cyan-200 transition-colors whitespace-nowrap"
+          >
+            <FileUp className="h-4 w-4 shrink-0" />
+            <span>استيراد مشروع</span>
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
@@ -315,7 +339,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
             role="dialog"
             aria-modal="true"
             aria-label={infoCard.title}
-            className="w-full max-w-sm rounded-2xl border border-slate-800 bg-[#111827] p-5 shadow-2xl space-y-4"
+            className="modal-scroll-safe w-full max-w-sm rounded-2xl border border-slate-800 bg-[#111827] p-5 shadow-2xl space-y-4"
           >
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">

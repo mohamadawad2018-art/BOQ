@@ -18,6 +18,34 @@ if (
   });
 }
 
+// Configure native Capacitor StatusBar defensively if present (prevents overlap with top header)
+if (typeof window !== 'undefined') {
+  try {
+    const cap = (
+      window as unknown as {
+        Capacitor?: {
+          isNativePlatform?: () => boolean;
+          Plugins?: {
+            StatusBar?: {
+              setOverlaysWebView?: (opts: { overlay: boolean }) => Promise<void> | void;
+              setStyle?: (opts: { style: string }) => Promise<void> | void;
+              setBackgroundColor?: (opts: { color: string }) => Promise<void> | void;
+            };
+          };
+        };
+      }
+    ).Capacitor;
+    const statusBar = cap?.Plugins?.StatusBar;
+    if (cap?.isNativePlatform?.() && statusBar) {
+      Promise.resolve(statusBar.setOverlaysWebView?.({ overlay: false })).catch(() => {});
+      Promise.resolve(statusBar.setStyle?.({ style: 'DARK' })).catch(() => {});
+      Promise.resolve(statusBar.setBackgroundColor?.({ color: '#0B1622' })).catch(() => {});
+    }
+  } catch {
+    // Native insets in MainActivity.java act as fallback when plugin is absent
+  }
+}
+
 const isHttpProtocol =
   typeof window !== 'undefined' &&
   (window.location.protocol === 'http:' || window.location.protocol === 'https:');

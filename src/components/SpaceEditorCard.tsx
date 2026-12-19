@@ -198,13 +198,24 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
         raf2 = window.requestAnimationFrame(() => {
           const el = cardRef.current;
           if (el) {
-            const headerEl = document.querySelector('header');
-            const headerH = headerEl ? headerEl.getBoundingClientRect().height : 72;
-            const targetTop = Math.max(
-              0,
-              el.getBoundingClientRect().top + window.scrollY - headerH - 12
-            );
-            window.scrollTo({ top: targetTop, behavior: 'smooth' });
+            const scrollContainer = el.closest('.app-scroll-area') as HTMLElement | null;
+            if (scrollContainer) {
+              const containerRect = scrollContainer.getBoundingClientRect();
+              const elRect = el.getBoundingClientRect();
+              const targetTop = Math.max(
+                0,
+                elRect.top - containerRect.top + scrollContainer.scrollTop - 12
+              );
+              scrollContainer.scrollTo({ top: targetTop, behavior: 'smooth' });
+            } else {
+              const headerEl = document.querySelector('header');
+              const headerH = headerEl ? headerEl.getBoundingClientRect().height : 72;
+              const targetTop = Math.max(
+                0,
+                el.getBoundingClientRect().top + window.scrollY - headerH - 12
+              );
+              window.scrollTo({ top: targetTop, behavior: 'smooth' });
+            }
           }
           onAutoScrollDoneRef.current?.();
         });

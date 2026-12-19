@@ -100,7 +100,7 @@ export const MobileDownloadModal: React.FC<MobileDownloadModalProps> = ({
       aria-modal="true"
       aria-labelledby="mobile-download-title"
     >
-      <div className="w-full max-w-md rounded-2xl bg-[#111827] border border-emerald-500/40 shadow-2xl overflow-hidden">
+      <div className="modal-scroll-safe w-full max-w-md rounded-2xl bg-[#111827] border border-emerald-500/40 shadow-2xl">
         <div className="flex items-center justify-between gap-3 border-b border-slate-800 px-4 py-3.5">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-400">

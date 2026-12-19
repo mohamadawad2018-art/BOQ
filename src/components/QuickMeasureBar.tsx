@@ -229,11 +229,21 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
           window.requestAnimationFrame(() => {
             const el = document.getElementById(`qm-saved-${existing.id}`);
             if (el) {
-              const headerH = document.querySelector('header')?.getBoundingClientRect().height ?? 72;
-              window.scrollTo({
-                top: Math.max(0, el.getBoundingClientRect().top + window.scrollY - headerH - 12),
-                behavior: 'smooth',
-              });
+              const scrollContainer = el.closest('.app-scroll-area') as HTMLElement | null;
+              if (scrollContainer) {
+                const containerRect = scrollContainer.getBoundingClientRect();
+                const elRect = el.getBoundingClientRect();
+                scrollContainer.scrollTo({
+                  top: Math.max(0, elRect.top - containerRect.top + scrollContainer.scrollTop - 12),
+                  behavior: 'smooth',
+                });
+              } else {
+                const headerH = document.querySelector('header')?.getBoundingClientRect().height ?? 72;
+                window.scrollTo({
+                  top: Math.max(0, el.getBoundingClientRect().top + window.scrollY - headerH - 12),
+                  behavior: 'smooth',
+                });
+              }
             }
           });
         }, 40);
@@ -1683,15 +1693,28 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
                               window.requestAnimationFrame(() => {
                                 const el = document.getElementById(`qm-saved-${item.id}`);
                                 if (el) {
-                                  const headerH =
-                                    document.querySelector('header')?.getBoundingClientRect().height ?? 72;
-                                  window.scrollTo({
-                                    top: Math.max(
-                                      0,
-                                      el.getBoundingClientRect().top + window.scrollY - headerH - 12
-                                    ),
-                                    behavior: 'smooth',
-                                  });
+                                  const scrollContainer = el.closest('.app-scroll-area') as HTMLElement | null;
+                                  if (scrollContainer) {
+                                    const containerRect = scrollContainer.getBoundingClientRect();
+                                    const elRect = el.getBoundingClientRect();
+                                    scrollContainer.scrollTo({
+                                      top: Math.max(
+                                        0,
+                                        elRect.top - containerRect.top + scrollContainer.scrollTop - 12
+                                      ),
+                                      behavior: 'smooth',
+                                    });
+                                  } else {
+                                    const headerH =
+                                      document.querySelector('header')?.getBoundingClientRect().height ?? 72;
+                                    window.scrollTo({
+                                      top: Math.max(
+                                        0,
+                                        el.getBoundingClientRect().top + window.scrollY - headerH - 12
+                                      ),
+                                      behavior: 'smooth',
+                                    });
+                                  }
                                 }
                               });
                             }, 40);

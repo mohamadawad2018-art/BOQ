@@ -58,7 +58,7 @@ export const ResetProjectModal: React.FC<ResetProjectModalProps> = ({
       <div
         role="dialog"
         aria-modal="true"
-        className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl bg-[#111827] border-t sm:border border-slate-700/80 p-5 sm:p-6 shadow-2xl space-y-5"
+        className="modal-scroll-safe w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl bg-[#111827] border-t sm:border border-slate-700/80 p-5 sm:p-6 shadow-2xl space-y-5"
       >
         {confirmWipe ? (
           /* Step 2: Confirmation Screen for Option 2 (Wipe Without Saving) */

@@ -1609,7 +1609,7 @@ export const CadQuantitiesDrawer: React.FC<CadQuantitiesDrawerProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="flex h-full w-full max-w-md flex-col border-r border-emerald-500/40 bg-[#111827] shadow-2xl"
+        className="flex h-full w-full max-w-md flex-col border-r border-emerald-500/40 bg-[#111827] shadow-2xl pt-safe-drawer"
       >
         <div className="flex items-center justify-between border-b border-slate-800 p-4">
           <div className="min-w-0">

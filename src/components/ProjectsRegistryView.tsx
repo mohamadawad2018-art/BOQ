@@ -4,9 +4,11 @@ import {
   Copy,
   Edit3,
   FileSpreadsheet,
+  FileUp,
   FolderOpen,
   RotateCcw,
   Search,
+  Share2,
   Trash2,
 } from 'lucide-react';
 import { MasterPriceRegistry, Project } from '../types/boq';
@@ -25,6 +27,8 @@ interface ProjectsRegistryViewProps {
   priceRegistry?: MasterPriceRegistry;
   onOpenProject: (projectId: string) => void;
   onExportProjectExcel: (project: Project) => void;
+  onShareProject: (project: Project) => void;
+  onImportProject: () => void;
   onCloneProject: (project: Project) => void;
   onDeleteProject: (project: Project) => void;
   onOpenResetModal: () => void;
@@ -38,6 +42,8 @@ export const ProjectsRegistryView: React.FC<ProjectsRegistryViewProps> = ({
   priceRegistry,
   onOpenProject,
   onExportProjectExcel,
+  onShareProject,
+  onImportProject,
   onCloneProject,
   onDeleteProject,
   onOpenResetModal,
@@ -109,14 +115,25 @@ export const ProjectsRegistryView: React.FC<ProjectsRegistryViewProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenResetModal}
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs sm:text-sm font-bold text-white transition-colors whitespace-nowrap"
-          >
-            <RotateCcw className="h-4 w-4" />
-            <span>حفظ الحالي وتصفير لمشروع جديد</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <button
+              type="button"
+              onClick={onImportProject}
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-xl border border-cyan-500/45 bg-cyan-500/12 hover:bg-cyan-500/20 text-xs sm:text-sm font-bold text-cyan-200 transition-colors whitespace-nowrap"
+            >
+              <FileUp className="h-4 w-4" />
+              <span>استيراد مشروع</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenResetModal}
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs sm:text-sm font-bold text-white transition-colors whitespace-nowrap"
+            >
+              <RotateCcw className="h-4 w-4" />
+              <span>حفظ الحالي وتصفير لمشروع جديد</span>
+            </button>
+          </div>
         </div>
 
         {/* Search + Filter Controls */}
@@ -297,7 +314,17 @@ export const ProjectsRegistryView: React.FC<ProjectsRegistryViewProps> = ({
                       <span>{isCurrent ? 'متابعة التعديل' : 'فتح وتعديل المشروع'}</span>
                     </button>
 
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onShareProject(project)}
+                        title="مشاركة المشروع كملف BOQ"
+                        className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-2.5 rounded-xl border border-emerald-500/40 bg-emerald-500/12 text-xs font-semibold text-emerald-300 hover:border-emerald-400/65 hover:bg-emerald-500/20 transition-colors whitespace-nowrap"
+                      >
+                        <Share2 className="h-4 w-4 shrink-0" />
+                        <span>مشاركة</span>
+                      </button>
+
                       <button
                         type="button"
                         onClick={() => onExportProjectExcel(project)}

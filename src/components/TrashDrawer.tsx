@@ -26,7 +26,7 @@ export const TrashDrawer: React.FC<TrashDrawerProps> = ({
       <div
         role="dialog"
         aria-modal="true"
-        className="flex h-full w-full max-w-md flex-col bg-[#111827] border-r border-slate-800 shadow-2xl"
+        className="flex h-full w-full max-w-md flex-col bg-[#111827] border-r border-slate-800 shadow-2xl pt-safe-drawer"
       >
         <div className="flex items-center justify-between gap-3 border-b border-slate-800 px-5 py-4">
           <div>
