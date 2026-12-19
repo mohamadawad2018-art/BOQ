@@ -18,6 +18,7 @@ import {
   Home,
   KeyRound,
   Lock,
+  LogOut,
   Moon,
   MoreVertical,
   Palette,
@@ -205,6 +206,7 @@ export default function App() {
     existingProject: null,
     error: null,
   });
+  const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
 
   const isOwner = unlockedSession?.mode === 'owner';
 
@@ -227,7 +229,63 @@ export default function App() {
   const isOwnerRef = useRef(isOwner);
   isOwnerRef.current = isOwner;
   const tabHistoryRef = useRef<ActiveTab[]>([]);
-  const historyDepthRef = useRef<number>(0);
+  const lastBackPressAtRef = useRef<number>(0);
+  const showToastRef = useRef<(text: string, undoTrashItem?: TrashItem) => void>(() => {});
+  const acknowledgeUpdateGuideRef = useRef<() => void>(() => {});
+  const closeTopOverlayRef = useRef<() => boolean>(() => false);
+  closeTopOverlayRef.current = () => {
+    if (exitConfirmOpen) {
+      setExitConfirmOpen(false);
+      return true;
+    }
+    if (projectImportModal.open) {
+      pendingImportPhotosRef.current = undefined;
+      setProjectImportModal({ open: false, project: null, existingProject: null, error: null });
+      return true;
+    }
+    if (mobileDownloadPayload) {
+      setMobileDownloadPayload(null);
+      return true;
+    }
+    if (confirmState?.open) {
+      setConfirmState(null);
+      return true;
+    }
+    if (calculatorOpen) {
+      setCalculatorOpen(false);
+      return true;
+    }
+    if (trashOpen) {
+      setTrashOpen(false);
+      return true;
+    }
+    if (resetModalOpen) {
+      setResetModalOpen(false);
+      return true;
+    }
+    if (themeModalOpen) {
+      setThemeModalOpen(false);
+      return true;
+    }
+    if (profileModalOpen) {
+      setProfileModalOpen(false);
+      return true;
+    }
+    if (ownerLoginOpen) {
+      setOwnerLoginOpen(false);
+      return true;
+    }
+    if (updateGuideModal.open) {
+      acknowledgeUpdateGuideRef.current();
+      return true;
+    }
+    if (headerMenuOpen) {
+      setHeaderMenuOpen(false);
+      setThemesMenuOpen(false);
+      return true;
+    }
+    return false;
+  };
   const projectInfoExpandedRef = useRef(projectInfoExpanded);
   projectInfoExpandedRef.current = projectInfoExpanded;
   const toolsExpandedRef = useRef(toolsExpanded);
@@ -244,7 +302,19 @@ export default function App() {
     }
   }, []);
 
+  const ensureBackGuardHistory = useCallback(() => {
+    try {
+      const state = window.history.state as { boqGuard?: boolean } | null;
+      if (!state?.boqGuard) {
+        window.history.pushState({ boqGuard: true }, '');
+      }
+    } catch {
+      // Ignore history API restrictions in embedded/file contexts
+    }
+  }, []);
+
   const navigateToTab = (nextTab: ActiveTab) => {
+    lastBackPressAtRef.current = 0;
     const current = activeTabRef.current;
     if (nextTab === current) {
       scrollMainToTop('smooth');
@@ -257,16 +327,8 @@ export default function App() {
       if (stack[stack.length - 1] !== current) {
         stack.push(current);
       }
-      try {
-        historyDepthRef.current += 1;
-        window.history.pushState(
-          { boqTab: nextTab, boqDepth: historyDepthRef.current },
-          ''
-        );
-      } catch {
-        // Ignore history API restrictions in embedded/file contexts
-      }
     }
+    ensureBackGuardHistory();
     setActiveTab(nextTab);
     scrollMainToTop('smooth');
   };
@@ -286,31 +348,87 @@ export default function App() {
   };
 
   const handleGoBack = () => {
+    lastBackPressAtRef.current = 0;
     if (activeTabRef.current === 'home') return;
     setHeaderMenuOpen(false);
     setThemesMenuOpen(false);
-    const currentHistoryState = window.history.state as { boqTab?: string } | null;
-    if (historyDepthRef.current > 0 && currentHistoryState?.boqTab) {
-      historyDepthRef.current = Math.max(0, historyDepthRef.current - 1);
-      window.history.back();
+    performBackStep();
+  };
+
+  const handleSystemBack = () => {
+    // 1. Always close the top-most open modal/drawer/menu before navigating away
+    if (closeTopOverlayRef.current()) {
+      lastBackPressAtRef.current = 0;
       return;
     }
-    performBackStep();
+
+    // 2. If inside any sub-screen, step back exactly one screen in history
+    if (activeTabRef.current !== 'home') {
+      lastBackPressAtRef.current = 0;
+      performBackStep();
+      return;
+    }
+
+    // 3. On the Home screen: first press warns, second press opens Exit Confirmation modal
+    const now = Date.now();
+    if (now - lastBackPressAtRef.current <= 2500) {
+      lastBackPressAtRef.current = 0;
+      setExitConfirmOpen(true);
+    } else {
+      lastBackPressAtRef.current = now;
+      showToastRef.current('اضغط رجوع مرة أخرى لمغادرة التطبيق');
+    }
+  };
+
+  const handleConfirmExitApp = () => {
+    setExitConfirmOpen(false);
+    lastBackPressAtRef.current = 0;
+    if (Capacitor.isNativePlatform()) {
+      void CapacitorApp.exitApp().catch(() => {
+        // Ignore if platform rejects exit
+      });
+      return;
+    }
+    try {
+      window.close();
+    } catch {
+      // ignore
+    }
+    showToastRef.current('يمكنك إغلاق نافذة التطبيق الآن');
   };
 
   const handleGoBackRef = useRef(handleGoBack);
   handleGoBackRef.current = handleGoBack;
-  const performBackStepRef = useRef(performBackStep);
-  performBackStepRef.current = performBackStep;
+  const handleSystemBackRef = useRef(handleSystemBack);
+  handleSystemBackRef.current = handleSystemBack;
 
-  // Enable returning from any section via browser/phone Back button or inward swipe from screen edge
+  // Intercept Android hardware back button, browser/WebView Back (popstate), and inward edge swipe
   useEffect(() => {
+    ensureBackGuardHistory();
+
     const onPopState = () => {
-      if (activeTabRef.current !== 'home') {
-        historyDepthRef.current = Math.max(0, historyDepthRef.current - 1);
-        performBackStepRef.current();
-      }
+      // Always re-push guard sentinel immediately so subsequent back presses stay inside the app
+      ensureBackGuardHistory();
+      handleSystemBackRef.current();
     };
+
+    let disposed = false;
+    let removeNativeBack: (() => Promise<void>) | null = null;
+    if (Capacitor.isNativePlatform()) {
+      void CapacitorApp.addListener('backButton', () => {
+        handleSystemBackRef.current();
+      })
+        .then((listener) => {
+          if (disposed) {
+            void listener.remove();
+          } else {
+            removeNativeBack = () => listener.remove();
+          }
+        })
+        .catch(() => {
+          // Ignore listener registration errors
+        });
+    }
 
     let swipeStartX = 0;
     let swipeStartY = 0;
@@ -379,12 +497,16 @@ export default function App() {
     window.addEventListener('touchend', onTouchEnd, { passive: true });
     window.addEventListener('touchcancel', onTouchCancel, { passive: true });
     return () => {
+      disposed = true;
+      if (removeNativeBack) {
+        void removeNativeBack();
+      }
       window.removeEventListener('popstate', onPopState);
       window.removeEventListener('touchstart', onTouchStart);
       window.removeEventListener('touchend', onTouchEnd);
       window.removeEventListener('touchcancel', onTouchCancel);
     };
-  }, []);
+  }, [ensureBackGuardHistory]);
 
   useEffect(() => {
     savePersistedUnlockSession(unlockedSession);
@@ -583,6 +705,7 @@ export default function App() {
       setToast(null);
     }, 5000);
   }, []);
+  showToastRef.current = showToast;
 
   const activeProject: Project =
     workspace.projects.find((p) => p.id === workspace.activeProjectId) || workspace.projects[0];
@@ -1686,6 +1809,7 @@ export default function App() {
       // ignore storage errors
     }
   };
+  acknowledgeUpdateGuideRef.current = acknowledgeUpdateGuide;
 
   // Show First-Time Guide on baseline launch, or Update Guide whenever a newer version/sequence opens
   useEffect(() => {
@@ -1767,6 +1891,61 @@ export default function App() {
           onClose={() => setOwnerLoginOpen(false)}
           onSuccess={handleOwnerLoginSuccess}
         />
+        {toast && (
+          <div className="fixed bottom-6 right-4 left-4 sm:left-auto z-50 flex items-center justify-between gap-3 rounded-xl bg-[#111827] border border-emerald-500/40 px-4 py-3 text-xs font-medium text-slate-100 shadow-2xl">
+            <span>{toast.text}</span>
+          </div>
+        )}
+        {exitConfirmOpen && (
+          <div
+            className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setExitConfirmOpen(false);
+                lastBackPressAtRef.current = 0;
+              }
+            }}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="تأكيد مغادرة التطبيق"
+              className="modal-scroll-safe w-full max-w-sm rounded-2xl border border-slate-700/90 bg-[#111827] p-5 shadow-2xl space-y-4"
+            >
+              <div className="flex items-start gap-3">
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-rose-500/40 bg-rose-500/15 text-rose-300">
+                  <LogOut className="h-5 w-5" />
+                </span>
+                <div className="space-y-1">
+                  <h2 className="text-base font-bold text-slate-100">تأكيد مغادرة التطبيق</h2>
+                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                    أنت على وشك مغادرة تطبيق BOQ. جميع بياناتك محفوظة تلقائياً على جهازك — هل تريد المتابعة؟
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleConfirmExitApp}
+                  className="inline-flex flex-1 items-center justify-center gap-2 min-h-[46px] rounded-xl bg-rose-600 hover:bg-rose-500 px-4 text-sm font-bold text-white transition-colors"
+                >
+                  <LogOut className="h-4 w-4" />
+                  <span>تأكيد الخروج</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExitConfirmOpen(false);
+                    lastBackPressAtRef.current = 0;
+                  }}
+                  className="inline-flex flex-1 items-center justify-center min-h-[46px] rounded-xl border border-slate-700 bg-[#0b0f19] px-4 text-sm font-semibold text-slate-200 hover:bg-slate-800 transition-colors"
+                >
+                  التراجع
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -1825,22 +2004,22 @@ export default function App() {
                 />
               </button>
 
-              {/* Left side (RTL end): Quick Measure shortcut + Three-Dots Menu */}
+              {/* Left side (RTL end): Projects Registry shortcut + Three-Dots Menu */}
               <div ref={headerMenuRef} className="relative justify-self-end shrink-0 flex items-center gap-1.5">
-                {activeTab !== 'quick_measure' && (
+                {activeTab !== 'registry' && (
                   <button
                     type="button"
-                    onClick={() => navigateToTab('quick_measure')}
-                    aria-label="القياس الحر"
-                    title="القياس الحر"
+                    onClick={() => navigateToTab('registry')}
+                    aria-label="سجل المشاريع"
+                    title="سجل المشاريع"
                     className="inline-flex h-11 items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/12 px-2.5 text-xs font-bold text-cyan-200 hover:bg-cyan-500/20 transition-colors whitespace-nowrap shrink-0"
                   >
                     <img
-                      src="./quick-measure-logo.png"
-                      alt="القياس الحر"
+                      src="./registry-logo.png"
+                      alt="سجل المشاريع"
                       className="h-4 w-4 object-contain"
                     />
-                    <span className="hidden sm:inline">القياس الحر</span>
+                    <span className="hidden sm:inline">سجل المشاريع</span>
                   </button>
                 )}
                 <button
@@ -2163,23 +2342,21 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => navigateToTab('quick_measure')}
+            onClick={() => navigateToTab('registry')}
             className={`inline-flex items-center gap-1.5 py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-              activeTab === 'quick_measure'
+              activeTab === 'registry'
                 ? 'border-emerald-400 text-emerald-300 font-bold'
                 : 'border-transparent text-slate-400 hover:text-slate-100'
             }`}
           >
             <img
-              src="./quick-measure-logo.png"
-              alt="القياس الحر"
+              src="./registry-logo.png"
+              alt="سجل المشاريع"
               className="h-4 w-4 object-contain"
             />
             <span>
-              القياس الحر
-              {(activeProject.quickMeasureItems?.length || 0) > 0
-                ? ` (${activeProject.quickMeasureItems?.length})`
-                : ''}
+              سجل المشاريع
+              {workspace.projects.length > 0 ? ` (${workspace.projects.length})` : ''}
             </span>
           </button>
           <button
@@ -2800,23 +2977,21 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => navigateToTab('quick_measure')}
+              onClick={() => navigateToTab('registry')}
               className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-1 transition-colors ${
-                activeTab === 'quick_measure'
+                activeTab === 'registry'
                   ? 'bg-emerald-500/12 text-emerald-400'
                   : 'text-slate-400'
               }`}
             >
               <img
-                src="./quick-measure-logo.png"
-                alt="القياس الحر"
+                src="./registry-logo.png"
+                alt="سجل المشاريع"
                 className="h-5 w-5 object-contain"
               />
               <span className="text-[10px] font-semibold truncate max-w-full">
-                القياس الحر
-                {(activeProject.quickMeasureItems?.length || 0) > 0
-                  ? ` (${activeProject.quickMeasureItems?.length})`
-                  : ''}
+                المشاريع
+                {workspace.projects.length > 0 ? ` (${workspace.projects.length})` : ''}
               </span>
             </button>
 
@@ -2953,6 +3128,61 @@ export default function App() {
         onImportAsNew={() => void handleConfirmImportProjectAsNew()}
         onReplaceExisting={() => void handleConfirmReplaceExistingProject()}
       />
+
+      {/* Exit App Confirmation Modal (shown after double-pressing Back on Home) */}
+      {exitConfirmOpen && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setExitConfirmOpen(false);
+              lastBackPressAtRef.current = 0;
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="تأكيد مغادرة التطبيق"
+            className="modal-scroll-safe w-full max-w-sm rounded-2xl border border-slate-700/90 bg-[#111827] p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-rose-500/40 bg-rose-500/15 text-rose-300">
+                <LogOut className="h-5 w-5" />
+              </span>
+              <div className="space-y-1">
+                <h2 className="text-base font-bold text-slate-100">
+                  تأكيد مغادرة التطبيق
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                  أنت على وشك مغادرة تطبيق BOQ. جميع بياناتك محفوظة تلقائياً على جهازك — هل تريد المتابعة؟
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+              <button
+                type="button"
+                onClick={handleConfirmExitApp}
+                className="inline-flex flex-1 items-center justify-center gap-2 min-h-[46px] rounded-xl bg-rose-600 hover:bg-rose-500 px-4 text-sm font-bold text-white transition-colors"
+              >
+                <LogOut className="h-4 w-4" />
+                <span>تأكيد الخروج</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setExitConfirmOpen(false);
+                  lastBackPressAtRef.current = 0;
+                }}
+                className="inline-flex flex-1 items-center justify-center min-h-[46px] rounded-xl border border-slate-700 bg-[#0b0f19] px-4 text-sm font-semibold text-slate-200 hover:bg-slate-800 transition-colors"
+              >
+                التراجع
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Non-intrusive Offline Indicator */}
       <OfflineBanner />
