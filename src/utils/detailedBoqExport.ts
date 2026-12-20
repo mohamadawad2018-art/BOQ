@@ -58,6 +58,8 @@ const OPENING_HANDLED_KEYS = new Set([
   'windowsMaint',
   'windowsMaintIron',
   'ironGrilles',
+  'windowIronGrilles',
+  'windowIronGrillesMaint',
   'marbleSills',
 ]);
 
@@ -134,10 +136,40 @@ function buildSurveyItemNote(
           `فوق السقف المستعار (${mainPStr} م.ط × ${formatNum(m.aboveCeilingHeightM)} م) = ${formatNum(m.aboveCeilingPlasterNet * mult)} م²`
         );
       }
-      if (space.plasterRepairEnabled && (space.plasterRepairPercent || space.plasterRepairArea)) {
-        parts.push(
-          `إصلاح طينة${space.plasterRepairPercent ? ` ${space.plasterRepairPercent}%` : ''}`
-        );
+      if (space.plasterRepairEnabled) {
+        if (Array.isArray(space.plasterRepairEntries) && space.plasterRepairEntries.length > 0) {
+          const repairParts = space.plasterRepairEntries
+            .map((e, i) => {
+              const pctArea =
+                calc.singleNetWallArea * (Math.min(100, Math.max(0, safeNum(e.percent))) / 100);
+              const dimsArea = safeNum(e.length) * safeNum(e.height);
+              const rArea =
+                e.mode === 'percent'
+                  ? pctArea
+                  : e.mode === 'dims'
+                  ? dimsArea
+                  : e.mode === 'both'
+                  ? pctArea + dimsArea
+                  : safeNum(e.directArea);
+              if (rArea <= 0) return '';
+              const desc =
+                e.mode === 'percent'
+                  ? `${formatNum(safeNum(e.percent))}% = ${formatNum(rArea * mult)} م²`
+                  : e.mode === 'dims'
+                  ? `${formatNum(safeNum(e.length))}×${formatNum(safeNum(e.height))} = ${formatNum(rArea * mult)} م²`
+                  : e.mode === 'both'
+                  ? `${formatNum(safeNum(e.percent))}% (${formatNum(pctArea * mult)} م²) + ${formatNum(safeNum(e.length))}×${formatNum(safeNum(e.height))} (${formatNum(dimsArea * mult)} م²) = ${formatNum(rArea * mult)} م²`
+                  : `${formatNum(rArea * mult)} م²`;
+              const nt = (e.note || '').trim() ? ` (${(e.note || '').trim()})` : '';
+              return `إصلاح رقم ${i + 1}: ${desc}${nt}`;
+            })
+            .filter(Boolean);
+          if (repairParts.length > 0) parts.push(repairParts.join(' + '));
+        } else if (space.plasterRepairPercent || space.plasterRepairArea) {
+          parts.push(
+            `إصلاح طينة${space.plasterRepairPercent ? ` ${space.plasterRepairPercent}%` : ''}`
+          );
+        }
       }
       const detail = parts.length > 0 ? parts.join(' | ') : `مساحة ${areaStr} م²`;
       return `قصارة (${spaceName})${ceilDropNote}: ${detail}${multText} = ${formatNum(qty)} م²${userNote}`;
@@ -186,10 +218,38 @@ function buildSurveyItemNote(
   if (boqKey === 'wallPaint' || boqKey === 'plaster') {
     const ded = calc.singleOpeningsArea > 0 ? ` مع خصم تنزيلات فتحات ${formatNum(calc.singleOpeningsArea * mult)} م²` : '';
     if (boqKey === 'plaster') {
-      const repairText =
-        space.plasterRepairEnabled && (space.plasterRepairPercent || space.plasterRepairArea)
-          ? ` (إصلاح طينة${space.plasterRepairPercent ? ` ${space.plasterRepairPercent}%` : ''})`
-          : '';
+      let repairText = '';
+      if (space.plasterRepairEnabled) {
+        if (Array.isArray(space.plasterRepairEntries) && space.plasterRepairEntries.length > 0) {
+          const rList = space.plasterRepairEntries
+            .map((e, i) => {
+              const pctArea =
+                calc.singleNetWallArea * (Math.min(100, Math.max(0, safeNum(e.percent))) / 100);
+              const dimsArea = safeNum(e.length) * safeNum(e.height);
+              const rArea =
+                e.mode === 'percent'
+                  ? pctArea
+                  : e.mode === 'dims'
+                  ? dimsArea
+                  : e.mode === 'both'
+                  ? pctArea + dimsArea
+                  : safeNum(e.directArea);
+              if (rArea <= 0) return '';
+              const nt = (e.note || '').trim() ? ` ${e.note!.trim()}` : '';
+              return e.mode === 'percent'
+                ? `إصلاح رقم ${i + 1}: ${formatNum(safeNum(e.percent))}%${nt}`
+                : e.mode === 'dims'
+                ? `إصلاح رقم ${i + 1}: ${formatNum(safeNum(e.length))}×${formatNum(safeNum(e.height))}م${nt}`
+                : e.mode === 'both'
+                ? `إصلاح رقم ${i + 1}: ${formatNum(safeNum(e.percent))}% + ${formatNum(safeNum(e.length))}×${formatNum(safeNum(e.height))}م${nt}`
+                : `إصلاح رقم ${i + 1}: ${formatNum(rArea)}م²${nt}`;
+            })
+            .filter(Boolean);
+          if (rList.length > 0) repairText = ` (${rList.join(' + ')})`;
+        } else if (space.plasterRepairPercent || space.plasterRepairArea) {
+          repairText = ` (إصلاح طينة${space.plasterRepairPercent ? ` ${space.plasterRepairPercent}%` : ''})`;
+        }
+      }
       return `تم حساب المساحة الإجمالية لفراغ (${spaceName}) 2×(${l}+${w})×${h}${multText}${ded}${repairText} = ${formatNum(qty)} م²${userNote}`;
     }
     return `تم حساب المساحة الإجمالية لفراغ (${spaceName}) 2×(${l}+${w})×${h}${multText}${ded} = ${formatNum(qty)} م²${userNote}`;
@@ -364,6 +424,14 @@ export function buildDetailedBOQGroups(project: Project): DetailedItemGroup[] {
               break;
           }
 
+          const doorNote = (d.note || '').trim();
+          const doorNoteSuffix = [
+            doorNote ? `ملاحظة الباب: ${doorNote}` : '',
+            sp.note.trim() ? sp.note.trim() : '',
+          ]
+            .filter(Boolean)
+            .join(' | ');
+
           if (key && qty > 0) {
             const meta = colMetaMap.get(key)!;
             const grp = ensureGroup(key, meta.label, meta.unit, 'basic');
@@ -372,7 +440,7 @@ export function buildDetailedBOQGroups(project: Project): DetailedItemGroup[] {
               itemAndDims: `${meta.label} — ${spaceLoc} (${formatNum(w)}×${formatNum(h)}م)`,
               count: totalCount,
               qty,
-              notes: sp.note.trim() ? `${autoNote} | ${sp.note.trim()}` : autoNote,
+              notes: doorNoteSuffix ? `${autoNote} | ${doorNoteSuffix}` : autoNote,
             });
           }
 
@@ -380,20 +448,75 @@ export function buildDetailedBOQGroups(project: Project): DetailedItemGroup[] {
             const grilleQty = round2(area * 16);
             const meta = colMetaMap.get('ironGrilles')!;
             const grp = ensureGroup('ironGrilles', meta.label, meta.unit, 'basic');
+            const gNote = `تم الحساب بالأبعاد (${formatNum(w)} × ${formatNum(h)} × ${formatNum(totalCount)}) وعلى مبدأ كل 1 م² يساوي 16 كغ = ${formatNum(grilleQty)} كغ`;
             grp.subRows.push({
               floorLabel: surveyFloorLabel,
               itemAndDims: `حماية باب — ${spaceLoc} (${formatNum(w)}×${formatNum(h)}م)`,
               count: totalCount,
               qty: grilleQty,
-              notes: `تم الحساب بالأبعاد (${formatNum(w)} × ${formatNum(h)} × ${formatNum(totalCount)}) وعلى مبدأ كل 1 م² يساوي 16 كغ = ${formatNum(grilleQty)} كغ`,
+              notes: doorNote ? `${gNote} | ملاحظة الباب: ${doorNote}` : gNote,
             });
           }
         }
 
-        // 2b. Windows sub-rows
+        // 2b. Windows & Standalone Window Iron Grilles sub-rows
         for (const win of sp.windows) {
           const w = safeNum(win.width);
           const h = safeNum(win.height);
+          const winNote = (win.note || '').trim();
+          const winNoteSuffix = [
+            winNote ? `ملاحظة الشباك: ${winNote}` : '',
+            sp.note.trim() ? sp.note.trim() : '',
+          ]
+            .filter(Boolean)
+            .join(' | ');
+
+          if (win.type === 'iron_grille') {
+            const isDirect = win.ironGrilleAreaM2 !== undefined;
+            const totalCount = isDirect ? Math.max(1, safeNum(win.count) || 1) * mult : safeNum(win.count) * mult;
+            const grilleAreaSingle = isDirect ? safeNum(win.ironGrilleAreaM2) : w * h * safeNum(win.count);
+            if (grilleAreaSingle <= 0) continue;
+            const grilleQty = round2(grilleAreaSingle * 16 * mult);
+            const meta = colMetaMap.get('windowIronGrilles')!;
+            const grp = ensureGroup('windowIronGrilles', meta.label, meta.unit, 'basic');
+            const gNote = isDirect
+              ? `مساحة الحماية (${formatNum(grilleAreaSingle)} م²${mult > 1 ? ` × ${formatNum(mult)}` : ''}) × 16 كغ/م² = ${formatNum(grilleQty)} كغ`
+              : `تم الحساب بالأبعاد (${formatNum(w)} × ${formatNum(h)} × ${formatNum(totalCount)}) × 16 كغ/م² = ${formatNum(grilleQty)} كغ`;
+            const noteText = [gNote, winNote ? `ملاحظة الحماية: ${winNote}` : '', sp.note.trim()]
+              .filter(Boolean)
+              .join(' | ');
+            grp.subRows.push({
+              floorLabel: surveyFloorLabel,
+              itemAndDims: isDirect
+                ? `حمايات حديد للنوافذ — ${spaceLoc} (${formatNum(grilleAreaSingle)} م²)`
+                : `حمايات حديد للنوافذ — ${spaceLoc} (${formatNum(w)}×${formatNum(h)}م)`,
+              count: isDirect ? mult : totalCount,
+              qty: grilleQty,
+              notes: noteText,
+            });
+            continue;
+          }
+
+          if (win.type === 'maint_iron_grille') {
+            const totalCount = safeNum(win.count) * mult;
+            const area = w * h * totalCount;
+            if (area <= 0) continue;
+            const meta = colMetaMap.get('windowIronGrillesMaint')!;
+            const grp = ensureGroup('windowIronGrillesMaint', meta.label, meta.unit, 'basic');
+            const gNote = `تم الحساب بالأبعاد (${formatNum(w)} × ${formatNum(h)} × ${formatNum(totalCount)}) = ${formatNum(round2(area))} م² (بدون ضرب بـ 16 كغ)`;
+            const noteText = [gNote, winNote ? `ملاحظة الصيانة: ${winNote}` : '', sp.note.trim()]
+              .filter(Boolean)
+              .join(' | ');
+            grp.subRows.push({
+              floorLabel: surveyFloorLabel,
+              itemAndDims: `صيانة حمايات حديد — ${spaceLoc} (${formatNum(w)}×${formatNum(h)}م)`,
+              count: totalCount,
+              qty: round2(area),
+              notes: noteText,
+            });
+            continue;
+          }
+
           const totalCount = safeNum(win.count) * mult;
           if (totalCount <= 0) continue;
           const area = w * h * totalCount;
@@ -433,20 +556,35 @@ export function buildDetailedBOQGroups(project: Project): DetailedItemGroup[] {
               itemAndDims: `${meta.label} — ${spaceLoc} (${formatNum(w)}×${formatNum(h)}م)`,
               count: totalCount,
               qty,
-              notes: sp.note.trim() ? `${autoNote} | ${sp.note.trim()}` : autoNote,
+              notes: winNoteSuffix ? `${autoNote} | ${winNoteSuffix}` : autoNote,
             });
           }
 
-          if (win.hasIronGrille && area > 0) {
+          const standaloneGrilleArea =
+            win.type === 'aluminum' ? safeNum(win.ironGrilleAreaM2) : 0;
+          if (standaloneGrilleArea > 0) {
+            const grilleQty = round2(standaloneGrilleArea * 16 * mult);
+            const meta = colMetaMap.get('windowIronGrilles')!;
+            const grp = ensureGroup('windowIronGrilles', meta.label, meta.unit, 'basic');
+            const gNote = `مساحة الحماية (${formatNum(standaloneGrilleArea)} م²${mult > 1 ? ` × ${formatNum(mult)}` : ''}) × 16 كغ/م² = ${formatNum(grilleQty)} كغ`;
+            grp.subRows.push({
+              floorLabel: surveyFloorLabel,
+              itemAndDims: `حمايات حديد للنوافذ — ${spaceLoc} (${formatNum(standaloneGrilleArea)} م²)`,
+              count: totalCount,
+              qty: grilleQty,
+              notes: winNote ? `${gNote} | ملاحظة الشباك: ${winNote}` : gNote,
+            });
+          } else if (win.hasIronGrille && area > 0) {
             const grilleQty = round2(area * 16);
             const meta = colMetaMap.get('ironGrilles')!;
             const grp = ensureGroup('ironGrilles', meta.label, meta.unit, 'basic');
+            const gNote = `تم الحساب بالأبعاد (${formatNum(w)} × ${formatNum(h)} × ${formatNum(totalCount)}) وعلى مبدأ كل 1 م² يساوي 16 كغ = ${formatNum(grilleQty)} كغ`;
             grp.subRows.push({
               floorLabel: surveyFloorLabel,
               itemAndDims: `حماية شباك — ${spaceLoc} (${formatNum(w)}×${formatNum(h)}م)`,
               count: totalCount,
               qty: grilleQty,
-              notes: `تم الحساب بالأبعاد (${formatNum(w)} × ${formatNum(h)} × ${formatNum(totalCount)}) وعلى مبدأ كل 1 م² يساوي 16 كغ = ${formatNum(grilleQty)} كغ`,
+              notes: winNote ? `${gNote} | ملاحظة الشباك: ${winNote}` : gNote,
             });
           }
 
@@ -454,12 +592,13 @@ export function buildDetailedBOQGroups(project: Project): DetailedItemGroup[] {
             const sillQty = round2(2 * (w + h) * totalCount);
             const meta = colMetaMap.get('marbleSills')!;
             const grp = ensureGroup('marbleSills', meta.label, meta.unit, 'basic');
+            const sNote = `تم الحساب بالمحيط 2 × (${formatNum(w)} + ${formatNum(h)}) × ${formatNum(totalCount)} = ${formatNum(sillQty)} م.ط`;
             grp.subRows.push({
               floorLabel: surveyFloorLabel,
               itemAndDims: `ملبن رخام — ${spaceLoc} (${formatNum(w)}×${formatNum(h)}م)`,
               count: totalCount,
               qty: sillQty,
-              notes: `تم الحساب بالمحيط 2 × (${formatNum(w)} + ${formatNum(h)}) × ${formatNum(totalCount)} = ${formatNum(sillQty)} م.ط`,
+              notes: winNote ? `${sNote} | ملاحظة الشباك: ${winNote}` : sNote,
             });
           }
         }

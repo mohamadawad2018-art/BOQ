@@ -9,6 +9,7 @@ import {
   DoorEntry,
   MasterPriceRegistry,
   MasonryEntry,
+  PlasterRepairEntry,
   PrefabSupplySelection,
   Project,
   RoofWaterproofingType,
@@ -467,6 +468,7 @@ export const STANDARD_BOQ_COLUMNS: BOQColumnDef[] = [
   { key: 'marbleThresholds', label: 'براطيش رخام', unit: 'م.ط', category: 'الأبواب' },
   { key: 'wallPaint', label: 'دهان جدران', unit: 'م²', category: 'الجدران والأسقف' },
   { key: 'ceilingPaint', label: 'دهان أسقف', unit: 'م²', category: 'الجدران والأسقف' },
+  { key: 'ceilingPlaster', label: 'طينة أسقف', unit: 'م²', category: 'الجدران والأسقف' },
   { key: 'wallCeramic', label: 'سيراميك جدران', unit: 'م²', category: 'الجدران والأسقف' },
   { key: 'ceilingCeramic', label: 'سيراميك أسقف', unit: 'م²', category: 'الجدران والأسقف' },
   { key: 'ceilingTiles60', label: 'بلاطات 60*60', unit: 'م²', category: 'الجدران والأسقف' },
@@ -479,6 +481,8 @@ export const STANDARD_BOQ_COLUMNS: BOQColumnDef[] = [
   { key: 'windowsAluminum', label: 'نوافذ ألمنيوم', unit: 'م²', category: 'الشبابيك والحمايات' },
   { key: 'windowsIron', label: 'نوافذ حديد', unit: 'كغ', category: 'الشبابيك والحمايات' },
   { key: 'ironGrilles', label: 'حمايات حديد', unit: 'كغ', category: 'الشبابيك والحمايات' },
+  { key: 'windowIronGrilles', label: 'حمايات حديد للنوافذ', unit: 'كغ', category: 'الشبابيك والحمايات' },
+  { key: 'windowIronGrillesMaint', label: 'صيانة حمايات حديد', unit: 'م²', category: 'الشبابيك والحمايات' },
   { key: 'marbleSills', label: 'ملابن رخام', unit: 'م.ط', category: 'الشبابيك والحمايات' },
   { key: 'roofWaterproofing', label: 'عزل أسطح', unit: 'م²', category: 'أعمال الكتلة العامة' },
   { key: 'roofWpGravelRolls', label: 'رولات زفت مبحص', unit: 'م²', category: 'أعمال الكتلة العامة' },
@@ -579,11 +583,15 @@ export const WINDOW_TYPE_LABELS: Record<string, { label: string; unit: string }>
   iron: { label: 'نوافذ حديد (×16)', unit: 'كغ' },
   maint: { label: 'صيانة نوافذ ألمنيوم', unit: 'عدد' },
   maint_iron: { label: 'صيانة نوافذ حديد', unit: 'م²' },
+  iron_grille: { label: 'حمايات حديد للنوافذ (×16)', unit: 'كغ' },
+  maint_iron_grille: { label: 'صيانة حمايات حديد (م²)', unit: 'م²' },
 };
 
 export const CEILING_TYPE_LABELS: Record<string, string> = {
   none: 'بدون سقف',
   paint: 'دهان أسقف',
+  plaster: 'طينة أسقف',
+  plaster_and_paint: 'طينة ودهان أسقف',
   ceramic: 'سيراميك أسقف',
   tiles_60x60: 'بلاطات 60*60',
   gypsum: 'جبسن بورد',
@@ -604,6 +612,7 @@ export function createEmptyBOQ(): BOQQuantities {
     wallPaint: 0,
     wallCeramic: 0,
     ceilingPaint: 0,
+    ceilingPlaster: 0,
     ceilingCeramic: 0,
     ceilingTiles60: 0,
     ceilingGypsum: 0,
@@ -622,6 +631,8 @@ export function createEmptyBOQ(): BOQQuantities {
     windowsMaint: 0,
     windowsMaintIron: 0,
     ironGrilles: 0,
+    windowIronGrilles: 0,
+    windowIronGrillesMaint: 0,
     marbleSills: 0,
     block20: 0,
     block15: 0,
@@ -707,12 +718,65 @@ export function createId(prefix = 'id'): string {
 
 export function createEmptyMasonry(): MasonryEntry {
   return {
+    id: createId('mw'),
     mode: 'dims',
     directArea: 0,
     length: 0,
     height: 0,
     targetFinish: 'plaster',
+    plasterEnabled: true,
   };
+}
+
+export function getMasonryWalls(
+  space: Space,
+  field: 'block20' | 'block15' | 'block10'
+): MasonryEntry[] {
+  const listKey =
+    field === 'block20' ? 'block20Walls' : field === 'block15' ? 'block15Walls' : 'block10Walls';
+  const list = space[listKey];
+  if (Array.isArray(list) && list.length > 0) {
+    return list;
+  }
+  return [space[field] || createEmptyMasonry()];
+}
+
+export function calcPlasterRepairEntryArea(
+  entry: PlasterRepairEntry,
+  singleNetWallArea: number
+): number {
+  const pctArea =
+    singleNetWallArea * (Math.min(100, Math.max(0, safeNum(entry.percent))) / 100);
+  const dimsArea = safeNum(entry.length) * safeNum(entry.height);
+  if (entry.mode === 'percent') return pctArea;
+  if (entry.mode === 'dims') return dimsArea;
+  if (entry.mode === 'both') return pctArea + dimsArea;
+  return safeNum(entry.directArea);
+}
+
+export function getEffectivePlasterRepairSingleArea(
+  space: Space,
+  singleNetWallArea: number
+): number {
+  if (!space.plasterRepairEnabled) return 0;
+  if (Array.isArray(space.plasterRepairEntries) && space.plasterRepairEntries.length > 0) {
+    let total = 0;
+    for (const e of space.plasterRepairEntries) {
+      total += calcPlasterRepairEntryArea(e, singleNetWallArea);
+    }
+    return total;
+  }
+  const mode = space.plasterRepairMode || 'percent';
+  const repairPct = Math.min(100, Math.max(0, safeNum(space.plasterRepairPercent)));
+  const repairManualArea = safeNum(space.plasterRepairArea);
+  let total = 0;
+  if (mode === 'percent' || mode === 'both') {
+    total += singleNetWallArea * (repairPct / 100);
+  }
+  if (mode === 'area' || mode === 'both') {
+    total += repairManualArea;
+  }
+  return total;
 }
 
 export function createEmptyDemolition(): DemolitionEntry {
@@ -1269,6 +1333,21 @@ export function calculateSpace(rawSpace: Space): SpaceCalculationResult {
     const h = safeNum(win.height);
     const n = safeNum(win.count);
     const area = w * h * n;
+
+    // Standalone main item: حمايات حديد للنوافذ (does NOT deduct wall area)
+    if (win.type === 'iron_grille') {
+      const grilleArea =
+        win.ironGrilleAreaM2 !== undefined ? safeNum(win.ironGrilleAreaM2) : area;
+      boq.windowIronGrilles += grilleArea * 16 * mult;
+      continue;
+    }
+
+    // Standalone main item: صيانة حمايات حديد (W * H * N ONLY — no ×16 kg, no wall deduction)
+    if (win.type === 'maint_iron_grille') {
+      boq.windowIronGrillesMaint += area * mult;
+      continue;
+    }
+
     singleWindowsArea += area;
 
     switch (win.type) {
@@ -1286,7 +1365,11 @@ export function calculateSpace(rawSpace: Space): SpaceCalculationResult {
         break;
     }
 
-    if (win.hasIronGrille) {
+    const legacyStandaloneGrilleArea =
+      win.type === 'aluminum' ? safeNum(win.ironGrilleAreaM2) : 0;
+    if (legacyStandaloneGrilleArea > 0) {
+      boq.windowIronGrilles += legacyStandaloneGrilleArea * 16 * mult;
+    } else if (win.hasIronGrille) {
       boq.ironGrilles += area * 16 * mult;
     }
     if (win.hasMarbleSill) {
@@ -1356,6 +1439,13 @@ export function calculateSpace(rawSpace: Space): SpaceCalculationResult {
     case 'paint':
       boq.ceilingPaint += singleCeilingArea * mult;
       break;
+    case 'plaster':
+      boq.ceilingPlaster += singleCeilingArea * mult;
+      break;
+    case 'plaster_and_paint':
+      boq.ceilingPlaster += singleCeilingArea * mult;
+      boq.ceilingPaint += singleCeilingArea * mult;
+      break;
     case 'ceramic':
       boq.ceilingCeramic += singleCeilingArea * mult;
       break;
@@ -1393,10 +1483,27 @@ export function calculateSpace(rawSpace: Space): SpaceCalculationResult {
   // 6. Sink
   boq.sink += safeNum(space.sinkLength) * mult;
 
-  // 7. Masonry & Automatic 2x Plaster / Ceramic Link
-  const b20 = calcMasonryArea(space.block20);
-  const b15 = calcMasonryArea(space.block15);
-  const b10 = calcMasonryArea(space.block10);
+  // 7. Masonry (supports multiple walls per thickness) & Automatic 2x Plaster / Ceramic Link
+  let b20 = 0;
+  let b15 = 0;
+  let b10 = 0;
+  let blockToPlaster = 0;
+  let blockToCeramic = 0;
+
+  for (const field of ['block20', 'block15', 'block10'] as const) {
+    const walls = getMasonryWalls(space, field);
+    for (const wall of walls) {
+      const wArea = calcMasonryArea(wall);
+      if (field === 'block20') b20 += wArea;
+      else if (field === 'block15') b15 += wArea;
+      else b10 += wArea;
+
+      if (wall.plasterEnabled !== false) {
+        if (wall.targetFinish === 'ceramic') blockToCeramic += wArea;
+        else blockToPlaster += wArea;
+      }
+    }
+  }
   const demo = calcMasonryArea(space.demolition);
 
   const subMasonry10 = metrics.isAreaPerimeter ? metrics.subMasonryAreaM2 : 0;
@@ -1405,18 +1512,6 @@ export function calculateSpace(rawSpace: Space): SpaceCalculationResult {
   boq.block15 += b15 * mult;
   boq.block10 += (b10 + subMasonry10) * mult;
   boq.demolition += demo * mult;
-
-  let blockToPlaster = 0;
-  let blockToCeramic = 0;
-
-  if (space.block20?.targetFinish === 'ceramic') blockToCeramic += b20;
-  else blockToPlaster += b20;
-
-  if (space.block15?.targetFinish === 'ceramic') blockToCeramic += b15;
-  else blockToPlaster += b15;
-
-  if (space.block10?.targetFinish === 'ceramic') blockToCeramic += b10;
-  else blockToPlaster += b10;
 
   // 8. Walls & Plaster
   const subAbovePaint = metrics.isAreaPerimeter ? metrics.subAboveNet : 0;
@@ -1434,18 +1529,7 @@ export function calculateSpace(rawSpace: Space): SpaceCalculationResult {
     metrics.isAreaPerimeter && metrics.plasterAboveFalseCeiling
       ? metrics.aboveCeilingPlasterNet
       : 0;
-  let plasterRepairSingle = 0;
-  if (space.plasterRepairEnabled) {
-    const mode = space.plasterRepairMode || 'percent';
-    const repairPct = Math.min(100, Math.max(0, safeNum(space.plasterRepairPercent)));
-    const repairManualArea = safeNum(space.plasterRepairArea);
-    if (mode === 'percent' || mode === 'both') {
-      plasterRepairSingle += singleNetWallArea * (repairPct / 100);
-    }
-    if (mode === 'area' || mode === 'both') {
-      plasterRepairSingle += repairManualArea;
-    }
-  }
+  const plasterRepairSingle = getEffectivePlasterRepairSingleArea(space, singleNetWallArea);
   const plasterExtra = safeNum(space.extraPlaster);
   boq.plaster +=
     (blockToPlaster * 2 +
@@ -1533,6 +1617,7 @@ export function calculateBlockGeneralWorks(block: Block): BlockGeneralWorksCalc 
     for (const sp of floor.spaces || []) {
       const mult = Math.max(1, Math.floor(safeNum(sp.multiplier)) || 1);
       for (const win of sp.windows || []) {
+        if (win.type === 'iron_grille' || win.type === 'maint_iron_grille') continue;
         exteriorOpeningsArea += safeNum(win.width) * safeNum(win.height) * safeNum(win.count) * mult;
       }
       for (const d of sp.doors || []) {
@@ -1885,6 +1970,7 @@ export function buildBlockWorksDescription(
   }
   if (boq.plaster > 0) works.push('طينة');
   if (boq.wallPaint > 0) works.push('دهان جدران');
+  if (boq.ceilingPlaster > 0) works.push('طينة أسقف');
   if (boq.ceilingPaint > 0) works.push('دهان أسقف');
 
   const doorSupplyTypes: string[] = [];
@@ -1914,6 +2000,8 @@ export function buildBlockWorksDescription(
   }
 
   if (boq.ironGrilles > 0) works.push('توريد حمايات');
+  if (boq.windowIronGrilles > 0) works.push('حمايات حديد للنوافذ');
+  if (boq.windowIronGrillesMaint > 0) works.push('صيانة حمايات حديد');
   if (boq.marbleSills > 0) works.push('ملابن رخام');
   if (boq.marbleThresholds > 0) works.push('براطيش رخام');
   if (boq.floorGrinding > 0) works.push('جلي أرضيات');

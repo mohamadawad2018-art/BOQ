@@ -414,12 +414,12 @@ export const PricingView: React.FC<PricingViewProps> = ({
               <table className="w-full text-right border-collapse">
                 <thead>
                   <tr className="border-b border-slate-800 bg-[#0b0f19]/80 text-xs font-semibold text-slate-400">
-                    <th className="py-3.5 px-4 w-12">م</th>
+                    <th className="py-3.5 px-4 w-12 min-w-[44px]">م</th>
                     <th className="py-3.5 px-4 min-w-[200px]">البند</th>
-                    <th className="py-3.5 px-4 w-20">الوحدة</th>
-                    <th className="py-3.5 px-4 w-32 text-left">الكمية الكلية</th>
-                    <th className="py-3.5 px-4 w-48">السعر الإفرادي</th>
-                    <th className="py-3.5 px-4 w-40 text-left text-emerald-400">القيمة الإجمالية</th>
+                    <th className="py-3.5 px-4 w-20 min-w-[68px]">الوحدة</th>
+                    <th className="py-3.5 px-4 w-32 min-w-[110px] text-left">الكمية الكلية</th>
+                    <th className="py-3.5 px-4 w-52 min-w-[185px]">السعر الإفرادي</th>
+                    <th className="py-3.5 px-4 w-44 min-w-[135px] text-left text-emerald-400">القيمة الإجمالية</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/70 text-sm">
@@ -454,7 +454,7 @@ export const PricingView: React.FC<PricingViewProps> = ({
                           <td className="py-3 px-4 text-left font-num font-semibold text-slate-200">
                             {formatNum(item.qty)}
                           </td>
-                          <td className="py-2.5 px-4">
+                          <td className="py-2.5 px-4 min-w-[185px]">
                             <TrackedPriceInput
                               value={unitPrice}
                               currency={projectCurrency}
@@ -473,8 +473,8 @@ export const PricingView: React.FC<PricingViewProps> = ({
                               }
                             />
                           </td>
-                          <td className="py-3 px-4 text-left font-num font-bold text-emerald-400">
-                            {lineTotal > 0 ? formatNum(lineTotal) : '—'}
+                          <td className="py-3 px-4 min-w-[135px] text-left font-num font-bold text-emerald-400 whitespace-nowrap">
+                            {lineTotal > 0 ? `${formatNum(lineTotal)} ${projectCurrency}` : '—'}
                           </td>
                         </tr>
                       );
@@ -580,10 +580,10 @@ export const PricingView: React.FC<PricingViewProps> = ({
               <table className="w-full text-right border-collapse">
                 <thead>
                   <tr className="border-b border-slate-800 bg-[#0b0f19]/80 text-xs font-semibold text-slate-400">
-                    <th className="py-3.5 px-4 w-12">م</th>
-                    <th className="py-3.5 px-4 min-w-[220px]">البند</th>
-                    <th className="py-3.5 px-4 w-24">الوحدة</th>
-                    <th className="py-3.5 px-4 w-52 text-cyan-300">السعر المرجعي المثبّت</th>
+                    <th className="py-3.5 px-4 w-12 min-w-[44px]">م</th>
+                    <th className="py-3.5 px-4 min-w-[200px]">البند</th>
+                    <th className="py-3.5 px-4 w-24 min-w-[68px]">الوحدة</th>
+                    <th className="py-3.5 px-4 w-56 min-w-[190px] text-cyan-300">السعر المرجعي المثبّت</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/70 text-sm">
@@ -597,7 +597,7 @@ export const PricingView: React.FC<PricingViewProps> = ({
                           <div className="text-[11px] text-slate-500">{item.category}</div>
                         </td>
                         <td className="py-3 px-4 text-xs text-slate-400">{item.unit}</td>
-                        <td className="py-2.5 px-4">
+                        <td className="py-2.5 px-4 min-w-[190px]">
                           <TrackedPriceInput
                             value={price}
                             currency={masterCurrency}

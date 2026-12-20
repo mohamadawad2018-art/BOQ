@@ -15,6 +15,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Shield,
   SlidersHorizontal,
   Trash2,
   Truck,
@@ -25,6 +26,7 @@ import {
   DoorEntry,
   DoorType,
   MasonryEntry,
+  PlasterRepairEntry,
   PrefabSupplySelection,
   Space,
   SpaceType,
@@ -39,6 +41,7 @@ import {
   calcAutoSkirtingLength,
   calcAutoStairSkirtingLength,
   calcMasonryArea,
+  calcPlasterRepairEntryArea,
   calculateSpace,
   calculateSpaceBefore,
   calculateSpaceCurrent,
@@ -49,6 +52,8 @@ import {
   DEFAULT_SUB_WALL_HEIGHT_M,
   DOOR_TYPE_LABELS,
   formatNum,
+  getEffectivePlasterRepairSingleArea,
+  getMasonryWalls,
   getPrefabSupplyOption,
   getRoomMetrics,
   getSpacePrefabSelections,
@@ -103,6 +108,8 @@ const SPACE_TYPE_LIST: SpaceType[] = [
 const CEILING_LIST: CeilingType[] = [
   'none',
   'paint',
+  'plaster',
+  'plaster_and_paint',
   'ceramic',
   'tiles_60x60',
   'gypsum',
@@ -164,9 +171,9 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
   }, [space.id, expanded, activeSection, sinkManuallyShown]);
 
   const hasMasonryData =
-    calcMasonryArea(space.block20) > 0 ||
-    calcMasonryArea(space.block15) > 0 ||
-    calcMasonryArea(space.block10) > 0 ||
+    getMasonryWalls(space, 'block20').some((w) => calcMasonryArea(w) > 0) ||
+    getMasonryWalls(space, 'block15').some((w) => calcMasonryArea(w) > 0) ||
+    getMasonryWalls(space, 'block10').some((w) => calcMasonryArea(w) > 0) ||
     calcMasonryArea(space.demolition) > 0 ||
     safeNum(space.extraPlaster) > 0 ||
     safeNum(space.subMasonryLengthM) > 0;
@@ -302,18 +309,41 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
       : autoStairSkirtingVal;
 
   const isPlasterRepairOn = Boolean(space.plasterRepairEnabled);
-  const plasterRepairMode = space.plasterRepairMode || 'percent';
-  const plasterRepairPct = Math.min(100, Math.max(0, safeNum(space.plasterRepairPercent)));
-  const plasterRepairManualArea = safeNum(space.plasterRepairArea);
-  const plasterRepairPercentTotal =
-    isPlasterRepairOn && (plasterRepairMode === 'percent' || plasterRepairMode === 'both')
-      ? calc.singleNetWallArea * (plasterRepairPct / 100) * mult
-      : 0;
-  const plasterRepairManualTotal =
-    isPlasterRepairOn && (plasterRepairMode === 'area' || plasterRepairMode === 'both')
-      ? plasterRepairManualArea * mult
-      : 0;
-  const plasterRepairGrandTotal = plasterRepairPercentTotal + plasterRepairManualTotal;
+  const plasterRepairEntries: PlasterRepairEntry[] =
+    Array.isArray(space.plasterRepairEntries) && space.plasterRepairEntries.length > 0
+      ? space.plasterRepairEntries
+      : (() => {
+          const legacyMode = space.plasterRepairMode || 'percent';
+          const out: PlasterRepairEntry[] = [];
+          if (legacyMode === 'percent' || legacyMode === 'both') {
+            out.push({
+              id: 'pr-legacy-pct',
+              mode: 'percent',
+              percent:
+                space.plasterRepairPercent === undefined
+                  ? 20
+                  : Math.min(100, Math.max(0, safeNum(space.plasterRepairPercent))),
+              length: 0,
+              height: 0,
+              directArea: 0,
+            });
+          }
+          if (legacyMode === 'area' || legacyMode === 'both') {
+            out.push({
+              id: 'pr-legacy-area',
+              mode: 'direct',
+              percent: 0,
+              length: 0,
+              height: 0,
+              directArea: safeNum(space.plasterRepairArea),
+            });
+          }
+          return out.length > 0
+            ? out
+            : [{ id: 'pr-init', mode: 'percent', percent: 20, length: 0, height: 0, directArea: 0 }];
+        })();
+  const plasterRepairGrandTotal =
+    getEffectivePlasterRepairSingleArea(space, calc.singleNetWallArea) * mult;
 
   const update = (patch: Partial<Space>) => {
     onChange({ ...space, ...patch });
@@ -718,6 +748,35 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
     setOpenWindowId(entry.id);
   };
 
+  const addIronGrille = () => {
+    const entry: WindowEntry = {
+      id: createId('ig'),
+      type: 'iron_grille',
+      width: 0,
+      height: 0,
+      count: 1,
+      hasIronGrille: false,
+      hasMarbleSill: false,
+      ironGrilleAreaM2: 0,
+    };
+    update({ windows: [...space.windows, entry] });
+    setOpenWindowId(entry.id);
+  };
+
+  const addMaintIronGrille = () => {
+    const entry: WindowEntry = {
+      id: createId('igm'),
+      type: 'maint_iron_grille',
+      width: 1.5,
+      height: 1.2,
+      count: 1,
+      hasIronGrille: false,
+      hasMarbleSill: false,
+    };
+    update({ windows: [...space.windows, entry] });
+    setOpenWindowId(entry.id);
+  };
+
   const updateWindow = (id: string, patch: Partial<WindowEntry>) => {
     update({ windows: space.windows.map((w) => (w.id === id ? { ...w, ...patch } : w)) });
   };
@@ -729,12 +788,324 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
     }
   };
 
-  // Masonry updater
-  const updateMasonry = (
+  // Multi-entry Plaster Repairs helpers
+  const savePlasterRepairs = (next: PlasterRepairEntry[]) => {
+    update({
+      plasterRepairEnabled: true,
+      plasterRepairEntries: next,
+    });
+  };
+  const addPlasterRepairEntry = (mode: PlasterRepairEntry['mode'] = 'dims') => {
+    const base =
+      Array.isArray(space.plasterRepairEntries) && space.plasterRepairEntries.length > 0
+        ? space.plasterRepairEntries
+        : plasterRepairEntries;
+    savePlasterRepairs([
+      {
+        id: createId('pr'),
+        mode,
+        percent: mode === 'percent' ? 20 : 0,
+        length: 0,
+        height: 0,
+        directArea: 0,
+      },
+      ...base,
+    ]);
+  };
+  const updatePlasterRepairEntry = (id: string, patch: Partial<PlasterRepairEntry>) => {
+    const base =
+      Array.isArray(space.plasterRepairEntries) && space.plasterRepairEntries.length > 0
+        ? space.plasterRepairEntries
+        : plasterRepairEntries;
+    savePlasterRepairs(base.map((e) => (e.id === id ? { ...e, ...patch } : e)));
+  };
+  const removePlasterRepairEntry = (id: string) => {
+    const base =
+      Array.isArray(space.plasterRepairEntries) && space.plasterRepairEntries.length > 0
+        ? space.plasterRepairEntries
+        : plasterRepairEntries;
+    const next = base.filter((e) => e.id !== id);
+    if (next.length === 0) {
+      update({
+        plasterRepairEnabled: false,
+        plasterRepairEntries: [],
+        plasterRepairPercent: 0,
+        plasterRepairArea: 0,
+      });
+    } else {
+      savePlasterRepairs(next);
+    }
+  };
+
+  const renderPlasterRepairsPanel = () => (
+    <div className="rounded-xl bg-amber-500/5 border border-amber-500/35 p-3.5 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="min-w-0">
+          <span className="text-xs font-bold text-amber-300 block">
+            إصلاحات طينة ({plasterRepairEntries.length}{' '}
+            {plasterRepairEntries.length === 1 ? 'إصلاح' : 'إصلاحات متعددة'})
+          </span>
+          <span className="text-[11px] text-slate-400">
+            مساحة جدران الفراغ الصافية:{' '}
+            <strong className="font-num text-slate-200">
+              {formatNum(calc.singleNetWallArea * mult)} م²
+            </strong>
+            {mult > 1 ? ` (${formatNum(calc.singleNetWallArea)} م² × ${mult})` : ''}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => addPlasterRepairEntry('both')}
+          className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg border border-amber-500/50 bg-amber-500/15 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 transition-colors whitespace-nowrap"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          <span>تفعيل تعدد: إضافة إصلاح رقم {plasterRepairEntries.length + 1}</span>
+        </button>
+      </div>
+
+      <div className="space-y-2.5">
+        {plasterRepairEntries.map((entry, idx) => {
+          const pctAreaSingle =
+            calc.singleNetWallArea * (Math.min(100, Math.max(0, safeNum(entry.percent))) / 100);
+          const dimsAreaSingle = safeNum(entry.length) * safeNum(entry.height);
+          const entrySingleArea = calcPlasterRepairEntryArea(entry, calc.singleNetWallArea);
+          const entryTotalArea = entrySingleArea * mult;
+          const showPercent = entry.mode === 'percent' || entry.mode === 'both';
+          const showDims = entry.mode === 'dims' || entry.mode === 'both';
+
+          const repairNum = plasterRepairEntries.length - idx;
+          const isNewest = plasterRepairEntries.length > 1 && idx === 0;
+          return (
+            <div
+              key={entry.id}
+              className={`rounded-xl bg-[#0b0f19]/90 border p-3 space-y-2.5 transition-colors ${
+                isNewest ? 'border-amber-400/60' : 'border-slate-800'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-num text-xs font-bold text-amber-300">
+                    إصلاح رقم {repairNum}
+                  </span>
+                  {isNewest && (
+                    <span className="text-[11px] font-semibold text-amber-200/90">· جديد</span>
+                  )}
+                  <div className="flex flex-wrap items-center gap-0.5 p-0.5 rounded-lg bg-[#111827] border border-slate-800">
+                    {(
+                      [
+                        { id: 'percent', label: 'نسبة %' },
+                        { id: 'dims', label: 'طول × عرض' },
+                        { id: 'both', label: 'الاثنين معاً' },
+                        { id: 'direct', label: 'مباشر م²' },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => updatePlasterRepairEntry(entry.id, { mode: m.id })}
+                        className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                          entry.mode === m.id
+                            ? 'bg-amber-500/20 text-amber-300'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="font-num text-xs font-bold text-amber-300">
+                    {formatNum(entryTotalArea)} م²
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => removePlasterRepairEntry(entry.id)}
+                    className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-800 text-slate-400 hover:border-rose-500/40 hover:text-rose-400 transition-colors"
+                    aria-label="حذف إصلاح الطينة"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {showPercent && (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-slate-400 ml-1">نسب سريعة:</span>
+                    {[10, 15, 20, 25, 30, 50, 75, 100].map((pct) => {
+                      const isPctActive = Math.abs(safeNum(entry.percent) - pct) < 0.01;
+                      return (
+                        <button
+                          key={pct}
+                          type="button"
+                          onClick={() => updatePlasterRepairEntry(entry.id, { percent: pct })}
+                          className={`font-num min-h-[30px] px-2 rounded-lg border text-[11px] font-bold transition-colors ${
+                            isPctActive
+                              ? 'bg-amber-500/20 border-amber-400/70 text-amber-200'
+                              : 'bg-[#111827] border-slate-800 text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {pct}%
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+                    <NumericInput
+                      label="نسبة إصلاح الطينة (% من مساحة الجدران)"
+                      value={safeNum(entry.percent)}
+                      onChange={(v) =>
+                        updatePlasterRepairEntry(entry.id, {
+                          percent: Math.min(100, Math.max(0, v)),
+                        })
+                      }
+                      unit="%"
+                      min={0}
+                    />
+                    <div className="min-h-[44px] rounded-xl bg-[#111827] border border-slate-800 px-3 flex items-center justify-between text-xs">
+                      <span className="text-slate-400">ناتج النسبة:</span>
+                      <span className="font-num font-bold text-amber-300">
+                        {formatNum(pctAreaSingle * mult)} م²
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {showDims && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
+                  <NumericInput
+                    label="طول الجدار / الإصلاح"
+                    value={safeNum(entry.length)}
+                    onChange={(v) => updatePlasterRepairEntry(entry.id, { length: Math.max(0, v) })}
+                    unit="م"
+                    accent="cyan"
+                  />
+                  <NumericInput
+                    label="عرض / ارتفاع الجدار"
+                    value={safeNum(entry.height)}
+                    onChange={(v) => updatePlasterRepairEntry(entry.id, { height: Math.max(0, v) })}
+                    unit="م"
+                    accent="cyan"
+                  />
+                  <div className="min-h-[44px] rounded-xl bg-[#111827] border border-slate-800 px-3 flex items-center justify-between text-xs">
+                    <span className="text-slate-400">ناتج الأبعاد:</span>
+                    <span className="font-num font-bold text-cyan-300">
+                      {formatNum(dimsAreaSingle * mult)} م²
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {entry.mode === 'direct' && (
+                <NumericInput
+                  label={
+                    mult > 1
+                      ? `المساحة للفراغ الواحد (×${mult})`
+                      : 'المساحة المباشرة (م²)'
+                  }
+                  value={safeNum(entry.directArea)}
+                  onChange={(v) =>
+                    updatePlasterRepairEntry(entry.id, { directArea: Math.max(0, v) })
+                  }
+                  unit="م²"
+                  accent="cyan"
+                />
+              )}
+
+              {entry.mode === 'both' && (
+                <div className="text-[11px] text-slate-300 rounded-lg bg-[#111827] border border-amber-500/25 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    نسبة ({formatNum(pctAreaSingle * mult)} م²) + طول×عرض (
+                    {formatNum(dimsAreaSingle * mult)} م²)
+                  </span>
+                  <strong className="font-num text-amber-300">
+                    = {formatNum(entryTotalArea)} م²
+                  </strong>
+                </div>
+              )}
+
+              <input
+                type="text"
+                value={entry.note || ''}
+                onChange={(e) => updatePlasterRepairEntry(entry.id, { note: e.target.value })}
+                placeholder="ملاحظة لهذا الإصلاح (اختياري)..."
+                className="w-full min-h-[38px] rounded-xl bg-[#111827] border border-slate-800 px-3 text-xs text-slate-100 placeholder:text-slate-600 outline-none focus:border-amber-400/60"
+              />
+            </div>
+          );
+        })}
+      </div>
+
+      <button
+        type="button"
+        onClick={() => addPlasterRepairEntry('both')}
+        className="w-full inline-flex items-center justify-center gap-1.5 min-h-[38px] rounded-xl border border-dashed border-amber-500/45 bg-amber-500/[0.04] hover:bg-amber-500/12 text-xs font-semibold text-amber-300 transition-colors"
+      >
+        <Plus className="h-3.5 w-3.5" />
+        <span>إضافة إصلاح طينة رقم {plasterRepairEntries.length + 1}</span>
+      </button>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#0b0f19]/90 border border-amber-500/25 px-3.5 py-2 text-xs">
+        <div className="text-slate-300">
+          مجموع إصلاحات الطينة ({plasterRepairEntries.length}):{' '}
+          <strong className="font-num text-amber-300">
+            {formatNum(plasterRepairGrandTotal)} م²
+          </strong>
+        </div>
+        <div className="text-[11px] text-slate-400">
+          إجمالي الطينة الكلي للفراغ:{' '}
+          <strong className="font-num text-emerald-400">
+            {formatNum(calc.boq.plaster)} م²
+          </strong>
+        </div>
+      </div>
+    </div>
+  );
+
+  // Multi-wall Masonry updaters (keeps legacy single block20/15/10 synced with wall #1)
+  const getWallsListKey = (field: 'block20' | 'block15' | 'block10') =>
+    field === 'block20' ? 'block20Walls' : field === 'block15' ? 'block15Walls' : 'block10Walls';
+
+  const commitMasonryWalls = (
     field: 'block20' | 'block15' | 'block10',
+    walls: MasonryEntry[]
+  ) => {
+    const safeList = walls.length > 0 ? walls : [createEmptyMasonry()];
+    const listKey = getWallsListKey(field);
+    update({
+      [listKey]: safeList,
+      [field]: safeList[0],
+    });
+  };
+
+  const addMasonryWall = (field: 'block20' | 'block15' | 'block10') => {
+    const current = getMasonryWalls(space, field);
+    commitMasonryWalls(field, [...current, createEmptyMasonry()]);
+  };
+
+  const updateMasonryWall = (
+    field: 'block20' | 'block15' | 'block10',
+    idx: number,
     patch: Partial<MasonryEntry>
   ) => {
-    update({ [field]: { ...(space[field] || createEmptyMasonry()), ...patch } });
+    const current = getMasonryWalls(space, field);
+    const next = current.map((w, i) => (i === idx ? { ...w, ...patch } : w));
+    commitMasonryWalls(field, next);
+  };
+
+  const removeMasonryWall = (field: 'block20' | 'block15' | 'block10', idx: number) => {
+    const current = getMasonryWalls(space, field);
+    if (current.length <= 1) {
+      commitMasonryWalls(field, [createEmptyMasonry()]);
+      return;
+    }
+    commitMasonryWalls(
+      field,
+      current.filter((_, i) => i !== idx)
+    );
   };
 
   // Non-zero summary items for quick verification strip
@@ -2810,14 +3181,14 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                         if (isPlasterRepairOn) {
                           update({ plasterRepairEnabled: false });
                         } else {
+                          const existing =
+                            Array.isArray(space.plasterRepairEntries) &&
+                            space.plasterRepairEntries.length > 0
+                              ? space.plasterRepairEntries
+                              : plasterRepairEntries;
                           update({
                             plasterRepairEnabled: true,
-                            plasterRepairMode: space.plasterRepairMode || 'percent',
-                            plasterRepairPercent:
-                              space.plasterRepairPercent === undefined
-                                ? 20
-                                : space.plasterRepairPercent,
-                            plasterRepairArea: space.plasterRepairArea ?? 0,
+                            plasterRepairEntries: existing,
                           });
                         }
                       }}
@@ -2887,7 +3258,13 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                                   hasFalseCeiling: true,
                                   ceilingDropM: space.ceilingDropM ?? DEFAULT_FALSE_CEILING_DROP_M,
                                 });
-                              } else if (ct === 'none' || ct === 'paint' || ct === 'ceramic') {
+                              } else if (
+                                ct === 'none' ||
+                                ct === 'paint' ||
+                                ct === 'plaster' ||
+                                ct === 'plaster_and_paint' ||
+                                ct === 'ceramic'
+                              ) {
                                 update({ ceilingType: ct, hasFalseCeiling: false });
                               } else {
                                 update({ ceilingType: ct });
@@ -2972,146 +3349,8 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                 </div>
               )}
 
-              {/* Plaster Repairs (إصلاحات طينة): % of wall area, manual m², or both */}
-              {isPlasterRepairOn && (
-                <div className="rounded-xl bg-amber-500/5 border border-amber-500/35 p-3.5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2.5">
-                    <div className="min-w-0">
-                      <span className="text-xs font-bold text-amber-300 block">
-                        إصلاحات طينة (تُضاف تلقائياً لبند الطينة)
-                      </span>
-                      <span className="text-[11px] text-slate-400">
-                        مساحة جدران الفراغ الصافية:{' '}
-                        <strong className="font-num text-slate-200">
-                          {formatNum(calc.singleNetWallArea * mult)} م²
-                        </strong>
-                        {mult > 1 ? ` (${formatNum(calc.singleNetWallArea)} م² × ${mult})` : ''}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#0b0f19] border border-slate-800">
-                      {(
-                        [
-                          { id: 'percent', label: 'نسبة %' },
-                          { id: 'area', label: 'متر مربع م²' },
-                          { id: 'both', label: 'الاثنين معاً' },
-                        ] as const
-                      ).map((m) => (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => update({ plasterRepairMode: m.id })}
-                          className={`min-h-[34px] px-2.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
-                            plasterRepairMode === m.id
-                              ? 'bg-amber-500/20 text-amber-300'
-                              : 'text-slate-400 hover:text-slate-200'
-                          }`}
-                        >
-                          {m.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {(plasterRepairMode === 'percent' || plasterRepairMode === 'both') && (
-                    <div className="space-y-2.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[11px] text-slate-400 ml-1">نسب سريعة:</span>
-                        {[10, 15, 20, 25, 30, 50, 75].map((pct) => {
-                          const isPctActive = Math.abs(plasterRepairPct - pct) < 0.01;
-                          return (
-                            <button
-                              key={pct}
-                              type="button"
-                              onClick={() => update({ plasterRepairPercent: pct })}
-                              className={`font-num min-h-[34px] px-2.5 rounded-lg border text-xs font-bold transition-colors ${
-                                isPctActive
-                                  ? 'bg-amber-500/20 border-amber-400/70 text-amber-200'
-                                  : 'bg-[#0b0f19] border-slate-800 text-slate-400 hover:text-slate-200'
-                              }`}
-                            >
-                              {pct}%
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  <div
-                    className={`grid grid-cols-1 ${
-                      plasterRepairMode === 'both' ? 'sm:grid-cols-2' : 'sm:grid-cols-2'
-                    } gap-3 items-end`}
-                  >
-                    {(plasterRepairMode === 'percent' || plasterRepairMode === 'both') && (
-                      <NumericInput
-                        label="نسبة إصلاح الطينة (% من مساحة الجدران)"
-                        value={plasterRepairPct}
-                        onChange={(v) =>
-                          update({ plasterRepairPercent: Math.min(100, Math.max(0, v)) })
-                        }
-                        unit="%"
-                        min={0}
-                      />
-                    )}
-
-                    {(plasterRepairMode === 'area' || plasterRepairMode === 'both') && (
-                      <NumericInput
-                        label={
-                          mult > 1
-                            ? `مساحة إصلاحات الطينة للفراغ الواحد (×${mult})`
-                            : 'مساحة إصلاحات الطينة (بالمتر المربع)'
-                        }
-                        value={plasterRepairManualArea}
-                        onChange={(v) => update({ plasterRepairArea: Math.max(0, v) })}
-                        unit="م²"
-                        min={0}
-                        accent="cyan"
-                      />
-                    )}
-
-                    {plasterRepairMode !== 'both' && (
-                      <div className="min-h-[44px] rounded-xl bg-[#0b0f19] border border-slate-800 px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
-                        <span className="text-slate-400">
-                          {plasterRepairMode === 'percent'
-                            ? `كمية الإصلاح (${formatNum(plasterRepairPct)}% من الجدران):`
-                            : 'كمية إصلاحات الطينة المحسوبة:'}
-                        </span>
-                        <span className="font-num text-sm font-bold text-amber-300 shrink-0">
-                          {formatNum(plasterRepairGrandTotal)} م²
-                        </span>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#0b0f19]/90 border border-amber-500/25 px-3.5 py-2 text-xs">
-                    <div className="text-slate-300">
-                      {plasterRepairMode === 'both' ? (
-                        <span>
-                          نسبة ({formatNum(plasterRepairPercentTotal)} م²) + يدوي (
-                          {formatNum(plasterRepairManualTotal)} م²) ={' '}
-                          <strong className="font-num text-amber-300">
-                            {formatNum(plasterRepairGrandTotal)} م²
-                          </strong>
-                        </span>
-                      ) : (
-                        <span>
-                          كمية إصلاحات الطينة المضافة:{' '}
-                          <strong className="font-num text-amber-300">
-                            {formatNum(plasterRepairGrandTotal)} م²
-                          </strong>
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[11px] text-slate-400">
-                      إجمالي الطينة الكلي للفراغ:{' '}
-                      <strong className="font-num text-emerald-400">
-                        {formatNum(calc.boq.plaster)} م²
-                      </strong>
-                    </div>
-                  </div>
-                </div>
-              )}
+              {/* Plaster Repairs (إصلاحات طينة): % of wall area, dims, both, direct, multi-entry */}
+              {isPlasterRepairOn && renderPlasterRepairsPanel()}
 
               {/* Skirting (نعلات) & Marble Thresholds (براطيش رخام) Editable Cards */}
               {(isSkirtingOn || isThresholdOn) && (
@@ -3361,6 +3600,12 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                           </button>
                         </div>
 
+                        {!isDoorOpen && (d.note || '').trim() && (
+                          <div className="border-t border-slate-800/60 px-3 py-1.5 text-[11px] text-amber-300/90 truncate">
+                            ملاحظة: {(d.note || '').trim()}
+                          </div>
+                        )}
+
                         {isDoorOpen && (
                           <div className="border-t border-slate-800/80 p-3 space-y-2.5">
                             <select
@@ -3465,6 +3710,20 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                               </button>
                             </div>
 
+                            {/* Door Individual Note */}
+                            <div className="space-y-1 pt-0.5">
+                              <label className="text-[11px] font-medium text-slate-400 block">
+                                ملاحظات الباب (اختياري)
+                              </label>
+                              <input
+                                type="text"
+                                value={d.note || ''}
+                                onChange={(e) => updateDoor(d.id, { note: e.target.value })}
+                                placeholder="مثال: باب رئيسي مع قفل، جهة الشرق، صيانة مفصلات..."
+                                className="w-full min-h-[40px] rounded-xl bg-[#111827] border border-slate-700/80 px-3 text-xs text-slate-100 placeholder:text-slate-600 outline-none focus:border-emerald-400/70"
+                              />
+                            </div>
+
                             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 pt-1">
                               <span>
                                 خصم جدران{isAreaPerimeter ? ` (${doorZone === 'sub' ? 'فرعي' : 'رئيسي'})` : ''}:{' '}
@@ -3501,37 +3760,64 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
               )}
             </div>
 
-            {/* Windows */}
+            {/* Windows & Standalone Window Iron Grilles */}
             <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Grid2x2 className="h-4 w-4 text-cyan-400" />
                   <h5 className="text-sm font-semibold text-slate-200">
-                    الشبابيك ({space.windows.length})
+                    الشبابيك وحمايات الحديد ({space.windows.length})
                   </h5>
                 </div>
-                <button
-                  type="button"
-                  onClick={addWindow}
-                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-xl border border-cyan-500/40 bg-cyan-500/10 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/20 transition-colors whitespace-nowrap"
-                >
-                  <Plus className="h-4 w-4" />
-                  <span>إضافة شباك</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={addWindow}
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-xl border border-cyan-500/40 bg-cyan-500/10 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/20 transition-colors whitespace-nowrap"
+                  >
+                    <Plus className="h-4 w-4" />
+                    <span>إضافة شباك</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={addIronGrille}
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-xl border border-amber-500/45 bg-amber-500/10 text-xs font-semibold text-amber-300 hover:bg-amber-500/20 transition-colors whitespace-nowrap"
+                  >
+                    <Shield className="h-3.5 w-3.5" />
+                    <span>إضافة حماية حديد</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={addMaintIronGrille}
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-xl border border-emerald-500/45 bg-emerald-500/10 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap"
+                  >
+                    <Shield className="h-3.5 w-3.5" />
+                    <span>صيانة حمايات حديد</span>
+                  </button>
+                </div>
               </div>
 
               {space.windows.length === 0 ? (
                 <p className="text-xs text-slate-500 py-2">
-                  لا توجد شبابيك مضافة — تشمل خيارات الحماية الحديد وملبن الرخام في نفس البطاقة.
+                  لا توجد شبابيك أو حمايات مضافة — يمكنك إضافة شباك، حماية حديد (×16 كغ)، أو صيانة حمايات حديد (م²).
                 </p>
               ) : (
                 <div className="space-y-2.5">
                   {space.windows.map((w, wIdx) => {
+                    const isGrilleItem = w.type === 'iron_grille';
+                    const isMaintGrilleItem = w.type === 'maint_iron_grille';
+                    const isNonOpeningGrille = isGrilleItem || isMaintGrilleItem;
+                    const isDirectGrilleArea = isGrilleItem && w.ironGrilleAreaM2 !== undefined;
                     const area = safeNum(w.width) * safeNum(w.height) * safeNum(w.count);
+                    const grilleItemArea = isDirectGrilleArea ? safeNum(w.ironGrilleAreaM2) : area;
                     const grilleKg = area * 16 * mult;
                     const marbleMl = 2 * (safeNum(w.width) + safeNum(w.height)) * safeNum(w.count) * mult;
                     const winOut =
-                      w.type === 'aluminum'
+                      isGrilleItem
+                        ? `${formatNum(grilleItemArea * 16 * mult)} كغ`
+                        : isMaintGrilleItem
+                        ? `${formatNum(area * mult)} م²`
+                        : w.type === 'aluminum'
                         ? `${formatNum(area * 1.3 * mult)} م²`
                         : w.type === 'iron'
                         ? `${formatNum(area * 16 * mult)} كغ`
@@ -3539,9 +3825,10 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                         ? `${formatNum(area * mult)} م²`
                         : `${formatNum(safeNum(w.count) * mult)} عدد`;
                     const isWindowOpen = openWindowId === w.id;
-                    const winMetric = isAreaPerimeter
-                      ? metrics.openingDetailByKey[`w:${w.id}`]
-                      : undefined;
+                    const winMetric =
+                      isAreaPerimeter && !isNonOpeningGrille
+                        ? metrics.openingDetailByKey[`w:${w.id}`]
+                        : undefined;
                     const winZone = winMetric?.zone ?? 'main';
                     const winDeduct = winMetric ? winMetric.zoneOverlapArea : area;
 
@@ -3549,7 +3836,11 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                       <div
                         key={w.id}
                         className={`rounded-xl bg-[#0b0f19]/80 border transition-colors ${
-                          isWindowOpen ? 'border-cyan-500/45' : 'border-slate-800'
+                          isWindowOpen
+                            ? isGrilleItem
+                              ? 'border-amber-500/45'
+                              : 'border-cyan-500/45'
+                            : 'border-slate-800'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2 px-3 py-2.5">
@@ -3559,20 +3850,36 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                             className="flex flex-1 min-w-0 items-center justify-between gap-2 text-right"
                           >
                             <div className="flex items-center gap-2 min-w-0">
-                              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#111827] border border-slate-800 text-cyan-400">
+                              <span
+                                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#111827] border border-slate-800 ${
+                                  isGrilleItem ? 'text-amber-400' : 'text-cyan-400'
+                                }`}
+                              >
                                 {isWindowOpen ? (
                                   <ChevronUp className="h-3.5 w-3.5" />
                                 ) : (
                                   <ChevronDown className="h-3.5 w-3.5" />
                                 )}
                               </span>
-                              <span className="font-num text-xs font-bold text-cyan-300 shrink-0">
-                                شباك {wIdx + 1}
+                              <span
+                                className={`font-num text-xs font-bold shrink-0 ${
+                                  isGrilleItem
+                                    ? 'text-amber-300'
+                                    : isMaintGrilleItem
+                                    ? 'text-emerald-300'
+                                    : 'text-cyan-300'
+                                }`}
+                              >
+                                {isGrilleItem
+                                  ? `حماية ${wIdx + 1}`
+                                  : isMaintGrilleItem
+                                  ? `صيانة حماية ${wIdx + 1}`
+                                  : `شباك ${wIdx + 1}`}
                               </span>
                               <span className="text-xs text-slate-300 truncate">
                                 {WINDOW_TYPE_LABELS[w.type].label}
                               </span>
-                              {isAreaPerimeter && (
+                              {isAreaPerimeter && !isNonOpeningGrille && (
                                 <span
                                   className={`text-[11px] shrink-0 ${
                                     winZone === 'sub' ? 'text-cyan-400' : 'text-slate-400'
@@ -3584,9 +3891,17 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                             </div>
                             <div className="flex items-center gap-2 shrink-0 text-xs">
                               <span className="hidden sm:inline font-num text-slate-400">
-                                {formatNum(w.width)}×{formatNum(w.height)}م ×{formatNum(w.count)}
+                                {isGrilleItem && isDirectGrilleArea
+                                  ? `${formatNum(safeNum(w.ironGrilleAreaM2))} م²`
+                                  : `${formatNum(w.width)}×${formatNum(w.height)}م ×${formatNum(w.count)}`}
                               </span>
-                              <span className="font-num font-bold text-cyan-300">{winOut}</span>
+                              <span
+                                className={`font-num font-bold ${
+                                  isGrilleItem ? 'text-amber-300' : 'text-cyan-300'
+                                }`}
+                              >
+                                {winOut}
+                              </span>
                             </div>
                           </button>
 
@@ -3594,19 +3909,52 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                             type="button"
                             onClick={() => removeWindow(w.id)}
                             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-800 text-slate-400 hover:border-rose-500/40 hover:text-rose-400 transition-colors"
-                            aria-label="حذف الشباك"
+                            aria-label={isGrilleItem ? 'حذف الحماية' : 'حذف الشباك'}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         </div>
 
+                        {!isWindowOpen &&
+                          ((w.note || '').trim() ||
+                            (w.type === 'aluminum' && safeNum(w.ironGrilleAreaM2) > 0)) && (
+                            <div className="border-t border-slate-800/60 px-3 py-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]">
+                              {w.type === 'aluminum' && safeNum(w.ironGrilleAreaM2) > 0 && (
+                                <span className="font-num font-semibold text-amber-300">
+                                  حماية نوافذ: {formatNum(safeNum(w.ironGrilleAreaM2))} م² ={' '}
+                                  {formatNum(safeNum(w.ironGrilleAreaM2) * 16 * mult)} كغ
+                                </span>
+                              )}
+                              {(w.note || '').trim() && (
+                                <span className="text-amber-300/90 truncate">
+                                  ملاحظة: {(w.note || '').trim()}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
                         {isWindowOpen && (
                           <div className="border-t border-slate-800/80 p-3 space-y-2.5">
                             <select
                               value={w.type}
-                              onChange={(e) =>
-                                updateWindow(w.id, { type: e.target.value as WindowType })
-                              }
+                              onChange={(e) => {
+                                const nextType = e.target.value as WindowType;
+                                if (nextType === 'iron_grille') {
+                                  updateWindow(w.id, {
+                                    type: nextType,
+                                    hasIronGrille: false,
+                                    hasMarbleSill: false,
+                                    ironGrilleAreaM2:
+                                      w.ironGrilleAreaM2 !== undefined
+                                        ? w.ironGrilleAreaM2
+                                        : area > 0
+                                        ? undefined
+                                        : 0,
+                                  });
+                                } else {
+                                  updateWindow(w.id, { type: nextType });
+                                }
+                              }}
                               className="w-full min-h-[42px] rounded-xl bg-[#111827] border border-slate-700/80 px-3 text-xs font-medium text-slate-100 outline-none focus:border-cyan-400/70"
                             >
                               {Object.entries(WINDOW_TYPE_LABELS).map(([k, meta]) => (
@@ -3616,144 +3964,353 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                               ))}
                             </select>
 
-                            <div className="grid grid-cols-3 gap-2">
-                              <NumericInput
-                                label="العرض (W)"
-                                value={w.width}
-                                onChange={(v) => updateWindow(w.id, { width: v })}
-                                unit="م"
-                                accent="cyan"
-                              />
-                              <NumericInput
-                                label="الارتفاع (H)"
-                                value={w.height}
-                                onChange={(v) => updateWindow(w.id, { height: v })}
-                                unit="م"
-                                accent="cyan"
-                              />
-                              <NumericInput
-                                label="العدد (N)"
-                                value={w.count}
-                                onChange={(v) => updateWindow(w.id, { count: v })}
-                                accent="cyan"
-                              />
-                            </div>
-
-                            {isAreaPerimeter && (
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end pt-0.5">
-                                <NumericInput
-                                  label="ارتفاع الجلسة (اختياري)"
-                                  value={w.sillHeight ?? 0}
-                                  placeholder="0"
-                                  onChange={(v) =>
-                                    updateWindow(w.id, { sillHeight: v > 0 ? v : undefined })
-                                  }
-                                  unit="م"
-                                  accent="cyan"
-                                />
-                                <div className="space-y-1.5">
-                                  <span className="text-xs font-medium text-slate-400 block">
-                                    نطاق الخصم
-                                  </span>
-                                  <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#111827] border border-slate-800 p-1 min-h-[44px] items-center">
-                                    <button
-                                      type="button"
-                                      aria-pressed={winZone === 'main'}
-                                      onClick={() => updateWindow(w.id, { wallZone: 'main' })}
-                                      className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                                        winZone === 'main'
-                                          ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50'
-                                          : 'text-slate-400 hover:text-slate-200 border border-transparent'
-                                      }`}
-                                    >
-                                      رئيسي
-                                    </button>
-                                    <button
-                                      type="button"
-                                      aria-pressed={winZone === 'sub'}
-                                      onClick={() => updateWindow(w.id, { wallZone: 'sub' })}
-                                      className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                                        winZone === 'sub'
-                                          ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
-                                          : 'text-slate-400 hover:text-slate-200 border border-transparent'
-                                      }`}
-                                    >
-                                      فرعي
-                                    </button>
-                                  </div>
+                            {isGrilleItem ? (
+                              <>
+                                <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#111827] border border-slate-800 p-1">
+                                  <button
+                                    type="button"
+                                    aria-pressed={isDirectGrilleArea}
+                                    onClick={() =>
+                                      updateWindow(w.id, {
+                                        ironGrilleAreaM2:
+                                          w.ironGrilleAreaM2 !== undefined
+                                            ? w.ironGrilleAreaM2
+                                            : Math.round(area * 100) / 100,
+                                      })
+                                    }
+                                    className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold transition-colors ${
+                                      isDirectGrilleArea
+                                        ? 'bg-amber-500/20 text-amber-200 border border-amber-400/50'
+                                        : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                                    }`}
+                                  >
+                                    مساحة مباشرة (م²)
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-pressed={!isDirectGrilleArea}
+                                    onClick={() =>
+                                      updateWindow(w.id, {
+                                        ironGrilleAreaM2: undefined,
+                                        ...(safeNum(w.width) <= 0 && safeNum(w.height) <= 0
+                                          ? { width: 1.5, height: 1.2, count: Math.max(1, safeNum(w.count) || 1) }
+                                          : {}),
+                                      })
+                                    }
+                                    className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold transition-colors ${
+                                      !isDirectGrilleArea
+                                        ? 'bg-amber-500/20 text-amber-200 border border-amber-400/50'
+                                        : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                                    }`}
+                                  >
+                                    أبعاد (W × H × N)
+                                  </button>
                                 </div>
-                              </div>
-                            )}
 
-                            {/* Attached Quick Toggles on the SAME window card */}
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateWindow(w.id, { hasIronGrille: !w.hasIronGrille })
-                                }
-                                className={`flex items-center justify-between min-h-[40px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
-                                  w.hasIronGrille
-                                    ? 'bg-cyan-500/15 border-cyan-400/60 text-cyan-300'
-                                    : 'bg-[#111827] border-slate-800 text-slate-400 hover:text-slate-200'
-                                }`}
-                              >
-                                <span>حماية حديد</span>
-                                <span className="font-num text-[11px]">
-                                  {w.hasIronGrille ? `+${formatNum(grilleKg)} كغ` : '×16 كغ'}
-                                </span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateWindow(w.id, { hasMarbleSill: !w.hasMarbleSill })
-                                }
-                                className={`flex items-center justify-between min-h-[40px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
-                                  w.hasMarbleSill
-                                    ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-300'
-                                    : 'bg-[#111827] border-slate-800 text-slate-400 hover:text-slate-200'
-                                }`}
-                              >
-                                <span>ملبن رخام</span>
-                                <span className="font-num text-[11px]">
-                                  {w.hasMarbleSill ? `+${formatNum(marbleMl)} م.ط` : 'محيط م.ط'}
-                                </span>
-                              </button>
-                            </div>
-
-                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-                              <span>
-                                خصم جدران{isAreaPerimeter ? ` (${winZone === 'sub' ? 'فرعي' : 'رئيسي'})` : ''}:{' '}
-                                <strong className="font-num text-amber-400">
-                                  -{formatNum(winDeduct)} م²
-                                </strong>
-                                {isAreaPerimeter && Math.abs(winDeduct - area) > 0.005 && (
-                                  <span className="text-[11px] text-slate-500">
-                                    {' '}
-                                    (من {formatNum(area)} م² — حسب الارتفاع)
-                                  </span>
+                                {isDirectGrilleArea ? (
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+                                    <NumericInput
+                                      label="مساحة الحماية الحديدية (م²)"
+                                      value={safeNum(w.ironGrilleAreaM2)}
+                                      onChange={(v) =>
+                                        updateWindow(w.id, { ironGrilleAreaM2: v })
+                                      }
+                                      unit="م²"
+                                      placeholder="0"
+                                      accent="cyan"
+                                    />
+                                    <div className="flex items-center justify-between min-h-[44px] rounded-xl bg-[#111827] border border-slate-800 px-3 text-xs">
+                                      <span className="text-slate-400">الكمية بالكيلو (×16):</span>
+                                      <span className="font-num text-sm font-bold text-amber-300">
+                                        {formatNum(grilleItemArea * 16 * mult)} كغ
+                                      </span>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div className="grid grid-cols-3 gap-2">
+                                    <NumericInput
+                                      label="العرض (W)"
+                                      value={w.width}
+                                      onChange={(v) => updateWindow(w.id, { width: v })}
+                                      unit="م"
+                                      accent="cyan"
+                                    />
+                                    <NumericInput
+                                      label="الارتفاع (H)"
+                                      value={w.height}
+                                      onChange={(v) => updateWindow(w.id, { height: v })}
+                                      unit="م"
+                                      accent="cyan"
+                                    />
+                                    <NumericInput
+                                      label="العدد (N)"
+                                      value={w.count}
+                                      onChange={(v) => updateWindow(w.id, { count: v })}
+                                      accent="cyan"
+                                    />
+                                  </div>
                                 )}
-                              </span>
-                              <span>
-                                الشباك:{' '}
-                                <strong className="font-num text-cyan-300">{winOut}</strong>
-                              </span>
-                            </div>
+
+                                {mult > 1 && grilleItemArea > 0 && (
+                                  <p className="text-[11px] text-slate-400">
+                                    شامل التكرار: {formatNum(grilleItemArea)} م² × 16 كغ ×{' '}
+                                    {formatNum(mult)} فراغ ={' '}
+                                    <strong className="font-num text-amber-300">
+                                      {formatNum(grilleItemArea * 16 * mult)} كغ
+                                    </strong>
+                                  </p>
+                                )}
+
+                                <div className="space-y-1">
+                                  <label className="text-[11px] font-medium text-slate-400 block">
+                                    ملاحظات الحماية (اختياري)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={w.note || ''}
+                                    onChange={(e) => updateWindow(w.id, { note: e.target.value })}
+                                    placeholder="مثال: حماية حديد ملبس للشبابيك الشمالية..."
+                                    className="w-full min-h-[40px] rounded-xl bg-[#111827] border border-slate-700/80 px-3 text-xs text-slate-100 placeholder:text-slate-600 outline-none focus:border-amber-400/70"
+                                  />
+                                </div>
+
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+                                  <span>لا يُخصم من الجدران</span>
+                                  <span>
+                                    الحماية:{' '}
+                                    <strong className="font-num text-amber-300">{winOut}</strong>
+                                  </span>
+                                </div>
+                              </>
+                            ) : isMaintGrilleItem ? (
+                              <>
+                                <div className="grid grid-cols-3 gap-2">
+                                  <NumericInput
+                                    label="الطول (W)"
+                                    value={w.width}
+                                    onChange={(v) => updateWindow(w.id, { width: v })}
+                                    unit="م"
+                                    accent="emerald"
+                                  />
+                                  <NumericInput
+                                    label="العرض / الارتفاع (H)"
+                                    value={w.height}
+                                    onChange={(v) => updateWindow(w.id, { height: v })}
+                                    unit="م"
+                                    accent="emerald"
+                                  />
+                                  <NumericInput
+                                    label="العدد (N)"
+                                    value={w.count}
+                                    onChange={(v) => updateWindow(w.id, { count: v })}
+                                    accent="emerald"
+                                  />
+                                </div>
+
+                                <div className="space-y-1">
+                                  <label className="text-[11px] font-medium text-slate-400 block">
+                                    ملاحظات صيانة الحماية (اختياري)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={w.note || ''}
+                                    onChange={(e) => updateWindow(w.id, { note: e.target.value })}
+                                    placeholder="مثال: دهان وتثبيت شبك حماية..."
+                                    className="w-full min-h-[40px] rounded-xl bg-[#111827] border border-slate-700/80 px-3 text-xs text-slate-100 placeholder:text-slate-600 outline-none focus:border-emerald-400/70"
+                                  />
+                                </div>
+
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+                                  <span>مساحة صافية (بدون ضرب ×16 كغ · لا يُخصم من الجدران)</span>
+                                  <span>
+                                    الصيانة:{' '}
+                                    <strong className="font-num text-emerald-300">{winOut}</strong>
+                                  </span>
+                                </div>
+                              </>
+                            ) : (
+                              <>
+                                <div className="grid grid-cols-3 gap-2">
+                                  <NumericInput
+                                    label="العرض (W)"
+                                    value={w.width}
+                                    onChange={(v) => updateWindow(w.id, { width: v })}
+                                    unit="م"
+                                    accent="cyan"
+                                  />
+                                  <NumericInput
+                                    label="الارتفاع (H)"
+                                    value={w.height}
+                                    onChange={(v) => updateWindow(w.id, { height: v })}
+                                    unit="م"
+                                    accent="cyan"
+                                  />
+                                  <NumericInput
+                                    label="العدد (N)"
+                                    value={w.count}
+                                    onChange={(v) => updateWindow(w.id, { count: v })}
+                                    accent="cyan"
+                                  />
+                                </div>
+
+                                {isAreaPerimeter && (
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end pt-0.5">
+                                    <NumericInput
+                                      label="ارتفاع الجلسة (اختياري)"
+                                      value={w.sillHeight ?? 0}
+                                      placeholder="0"
+                                      onChange={(v) =>
+                                        updateWindow(w.id, { sillHeight: v > 0 ? v : undefined })
+                                      }
+                                      unit="م"
+                                      accent="cyan"
+                                    />
+                                    <div className="space-y-1.5">
+                                      <span className="text-xs font-medium text-slate-400 block">
+                                        نطاق الخصم
+                                      </span>
+                                      <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#111827] border border-slate-800 p-1 min-h-[44px] items-center">
+                                        <button
+                                          type="button"
+                                          aria-pressed={winZone === 'main'}
+                                          onClick={() => updateWindow(w.id, { wallZone: 'main' })}
+                                          className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                            winZone === 'main'
+                                              ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50'
+                                              : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                                          }`}
+                                        >
+                                          رئيسي
+                                        </button>
+                                        <button
+                                          type="button"
+                                          aria-pressed={winZone === 'sub'}
+                                          onClick={() => updateWindow(w.id, { wallZone: 'sub' })}
+                                          className={`min-h-[34px] px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                            winZone === 'sub'
+                                              ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
+                                              : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                                          }`}
+                                        >
+                                          فرعي
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
+
+                                {/* Attached Quick Toggles on the SAME window card */}
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateWindow(
+                                        w.id,
+                                        !w.hasIronGrille
+                                          ? { hasIronGrille: true, ironGrilleAreaM2: undefined }
+                                          : { hasIronGrille: false }
+                                      )
+                                    }
+                                    className={`flex items-center justify-between min-h-[40px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
+                                      w.hasIronGrille &&
+                                      !(w.type === 'aluminum' && safeNum(w.ironGrilleAreaM2) > 0)
+                                        ? 'bg-cyan-500/15 border-cyan-400/60 text-cyan-300'
+                                        : 'bg-[#111827] border-slate-800 text-slate-400 hover:text-slate-200'
+                                    }`}
+                                  >
+                                    <span>حماية حديد (تلقائي)</span>
+                                    <span className="font-num text-[11px]">
+                                      {w.hasIronGrille &&
+                                      !(w.type === 'aluminum' && safeNum(w.ironGrilleAreaM2) > 0)
+                                        ? `+${formatNum(grilleKg)} كغ`
+                                        : '×16 كغ'}
+                                    </span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateWindow(w.id, { hasMarbleSill: !w.hasMarbleSill })
+                                    }
+                                    className={`flex items-center justify-between min-h-[40px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
+                                      w.hasMarbleSill
+                                        ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-300'
+                                        : 'bg-[#111827] border-slate-800 text-slate-400 hover:text-slate-200'
+                                    }`}
+                                  >
+                                    <span>ملبن رخام</span>
+                                    <span className="font-num text-[11px]">
+                                      {w.hasMarbleSill ? `+${formatNum(marbleMl)} م.ط` : 'محيط م.ط'}
+                                    </span>
+                                  </button>
+                                </div>
+
+                                {/* Window Individual Note */}
+                                <div className="space-y-1">
+                                  <label className="text-[11px] font-medium text-slate-400 block">
+                                    ملاحظات الشباك (اختياري)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={w.note || ''}
+                                    onChange={(e) => updateWindow(w.id, { note: e.target.value })}
+                                    placeholder="مثال: شباك دبل غلاس مع منخل، الواجهة الشمالية..."
+                                    className="w-full min-h-[40px] rounded-xl bg-[#111827] border border-slate-700/80 px-3 text-xs text-slate-100 placeholder:text-slate-600 outline-none focus:border-cyan-400/70"
+                                  />
+                                </div>
+
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+                                  <span>
+                                    خصم جدران{isAreaPerimeter ? ` (${winZone === 'sub' ? 'فرعي' : 'رئيسي'})` : ''}:{' '}
+                                    <strong className="font-num text-amber-400">
+                                      -{formatNum(winDeduct)} م²
+                                    </strong>
+                                    {isAreaPerimeter && Math.abs(winDeduct - area) > 0.005 && (
+                                      <span className="text-[11px] text-slate-500">
+                                        {' '}
+                                        (من {formatNum(area)} م² — حسب الارتفاع)
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span>
+                                    الشباك:{' '}
+                                    <strong className="font-num text-cyan-300">{winOut}</strong>
+                                  </span>
+                                </div>
+                              </>
+                            )}
                           </div>
                         )}
                       </div>
                     );
                   })}
 
-                  <button
-                    type="button"
-                    onClick={addWindow}
-                    className="w-full inline-flex items-center justify-center gap-1.5 min-h-[38px] rounded-xl border border-dashed border-cyan-500/40 bg-cyan-500/[0.04] hover:bg-cyan-500/12 text-xs font-semibold text-cyan-300 transition-colors"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>إضافة شباك آخر</span>
-                  </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={addWindow}
+                      className="w-full inline-flex items-center justify-center gap-1.5 min-h-[38px] rounded-xl border border-dashed border-cyan-500/40 bg-cyan-500/[0.04] hover:bg-cyan-500/12 text-xs font-semibold text-cyan-300 transition-colors"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>إضافة شباك آخر</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={addIronGrille}
+                      className="w-full inline-flex items-center justify-center gap-1.5 min-h-[38px] rounded-xl border border-dashed border-amber-500/40 bg-amber-500/[0.04] hover:bg-amber-500/12 text-xs font-semibold text-amber-300 transition-colors"
+                    >
+                      <Shield className="h-3.5 w-3.5" />
+                      <span>إضافة حماية حديد</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={addMaintIronGrille}
+                      className="w-full inline-flex items-center justify-center gap-1.5 min-h-[38px] rounded-xl border border-dashed border-emerald-500/40 bg-emerald-500/[0.04] hover:bg-emerald-500/12 text-xs font-semibold text-emerald-300 transition-colors"
+                    >
+                      <Shield className="h-3.5 w-3.5" />
+                      <span>صيانة حمايات حديد</span>
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -3782,128 +4339,272 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
             </div>
 
             <div className="space-y-4">
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5">
+                <div className="grid grid-cols-1 gap-3.5">
                   {(
                     [
-                      { key: 'block20', title: 'بناء بلوك 20' },
-                      { key: 'block15', title: 'بناء بلوك 15' },
-                      { key: 'block10', title: 'بناء بلوك 10' },
+                      { key: 'block20', title: 'بناء بلوك 20 سم' },
+                      { key: 'block15', title: 'بناء بلوك 15 سم' },
+                      { key: 'block10', title: 'بناء بلوك 10 سم' },
                     ] as const
                   ).map(({ key, title }) => {
-                    const m = space[key];
-                    const area = calcMasonryArea(m);
+                    const walls = getMasonryWalls(space, key);
+                    const totalThicknessArea = walls.reduce((acc, w) => acc + calcMasonryArea(w), 0);
                     return (
                       <div
                         key={key}
                         className="rounded-xl bg-[#0b0f19]/80 border border-slate-800 p-3.5 space-y-3"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-slate-200">{title}</span>
-                          <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#111827] border border-slate-800">
-                            <button
-                              type="button"
-                              onClick={() => updateMasonry(key, { mode: 'dims' })}
-                              className={`px-2 py-1 rounded-md text-[11px] font-medium ${
-                                m.mode === 'dims'
-                                  ? 'bg-emerald-500/20 text-emerald-300'
-                                  : 'text-slate-400'
-                              }`}
-                            >
-                              ط × ع
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => updateMasonry(key, { mode: 'direct' })}
-                              className={`px-2 py-1 rounded-md text-[11px] font-medium ${
-                                m.mode === 'direct'
-                                  ? 'bg-emerald-500/20 text-emerald-300'
-                                  : 'text-slate-400'
-                              }`}
-                            >
-                              مباشر
-                            </button>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-bold text-slate-100">{title}</span>
+                            <span className="text-[11px] text-slate-400">
+                              ({walls.length} {walls.length === 1 ? 'جدار' : 'جدران'})
+                            </span>
+                            {totalThicknessArea > 0 && (
+                              <span className="font-num text-xs font-bold text-emerald-400">
+                                {formatNum(totalThicknessArea * mult)} م²
+                              </span>
+                            )}
                           </div>
+                          <button
+                            type="button"
+                            onClick={() => addMasonryWall(key)}
+                            className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20 transition-colors"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            <span>إضافة جدار</span>
+                          </button>
                         </div>
 
-                        {m.mode === 'direct' ? (
-                          <NumericInput
-                            label="المساحة المباشرة"
-                            value={m.directArea}
-                            onChange={(v) => updateMasonry(key, { directArea: v })}
-                            unit="م²"
-                          />
-                        ) : (
-                          <div className="grid grid-cols-2 gap-2">
-                            <NumericInput
-                              label="الطول"
-                              value={m.length}
-                              onChange={(v) => updateMasonry(key, { length: v })}
-                              unit="م"
-                            />
-                            <NumericInput
-                              label="الارتفاع"
-                              value={m.height}
-                              onChange={(v) => updateMasonry(key, { height: v })}
-                              unit="م"
-                            />
-                          </div>
-                        )}
+                        <div className="space-y-2.5">
+                          {walls.map((m, idx) => {
+                            const area = calcMasonryArea(m);
+                            const isPlasterOn = m.plasterEnabled !== false;
+                            return (
+                              <div
+                                key={m.id || `${key}-${idx}`}
+                                className="rounded-xl bg-[#111827]/75 border border-slate-800/90 p-3 space-y-2.5"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-num text-xs font-bold text-emerald-300">
+                                      جدار {idx + 1}
+                                    </span>
+                                    <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#0b0f19] border border-slate-800">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updateMasonryWall(key, idx, { mode: 'dims' })
+                                        }
+                                        className={`px-2 py-1 rounded-md text-[11px] font-medium ${
+                                          m.mode === 'dims'
+                                            ? 'bg-emerald-500/20 text-emerald-300'
+                                            : 'text-slate-400'
+                                        }`}
+                                      >
+                                        ط × ع
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updateMasonryWall(key, idx, { mode: 'direct' })
+                                        }
+                                        className={`px-2 py-1 rounded-md text-[11px] font-medium ${
+                                          m.mode === 'direct'
+                                            ? 'bg-emerald-500/20 text-emerald-300'
+                                            : 'text-slate-400'
+                                        }`}
+                                      >
+                                        مباشر
+                                      </button>
+                                    </div>
+                                  </div>
 
-                        {/* Auto 2x Link selector: Plaster vs Wall Ceramic */}
-                        <div className="flex items-center justify-between gap-2 pt-1 text-[11px]">
-                          <span className="text-slate-400">
-                            الوجهين (×2 ={' '}
-                            <strong className="font-num text-slate-200">
-                              {formatNum(area * 2 * mult)}
-                            </strong>{' '}
-                            م²) ←
-                          </span>
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => updateMasonry(key, { targetFinish: 'plaster' })}
-                              className={`px-2 py-1 rounded-lg border text-[11px] font-semibold transition-colors ${
-                                m.targetFinish === 'plaster'
-                                  ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-300'
-                                  : 'border-slate-800 text-slate-400'
-                              }`}
-                            >
-                              طينة
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => updateMasonry(key, { targetFinish: 'ceramic' })}
-                              className={`px-2 py-1 rounded-lg border text-[11px] font-semibold transition-colors ${
-                                m.targetFinish === 'ceramic'
-                                  ? 'bg-cyan-500/15 border-cyan-400/50 text-cyan-300'
-                                  : 'border-slate-800 text-slate-400'
-                              }`}
-                            >
-                              سيراميك
-                            </button>
-                          </div>
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-num text-xs font-semibold text-slate-300">
+                                      {formatNum(area * mult)} م²
+                                    </span>
+                                    {(walls.length > 1 || area > 0) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => removeMasonryWall(key, idx)}
+                                        className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-800 text-slate-400 hover:border-rose-500/40 hover:text-rose-400 transition-colors"
+                                        aria-label="حذف الجدار"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {m.mode === 'direct' ? (
+                                  <NumericInput
+                                    label="المساحة المباشرة"
+                                    value={m.directArea}
+                                    onChange={(v) =>
+                                      updateMasonryWall(key, idx, { directArea: v })
+                                    }
+                                    unit="م²"
+                                  />
+                                ) : (
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <NumericInput
+                                      label="الطول"
+                                      value={m.length}
+                                      onChange={(v) => updateMasonryWall(key, idx, { length: v })}
+                                      unit="م"
+                                    />
+                                    <NumericInput
+                                      label="الارتفاع"
+                                      value={m.height}
+                                      onChange={(v) => updateMasonryWall(key, idx, { height: v })}
+                                      unit="م"
+                                    />
+                                  </div>
+                                )}
+
+                                {/* Per-wall Plaster / Ceramic / None toggle */}
+                                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
+                                  <span className="text-slate-400">
+                                    {isPlasterOn ? (
+                                      <>
+                                        الوجهين (×2 ={' '}
+                                        <strong className="font-num text-slate-200">
+                                          {formatNum(area * 2 * mult)}
+                                        </strong>{' '}
+                                        م²) ←
+                                      </>
+                                    ) : (
+                                      <span className="text-slate-500">بدون طينة أو سيراميك تلقائي</span>
+                                    )}
+                                  </span>
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateMasonryWall(key, idx, {
+                                          plasterEnabled: true,
+                                          targetFinish: 'plaster',
+                                        })
+                                      }
+                                      className={`px-2 py-1 rounded-lg border text-[11px] font-semibold transition-colors ${
+                                        isPlasterOn && m.targetFinish === 'plaster'
+                                          ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-300'
+                                          : 'border-slate-800 text-slate-400 hover:text-slate-200'
+                                      }`}
+                                    >
+                                      طينة
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateMasonryWall(key, idx, {
+                                          plasterEnabled: true,
+                                          targetFinish: 'ceramic',
+                                        })
+                                      }
+                                      className={`px-2 py-1 rounded-lg border text-[11px] font-semibold transition-colors ${
+                                        isPlasterOn && m.targetFinish === 'ceramic'
+                                          ? 'bg-cyan-500/15 border-cyan-400/50 text-cyan-300'
+                                          : 'border-slate-800 text-slate-400 hover:text-slate-200'
+                                      }`}
+                                    >
+                                      سيراميك
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateMasonryWall(key, idx, { plasterEnabled: false })
+                                      }
+                                      className={`px-2 py-1 rounded-lg border text-[11px] font-semibold transition-colors ${
+                                        !isPlasterOn
+                                          ? 'bg-slate-600/30 border-slate-400/60 text-slate-200'
+                                          : 'border-slate-800 text-slate-400 hover:text-slate-200'
+                                      }`}
+                                    >
+                                      بدون طينة
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
                       </div>
                     );
                   })}
                 </div>
 
-                {/* Extra Plaster Repairs + Block Demolition */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                  <div className="rounded-xl bg-[#0b0f19]/80 border border-slate-800 p-3.5 space-y-2.5">
-                    <NumericInput
-                      label="طينة إصلاحات / مساحات إضافية (تُضاف تلقائياً لإجمالي الطينة)"
-                      value={space.extraPlaster}
-                      onChange={(v) => update({ extraPlaster: v })}
-                      unit="م²"
-                    />
-                    <div className="text-xs text-slate-400">
-                      إجمالي الطينة للفراغ:{' '}
-                      <strong className="font-num text-emerald-400">
-                        {formatNum(calc.boq.plaster)} م²
-                      </strong>
+                {/* Extra Plaster Repairs (Full Multi-Entry Panel) + Block Demolition */}
+                <div className="space-y-3.5">
+                  {isPlasterRepairOn ? (
+                    <div className="space-y-2.5">
+                      {renderPlasterRepairsPanel()}
+                      <div className="rounded-xl bg-[#0b0f19]/80 border border-slate-800 p-3 flex flex-col sm:flex-row sm:items-end gap-3">
+                        <div className="flex-1">
+                          <NumericInput
+                            label="طينة إضافية مباشرة أخرى (اختياري — تُضاف تلقائياً لإجمالي الطينة)"
+                            value={space.extraPlaster}
+                            onChange={(v) => update({ extraPlaster: v })}
+                            unit="م²"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => update({ plasterRepairEnabled: false })}
+                          className="min-h-[44px] px-3 rounded-xl border border-slate-700 text-xs font-semibold text-slate-300 hover:border-rose-500/50 hover:text-rose-300 transition-colors whitespace-nowrap"
+                        >
+                          إيقاف إصلاحات الطينة
+                        </button>
+                      </div>
                     </div>
-                  </div>
+                  ) : (
+                    <div className="rounded-xl bg-[#0b0f19]/80 border border-amber-500/30 p-3.5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="text-xs font-bold text-amber-300 block">
+                            طينة إصلاحات / مساحات إضافية
+                          </span>
+                          <span className="text-[11px] text-slate-400">
+                            يمكنك حسابها بنسبة مئوية من الجدران، أو بطول × عرض، أو بالاثنين معاً، أو إضافة أكثر من إصلاح متعدد.
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const existing =
+                              Array.isArray(space.plasterRepairEntries) &&
+                              space.plasterRepairEntries.length > 0
+                                ? space.plasterRepairEntries
+                                : plasterRepairEntries;
+                            update({
+                              plasterRepairEnabled: true,
+                              plasterRepairEntries: existing,
+                            });
+                          }}
+                          className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-xl border border-amber-500/50 bg-amber-500/15 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 transition-colors whitespace-nowrap"
+                        >
+                          <Plus className="h-4 w-4" />
+                          <span>تفعيل إصلاحات الطينة (نسبة / طول×عرض / متعدد)</span>
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                        <NumericInput
+                          label="أو مساحة إضافية مباشرة سريعة (م²)"
+                          value={space.extraPlaster}
+                          onChange={(v) => update({ extraPlaster: v })}
+                          unit="م²"
+                        />
+                        <div className="min-h-[44px] rounded-xl bg-[#111827] border border-slate-800 px-3.5 flex items-center justify-between text-xs text-slate-400">
+                          <span>إجمالي الطينة للفراغ:</span>
+                          <strong className="font-num text-sm text-emerald-400">
+                            {formatNum(calc.boq.plaster)} م²
+                          </strong>
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="rounded-xl bg-[#0b0f19]/80 border border-slate-800 p-3.5 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">

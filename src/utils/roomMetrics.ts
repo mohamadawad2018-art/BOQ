@@ -382,6 +382,7 @@ export function getRoomMetrics(space: Space, defaultHeightM = 0): RoomMetrics {
   }
 
   for (const win of space.windows ?? []) {
+    if (win.type === 'iron_grille' || win.type === 'maint_iron_grille') continue;
     const w = num(win.width);
     const h = num(win.height);
     const n = num(win.count);

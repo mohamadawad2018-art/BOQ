@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Archive,
   Copy,
+  Download,
   Edit3,
   FileSpreadsheet,
   FileUp,
@@ -28,6 +29,7 @@ interface ProjectsRegistryViewProps {
   onOpenProject: (projectId: string) => void;
   onExportProjectExcel: (project: Project) => void;
   onShareProject: (project: Project) => void;
+  onDownloadProjectFile?: (project: Project) => void;
   onImportProject: () => void;
   onCloneProject: (project: Project) => void;
   onDeleteProject: (project: Project) => void;
@@ -43,6 +45,7 @@ export const ProjectsRegistryView: React.FC<ProjectsRegistryViewProps> = ({
   onOpenProject,
   onExportProjectExcel,
   onShareProject,
+  onDownloadProjectFile,
   onImportProject,
   onCloneProject,
   onDeleteProject,
@@ -122,7 +125,7 @@ export const ProjectsRegistryView: React.FC<ProjectsRegistryViewProps> = ({
               className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-xl border border-cyan-500/45 bg-cyan-500/12 hover:bg-cyan-500/20 text-xs sm:text-sm font-bold text-cyan-200 transition-colors whitespace-nowrap"
             >
               <FileUp className="h-4 w-4" />
-              <span>استيراد مشروع</span>
+              <span>توريد / استيراد ملف مشروع</span>
             </button>
 
             <button
@@ -314,16 +317,28 @@ export const ProjectsRegistryView: React.FC<ProjectsRegistryViewProps> = ({
                       <span>{isCurrent ? 'متابعة التعديل' : 'فتح وتعديل المشروع'}</span>
                     </button>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div className={`grid grid-cols-2 ${onDownloadProjectFile ? 'sm:grid-cols-5' : 'sm:grid-cols-4'} gap-2`}>
                       <button
                         type="button"
                         onClick={() => onShareProject(project)}
-                        title="مشاركة المشروع كملف BOQ"
+                        title="مشاركة المشروع عبر واتساب أو تليغرام"
                         className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-2.5 rounded-xl border border-emerald-500/40 bg-emerald-500/12 text-xs font-semibold text-emerald-300 hover:border-emerald-400/65 hover:bg-emerald-500/20 transition-colors whitespace-nowrap"
                       >
                         <Share2 className="h-4 w-4 shrink-0" />
                         <span>مشاركة</span>
                       </button>
+
+                      {onDownloadProjectFile && (
+                        <button
+                          type="button"
+                          onClick={() => onDownloadProjectFile(project)}
+                          title="حفظ وتصدير ملف المشروع (.boq.json) للكمبيوتر أو تليغرام"
+                          className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-2.5 rounded-xl border border-cyan-500/40 bg-cyan-500/12 text-xs font-semibold text-cyan-200 hover:border-cyan-400/65 hover:bg-cyan-500/20 transition-colors whitespace-nowrap"
+                        >
+                          <Download className="h-4 w-4 shrink-0" />
+                          <span>ملف BOQ</span>
+                        </button>
+                      )}
 
                       <button
                         type="button"

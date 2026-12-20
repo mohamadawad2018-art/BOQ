@@ -465,6 +465,18 @@ export async function shareProjectFile(project: Project): Promise<ShareProjectRe
   return { method: 'download', filename };
 }
 
+export async function exportProjectFileDownload(project: Project): Promise<ShareProjectResult> {
+  const filename = buildProjectExportFilename(project);
+  const photoIds = collectProjectPhotoIds(project);
+  const photosData = photoIds.length > 0 ? await getManyPhotoData(photoIds) : undefined;
+  const pkg = buildProjectExportPackage(project, { photosData });
+  const jsonText = JSON.stringify(pkg, null, 2);
+  const bytes = new TextEncoder().encode(jsonText);
+  const blob = new Blob([bytes], { type: `${BOQ_JSON_MIME_TYPE};charset=utf-8` });
+  await downloadBlobOffline(blob, filename, `${BOQ_JSON_MIME_TYPE};charset=utf-8`, bytes);
+  return { method: 'download', filename };
+}
+
 function decodeBase64Utf8(base64: string): string {
   const binary = atob(base64.replace(/\s+/g, ''));
   const bytes = new Uint8Array(binary.length);

@@ -38,28 +38,37 @@ export const NumericInput: React.FC<NumericInputProps> = ({
     }
   }, [value, focused]);
 
+  const parseNormalized = (rawInput: string): number | null => {
+    const raw = rawInput.replace(/[\u060C\u066B,]/g, '.').trim();
+    const normalized = raw
+      .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+      .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+    if (normalized === '') return 0;
+    if (!/^\d*\.?\d*$/.test(normalized)) return null;
+    const parsed = parseFloat(normalized);
+    if (isNaN(parsed)) return 0;
+    const clampedMin = Math.max(min, parsed);
+    return max !== undefined ? Math.min(max, clampedMin) : clampedMin;
+  };
+
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const raw = e.target.value.replace(/[\u060C\u066B,]/g, '.');
-    // Allow Arabic-Indic and Persian digits conversion
     const normalized = raw
       .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
       .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
     if (normalized === '' || /^\d*\.?\d*$/.test(normalized)) {
       setText(normalized);
-      const parsed = parseFloat(normalized);
-      if (normalized === '' || isNaN(parsed)) {
-        onChange(0);
-      } else {
-        const clampedMin = Math.max(min, parsed);
-        onChange(max !== undefined ? Math.min(max, clampedMin) : clampedMin);
+      const nextVal = parseNormalized(normalized);
+      if (nextVal !== null) {
+        onChange(nextVal);
       }
     }
   };
 
   const focusRing =
     accent === 'cyan'
-      ? 'focus:border-cyan-400/70 focus:ring-2 focus:ring-cyan-500/20'
-      : 'focus:border-emerald-400/70 focus:ring-2 focus:ring-emerald-500/20';
+      ? 'focus-within:border-cyan-400/70 focus-within:ring-2 focus-within:ring-cyan-500/20'
+      : 'focus-within:border-emerald-400/70 focus-within:ring-2 focus-within:ring-emerald-500/20';
 
   return (
     <div className={`flex flex-col gap-1.5 ${className}`}>
@@ -68,7 +77,11 @@ export const NumericInput: React.FC<NumericInputProps> = ({
           {label}
         </label>
       )}
-      <div className="relative flex items-center">
+      <div
+        className={`flex items-center gap-2 w-full min-h-[44px] rounded-xl bg-[#0b0f19] border border-slate-700/80 px-3 transition-all ${
+          disabled ? 'opacity-50' : ''
+        } ${focusRing}`}
+      >
         <input
           type="text"
           inputMode="decimal"
@@ -81,16 +94,17 @@ export const NumericInput: React.FC<NumericInputProps> = ({
           }}
           onBlur={() => {
             setFocused(false);
-            setText(value === 0 ? '' : String(value));
-            if (onCommit) onCommit(value);
+            const resolved = parseNormalized(text);
+            const finalVal = resolved !== null ? resolved : value;
+            onChange(finalVal);
+            setText(finalVal === 0 ? '' : String(finalVal));
+            if (onCommit) onCommit(finalVal);
           }}
           onChange={handleChange}
-          className={`font-num w-full min-h-[44px] rounded-xl bg-[#0b0f19] border border-slate-700/80 px-3 ${
-            unit ? 'pl-11' : 'pl-3'
-          } text-base font-medium text-slate-100 placeholder:text-slate-600 transition-all outline-none disabled:opacity-50 ${focusRing}`}
+          className="font-num flex-1 min-w-[60px] w-full min-h-[42px] bg-transparent text-base font-medium text-slate-100 placeholder:text-slate-600 outline-none"
         />
         {unit && (
-          <span className="pointer-events-none absolute left-3 text-xs font-medium text-slate-400 select-none">
+          <span className="shrink-0 text-xs font-medium text-slate-400 select-none whitespace-nowrap">
             {unit}
           </span>
         )}

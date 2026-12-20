@@ -182,7 +182,7 @@ export const BlockCard: React.FC<BlockCardProps> = ({
   const [floorHeightDraft, setFloorHeightDraft] = useState<string>('');
   const [floorHeightFocused, setFloorHeightFocused] = useState(false);
   const [showNotes, setShowNotes] = useState(() =>
-    initialUi.showNotes !== undefined ? initialUi.showNotes : Boolean(block.generalNotes.trim())
+    initialUi.showNotes !== undefined ? initialUi.showNotes : true
   );
 
   useEffect(() => {
@@ -548,11 +548,12 @@ export const BlockCard: React.FC<BlockCardProps> = ({
             <button
               type="button"
               onClick={onRequestDeleteBlock}
-              className="flex h-[42px] w-[42px] items-center justify-center rounded-xl border border-slate-800 bg-[#0b0f19] text-slate-400 hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-400 transition-colors"
+              className="inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl border border-rose-500/45 bg-rose-500/12 text-xs font-bold text-rose-300 hover:border-rose-400/70 hover:bg-rose-500/20 hover:text-rose-200 transition-colors whitespace-nowrap"
               aria-label="حذف البناء"
               title="حذف البناء"
             >
-              <Trash2 className="h-4 w-4" />
+              <Trash2 className="h-4 w-4 shrink-0" />
+              <span>حذف البناء</span>
             </button>
           </div>
         </div>
@@ -619,10 +620,10 @@ export const BlockCard: React.FC<BlockCardProps> = ({
             <button
               type="button"
               onClick={onRequestDeleteBlock}
-              className="inline-flex items-center gap-1.5 min-h-[42px] px-3 rounded-xl border border-slate-800 bg-[#0b0f19] text-xs font-medium text-slate-400 hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-400 transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl border border-rose-500/45 bg-rose-500/12 text-xs font-bold text-rose-300 hover:border-rose-400/70 hover:bg-rose-500/20 hover:text-rose-200 transition-colors whitespace-nowrap"
             >
-              <Trash2 className="h-4 w-4" />
-              <span className="hidden sm:inline">حذف البناء</span>
+              <Trash2 className="h-4 w-4 shrink-0" />
+              <span>حذف البناء</span>
             </button>
           </div>
         </div>
@@ -646,6 +647,34 @@ export const BlockCard: React.FC<BlockCardProps> = ({
             </strong>{' '}
             م²
           </span>
+        </div>
+
+        {/* Dedicated Per-Block Notes Field (always accessible right under block header) */}
+        <div className="mt-3 rounded-xl bg-[#0b0f19]/75 border border-slate-800/90 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowNotes((v) => !v)}
+            className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-right hover:bg-slate-800/30 transition-colors"
+          >
+            <span className="text-xs font-semibold text-cyan-300">
+              ملاحظات البناء ({block.name || `البناء ${blockIndex + 1}`})
+              {block.generalNotes.trim() ? ' · مسجّلة' : ' (اختياري)'}
+            </span>
+            <span className="text-slate-400">
+              {showNotes ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+            </span>
+          </button>
+          {showNotes && (
+            <div className="border-t border-slate-800/80 p-3">
+              <textarea
+                rows={2}
+                value={block.generalNotes}
+                onChange={(e) => updateBlock({ generalNotes: e.target.value })}
+                placeholder="اكتب ملاحظات هندسية أو تنفيذية خاصة بهذا البناء فقط..."
+                className="w-full rounded-xl bg-[#111827] border border-slate-700/80 px-3 py-2 text-xs sm:text-sm text-slate-100 placeholder:text-slate-600 focus:border-cyan-400/70 outline-none resize-y"
+              />
+            </div>
+          )}
         </div>
       </div>
 
@@ -1588,32 +1617,7 @@ export const BlockCard: React.FC<BlockCardProps> = ({
           </div>
         )}
 
-        {/* Collapsible Block-Level General Notes */}
-        <div className="rounded-xl bg-[#0b0f19]/60 border border-slate-800/90 overflow-hidden">
-          <button
-            type="button"
-            onClick={() => setShowNotes((v) => !v)}
-            className="flex w-full items-center justify-between gap-2 px-4 py-3 text-right hover:bg-slate-800/30 transition-colors"
-          >
-            <span className="text-xs sm:text-sm font-semibold text-slate-300">
-              ملاحظات البناء {block.generalNotes.trim() ? '· (مسجّلة)' : '(اختياري)'}
-            </span>
-            <span className="text-slate-400">
-              {showNotes ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-            </span>
-          </button>
-          {showNotes && (
-            <div className="border-t border-slate-800/80 p-3.5">
-              <textarea
-                rows={2}
-                value={block.generalNotes}
-                onChange={(e) => updateBlock({ generalNotes: e.target.value })}
-                placeholder="ملاحظات هندسية خاصة بهذا البناء..."
-                className="w-full rounded-xl bg-[#111827] border border-slate-700/80 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-600 focus:border-emerald-400/70 outline-none resize-y"
-              />
-            </div>
-          )}
-        </div>
+
 
         {/* Block Engineering Cost & Works Recap + Per-Block Excel Export */}
         {activeBlockBOQItems.length > 0 && (

@@ -237,9 +237,18 @@ function mapSurveyWindowSpec(entry: WindowEntry): { material: string; typeLabel:
       material = 'حديد';
       baseType = 'صيانة';
       break;
+    case 'iron_grille':
+      material = 'حديد';
+      baseType = 'حماية نوافذ';
+      break;
+    case 'maint_iron_grille':
+      material = 'حديد';
+      baseType = 'صيانة حماية';
+      break;
   }
 
-  const typeLabel = entry.hasIronGrille ? `${baseType} + حماية` : baseType;
+  const hasGrille = entry.hasIronGrille || (entry.ironGrilleAreaM2 || 0) > 0;
+  const typeLabel = hasGrille ? `${baseType} + حماية` : baseType;
   return { material, typeLabel };
 }
 
@@ -332,6 +341,7 @@ export function extractOpeningScheduleItems(
         addEntry('door', d.width, d.height, spec.material, spec.typeLabel, (d.count || 0) * mult);
       }
       for (const w of sp.windows ?? []) {
+        if (w.type === 'iron_grille' || w.type === 'maint_iron_grille') continue;
         const spec = mapSurveyWindowSpec(w);
         addEntry('window', w.width, w.height, spec.material, spec.typeLabel, (w.count || 0) * mult);
       }

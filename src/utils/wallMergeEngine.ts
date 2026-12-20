@@ -78,6 +78,8 @@ export const WINDOW_LABELS: Record<WindowType, string> = {
   iron: 'شباك حديد',
   maint: 'صيانة شباك ألمنيوم',
   maint_iron: 'صيانة شباك حديد',
+  iron_grille: 'حمايات حديد للنوافذ',
+  maint_iron_grille: 'صيانة حمايات حديد',
 };
 
 const BATHROOM_KEYWORDS = [
@@ -633,6 +635,7 @@ export function buildFloorSurveyCatalog(floor: Floor): CatalogRoom[] {
       }
 
       for (const win of sp.windows ?? []) {
+        if (win.type === 'iron_grille' || win.type === 'maint_iron_grille') continue;
         const cnt = Math.max(0, Math.min(50, Math.floor(safeNum(win.count, 0))));
         const ww = Math.max(0.2, round3(safeNum(win.width, 1.2)));
         const wh = Math.max(0.2, round3(safeNum(win.height, 1.2)));
@@ -684,6 +687,9 @@ export function buildFloorSurveyCatalog(floor: Floor): CatalogRoom[] {
         ...(calcMasonryArea(sp.block20) > 0 ||
         calcMasonryArea(sp.block15) > 0 ||
         calcMasonryArea(sp.block10) > 0 ||
+        (sp.block20Walls || []).some((w) => calcMasonryArea(w) > 0) ||
+        (sp.block15Walls || []).some((w) => calcMasonryArea(w) > 0) ||
+        (sp.block10Walls || []).some((w) => calcMasonryArea(w) > 0) ||
         safeNum(sp.subMasonryLengthM, 0) > 0
           ? { hasNewMasonry: true }
           : {}),

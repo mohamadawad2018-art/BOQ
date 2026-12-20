@@ -5187,7 +5187,9 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
         const typeEntries =
           addOpeningDraft.kind === 'door'
             ? (Object.entries(DOOR_LABELS) as Array<[DoorType, string]>)
-            : (Object.entries(WINDOW_LABELS) as Array<[WindowType, string]>);
+            : (Object.entries(WINDOW_LABELS) as Array<[WindowType, string]>).filter(
+                ([k]) => k !== 'iron_grille' && k !== 'maint_iron_grille'
+              );
         return (
           <div
             className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 p-0 sm:p-4 backdrop-blur-sm"

@@ -17,6 +17,8 @@ export type SpaceType =
 export type CeilingType =
   | 'none'
   | 'paint'
+  | 'plaster'
+  | 'plaster_and_paint'
   | 'ceramic'
   | 'tiles_60x60'
   | 'gypsum'
@@ -31,7 +33,7 @@ export type DoorType =
   | 'maint_double'
   | 'maint_aluminum';
 
-export type WindowType = 'aluminum' | 'iron' | 'maint' | 'maint_iron';
+export type WindowType = 'aluminum' | 'iron' | 'maint' | 'maint_iron' | 'iron_grille' | 'maint_iron_grille';
 
 export type CustomItemUnit = 'م²' | 'م.ط' | 'كغ' | 'عدد' | 'م³' | 'مقطوعية';
 
@@ -57,6 +59,8 @@ export interface DoorEntry {
   hasIronGrille?: boolean;
   /** Wall zone for area_perimeter deduction ('sub' default for aluminum doors when sub walls exist). */
   wallZone?: OpeningWallZone;
+  /** Optional individual note for this specific door entry. */
+  note?: string;
 }
 
 export interface WindowEntry {
@@ -67,18 +71,36 @@ export interface WindowEntry {
   count: number;
   hasIronGrille: boolean;
   hasMarbleSill: boolean;
+  /** Direct iron security grille area (m²) for standalone iron_grille entries (or legacy aluminum entries); multiplied by 16 kg/m² into windowIronGrilles. When undefined on iron_grille, falls back to width * height * count. */
+  ironGrilleAreaM2?: number;
   /** Optional window sill height from finished floor (m) for accurate vertical overlap deduction. */
   sillHeight?: number;
   /** Wall zone for area_perimeter deduction ('main' by default). */
   wallZone?: OpeningWallZone;
+  /** Optional individual note for this specific window entry. */
+  note?: string;
 }
 
 export interface MasonryEntry {
+  id?: string;
   mode: 'direct' | 'dims';
   directArea: number;
   length: number;
   height: number;
   targetFinish: 'plaster' | 'ceramic';
+  /** Optional toggle to enable/disable automatic 2x plaster/finish for this wall (defaults to true). */
+  plasterEnabled?: boolean;
+  note?: string;
+}
+
+export interface PlasterRepairEntry {
+  id: string;
+  mode: 'percent' | 'dims' | 'both' | 'direct';
+  percent: number;
+  length: number;
+  height: number;
+  directArea: number;
+  note?: string;
 }
 
 export interface DemolitionEntry {
@@ -171,6 +193,8 @@ export interface Space {
   plasterRepairMode?: 'percent' | 'area' | 'both';
   plasterRepairPercent?: number;
   plasterRepairArea?: number;
+  /** Multiple plaster repair entries (each by % of full net walls, length×height, or direct m²). */
+  plasterRepairEntries?: PlasterRepairEntry[];
   skirtingEnabled?: boolean;
   skirtingMode?: 'auto' | 'manual';
   skirtingLength?: number;
@@ -187,6 +211,10 @@ export interface Space {
   block20: MasonryEntry;
   block15: MasonryEntry;
   block10: MasonryEntry;
+  /** Optional multi-wall lists per block thickness (falls back to single block20/block15/block10 when omitted). */
+  block20Walls?: MasonryEntry[];
+  block15Walls?: MasonryEntry[];
+  block10Walls?: MasonryEntry[];
   demolition: DemolitionEntry;
   extraPlaster: number;
   customItems: CustomItem[];
@@ -384,6 +412,7 @@ export interface BOQQuantities {
   wallPaint: number;
   wallCeramic: number;
   ceilingPaint: number;
+  ceilingPlaster: number;
   ceilingCeramic: number;
   ceilingTiles60: number;
   ceilingGypsum: number;
@@ -402,6 +431,8 @@ export interface BOQQuantities {
   windowsMaint: number;
   windowsMaintIron: number;
   ironGrilles: number;
+  windowIronGrilles: number;
+  windowIronGrillesMaint: number;
   marbleSills: number;
   block20: number;
   block15: number;

@@ -273,7 +273,7 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
             className="inline-flex flex-1 sm:flex-none min-w-[155px] items-center justify-center gap-2 min-h-[46px] rounded-xl border border-cyan-500/45 bg-cyan-500/12 hover:bg-cyan-500/20 px-4 text-xs sm:text-sm font-bold text-cyan-200 transition-colors whitespace-nowrap"
           >
             <FileUp className="h-4 w-4 shrink-0" />
-            <span>استيراد مشروع</span>
+            <span>توريد / استيراد مشروع (.boq)</span>
           </button>
         </div>
       </div>

@@ -434,7 +434,7 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="w-36">
+            <div className="w-44">
               <NumericInput
                 value={unitPrice}
                 onChange={(val) => onSetUnitPrice(item.boqKey, val)}

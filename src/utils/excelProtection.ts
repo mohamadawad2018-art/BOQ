@@ -82,10 +82,13 @@ function normalizeWorksheetViews(ws: ExcelJS.Worksheet): void {
     };
     const xSplit = Math.max(0, Math.floor(v.xSplit || 0));
     const ySplit = Math.max(0, Math.floor(v.ySplit || 0));
+    const isRtl = v.rightToLeft !== false;
     if (v.state === 'frozen' && (xSplit > 0 || ySplit > 0)) {
       const anchor = `${colIndexToLetter(xSplit)}${ySplit + 1}`;
       return {
         ...v,
+        workbookViewId: 0,
+        rightToLeft: isRtl,
         state: 'frozen' as const,
         xSplit,
         ySplit,
@@ -96,6 +99,8 @@ function normalizeWorksheetViews(ws: ExcelJS.Worksheet): void {
     }
     return {
       ...v,
+      workbookViewId: 0,
+      rightToLeft: isRtl,
       showGridLines: v.showGridLines !== false,
     };
   });
@@ -295,7 +300,7 @@ export async function writeProtectedSheetJsWorkbook(
               ? colSpec.width
               : undefined;
         if (wch !== undefined && wch > 0) {
-          dstSheet.getColumn(idx + 1).width = Math.max(4, Math.round((wch + 1.2) * 10) / 10);
+          dstSheet.getColumn(idx + 1).width = Math.max(8, Math.round((wch + 2.2) * 10) / 10);
         }
       });
     }
@@ -343,7 +348,7 @@ export async function writeProtectedSheetJsWorkbook(
       dstSheet.views = [
         isFrozen
           ? {
-              rightToLeft: Boolean(v.rightToLeft),
+              rightToLeft: v.rightToLeft !== false,
               state: 'frozen',
               xSplit,
               ySplit,
@@ -352,10 +357,18 @@ export async function writeProtectedSheetJsWorkbook(
               showGridLines: true,
             }
           : {
-              rightToLeft: Boolean(v.rightToLeft),
+              rightToLeft: v.rightToLeft !== false,
               state: 'normal',
               showGridLines: true,
             },
+      ];
+    } else {
+      dstSheet.views = [
+        {
+          rightToLeft: true,
+          state: 'normal',
+          showGridLines: true,
+        },
       ];
     }
 

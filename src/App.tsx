@@ -102,6 +102,7 @@ import { UpdateGuideModal } from './components/UpdateGuideModal';
 import {
   cloneProjectWithNewIds,
   parseProjectImportText,
+  exportProjectFileDownload,
   readIncomingProjectUrl,
   restoreImportedPhotos,
   shareProjectFile,
@@ -1402,6 +1403,17 @@ export default function App() {
     }
   };
 
+  const handleDownloadProjectFile = async (projectToExport: Project) => {
+    try {
+      const result = await exportProjectFileDownload(projectToExport);
+      showToast(
+        `تم حفظ وتصدير ملف المشروع (${result.filename}) — يمكنك إرساله عبر واتساب/تليغرام أو فتحه على الكمبيوتر`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر تصدير ملف المشروع');
+    }
+  };
+
   const handleImportProjectFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -2219,12 +2231,26 @@ export default function App() {
                       onClick={() => {
                         setHeaderMenuOpen(false);
                         setThemesMenuOpen(false);
+                        void handleDownloadProjectFile(activeProject);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-bold text-cyan-200 hover:bg-cyan-500/15 transition-colors"
+                    >
+                      <Download className="h-4 w-4 text-cyan-400" />
+                      <span>تصدير ملف للكمبيوتر (.boq.json)</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setHeaderMenuOpen(false);
+                        setThemesMenuOpen(false);
                         projectImportInputRef.current?.click();
                       }}
                       className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-bold text-slate-100 hover:bg-slate-800/80 transition-colors"
                     >
                       <FileUp className="h-4 w-4 text-emerald-400" />
-                      <span>استيراد مشروع</span>
+                      <span>توريد / استيراد ملف مشروع</span>
                     </button>
 
                     {/* 3b. الحاسبة */}
@@ -2452,7 +2478,7 @@ export default function App() {
         <input
           ref={projectImportInputRef}
           type="file"
-          accept=".json,.boq.json,application/json,application/octet-stream"
+          accept=".json,.boq.json,application/json,text/plain,application/octet-stream"
           onChange={handleImportProjectFile}
           className="hidden"
         />
@@ -2550,11 +2576,20 @@ export default function App() {
               <div className="border-t border-slate-800/80 bg-[#0b0f19]/60 px-3.5 sm:px-5 py-2.5 flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => void handleShareProject(activeProject)}
+                  onClick={() => void handleDownloadProjectFile(activeProject)}
                   className="inline-flex items-center gap-1.5 min-h-[38px] rounded-xl bg-cyan-600/20 border border-cyan-500/45 px-3 text-xs font-bold text-cyan-200 hover:bg-cyan-600/30 transition-colors whitespace-nowrap"
                 >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>تصدير ملف للكمبيوتر (.boq.json)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleShareProject(activeProject)}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] rounded-xl bg-cyan-600/15 border border-cyan-500/35 px-3 text-xs font-bold text-cyan-200 hover:bg-cyan-600/25 transition-colors whitespace-nowrap"
+                >
                   <Share2 className="h-3.5 w-3.5" />
-                  <span>مشاركة المشروع (.boq.json)</span>
+                  <span>مشاركة (واتساب / تليغرام)</span>
                 </button>
 
                 <button
@@ -2563,7 +2598,7 @@ export default function App() {
                   className="inline-flex items-center gap-1.5 min-h-[38px] rounded-xl bg-emerald-600/15 border border-emerald-500/40 px-3 text-xs font-bold text-emerald-300 hover:bg-emerald-600/25 transition-colors whitespace-nowrap"
                 >
                   <FileUp className="h-3.5 w-3.5" />
-                  <span>استيراد مشروع</span>
+                  <span>توريد / استيراد ملف مشروع</span>
                 </button>
 
                 <button
@@ -2895,6 +2930,7 @@ export default function App() {
             onOpenProject={handleOpenProjectFromRegistry}
             onExportProjectExcel={handleExportProjectExcel}
             onShareProject={(proj) => void handleShareProject(proj)}
+            onDownloadProjectFile={(proj) => void handleDownloadProjectFile(proj)}
             onImportProject={() => projectImportInputRef.current?.click()}
             onCloneProject={handleCloneProjectFromRegistry}
             onDeleteProject={handleRequestDeleteProject}
