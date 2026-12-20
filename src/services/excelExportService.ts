@@ -1,5 +1,5 @@
 import XLSX from 'xlsx-js-style';
-import { Block, Project } from '../types/boq';
+import { Block, BOQQuantities, Floor, Project } from '../types/boq';
 import {
   buildBlockWorksDescription,
   calculateBlockGeneralWorks,
@@ -7,6 +7,7 @@ import {
   calculateQuickMeasureBOQ,
   calculateSpace,
   collectProjectCustomColumns,
+  createEmptyBOQ,
   formatNum,
   getTotalRoofWaterproofingArea,
   isBathroomSpaceType,
@@ -14,6 +15,7 @@ import {
   round2,
   safeNum,
   STANDARD_BOQ_COLUMNS,
+  sumBOQs,
 } from '../utils/calculations';
 import { buildDetailedBOQGroups } from '../utils/detailedBoqExport';
 import { getItemKindLabel } from '../utils/quickMeasure';
@@ -287,16 +289,21 @@ const STYLES = {
   },
 };
 
+function sanitizeXmlText(v: string): string {
+  return String(v ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '');
+}
+
 function strCell(v: string, s: CellStyle): StyledCell {
-  return { v, t: 's', s };
+  return { v: sanitizeXmlText(v), t: 's', s };
 }
 
 function numCell(v: number, s: CellStyle): StyledCell {
-  return { v, t: 'n', s };
+  return { v: Number.isFinite(v) ? v : 0, t: 'n', s };
 }
 
 function formulaCell(f: string, s: CellStyle, v = 0): StyledCell {
-  return { f, v: Number.isFinite(v) ? v : 0, t: 'n', s };
+  const cleanFormula = sanitizeXmlText(f).trim().replace(/^=+/, '');
+  return { f: cleanFormula || '0', v: Number.isFinite(v) ? v : 0, t: 'n', s };
 }
 
 function estimateRowHeight(texts: string[], colChars: number, minHeight = 28): number {
@@ -637,6 +644,642 @@ function buildBlockSpaceMatrixRows(params: {
   }
 }
 
+function formatTodayDDMMYYYY(): string {
+  const now = new Date();
+  const dd = String(now.getDate()).padStart(2, '0');
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const yyyy = now.getFullYear();
+  return `${dd}-${mm}-${yyyy}`;
+}
+
+function makeUniqueSheetName(raw: string, usedNames: Set<string>): string {
+  const cleaned = sanitizeXmlText(raw || 'ورقة')
+    .replace(/[:\\/?*[\]]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const base = (cleaned || 'جدول الكلف').slice(0, 31).trim() || 'ورقة';
+  if (!usedNames.has(base)) {
+    usedNames.add(base);
+    return base;
+  }
+  for (let i = 2; i < 200; i++) {
+    const suffix = ` (${i})`;
+    const candidate = `${base.slice(0, 31 - suffix.length).trim()}${suffix}`;
+    if (!usedNames.has(candidate)) {
+      usedNames.add(candidate);
+      return candidate;
+    }
+  }
+  const fallback = `كلف_${Date.now().toString().slice(-5)}`;
+  usedNames.add(fallback);
+  return fallback;
+}
+
+function formatApproxUnitNumFmt(unit: string): string {
+  const safeUnit = (unit || '').replace(/"/g, '').trim();
+  if (!safeUnit) return '#,##0.##;-#,##0.##;"0"';
+  return `#,##0.##" ${safeUnit}";-#,##0.##" ${safeUnit}";"0 ${safeUnit}"`;
+}
+
+function formatApproxCurrencyNumFmt(currency: string): string {
+  const code = (currency || 'USD').trim().toUpperCase();
+  if (code === 'USD') return '$#,##0.00;-$#,##0.00;"$0"';
+  if (code === 'EUR') return '€#,##0.00;-€#,##0.00;"€0"';
+  const safeCode = (currency || 'USD').replace(/"/g, '').trim();
+  return `#,##0.00" ${safeCode}";-#,##0.00" ${safeCode}";"0 ${safeCode}"`;
+}
+
+function formatArabicFloorsCount(count: number): string {
+  if (count === 0) return 'بدون طوابق';
+  if (count === 1) return 'طابق واحد';
+  if (count === 2) return 'طابقان';
+  if (count >= 3 && count <= 10) return `${count} طوابق`;
+  return `${count} طابقاً`;
+}
+
+function formatArabicBlocksCount(count: number): string {
+  if (count === 0) return 'بدون كتل مسجّلة';
+  if (count === 1) return 'كتلة واحدة';
+  if (count === 2) return 'كتلتان (2 بناء)';
+  if (count >= 3 && count <= 10) return `${count} كتل/أبنية`;
+  return `${count} كتلة/بناء`;
+}
+
+function buildSiteDescriptionText(blocks: Block[], quickMeasureBuildingName?: string): string {
+  if (blocks.length === 0) {
+    const qmName = (quickMeasureBuildingName || '').trim();
+    return qmName
+      ? `يضم الموقع: بناء واحد (${qmName}).`
+      : 'يضم الموقع: بنود القياس الحر للمشروع.';
+  }
+  const countLabel = formatArabicBlocksCount(blocks.length);
+  const perBlock = blocks
+    .map((b, i) => `${(b.name || `بناء ${i + 1}`).trim()}: ${formatArabicFloorsCount(b.floors.length)}`)
+    .join('، ');
+  return `يضم الموقع: ${countLabel} وعدد الطوابق لكل بناء (${perBlock}).`;
+}
+
+function calculateFloorBOQ(block: Block, floor: Floor): BOQQuantities {
+  const spaceBOQs: BOQQuantities[] = [];
+  const autoActive = isAutoLayoutActiveInBoq(floor);
+  const autoDetails = autoActive ? computeAutoLayoutBoqDetails(block.name, floor) : null;
+  const placedRatios = autoDetails ? getPlacedSpaceRatioMap(autoDetails.solved) : null;
+
+  for (const sp of floor.spaces) {
+    const calc = calculateSpace(sp);
+    const placedRatio = placedRatios?.get(sp.id) ?? 0;
+    if (
+      placedRatio > 0 &&
+      (calc.boq.block10 > 0 || calc.boq.block15 > 0 || calc.boq.block20 > 0)
+    ) {
+      const keepRatio = Math.max(0, 1 - placedRatio);
+      spaceBOQs.push({
+        ...calc.boq,
+        block10: calc.boq.block10 * keepRatio,
+        block15: calc.boq.block15 * keepRatio,
+        block20: calc.boq.block20 * keepRatio,
+      });
+    } else {
+      spaceBOQs.push(calc.boq);
+    }
+  }
+
+  if (autoDetails) {
+    const autoBoq = createEmptyBOQ();
+    autoBoq.block10 = autoDetails.block10;
+    autoBoq.block15 = autoDetails.block15;
+    autoBoq.block20 = autoDetails.block20;
+    for (const cb of autoDetails.customBlocks) {
+      if (cb.qty > 0) {
+        autoBoq.custom[cb.key] = (autoBoq.custom[cb.key] || 0) + cb.qty;
+      }
+    }
+    spaceBOQs.push(autoBoq);
+  } else if (isCadPlanActiveInBoq(floor)) {
+    const cad = computeCadFloorQuantities(block.name, floor);
+    const cadBoq = createEmptyBOQ();
+    cadBoq.block10 = cad.block10;
+    cadBoq.block15 = cad.block15;
+    cadBoq.block20 = cad.block20;
+    cadBoq.plaster = cad.plaster;
+    cadBoq.wallPaint = cad.wallPaint;
+    cadBoq.windowsAluminum = cad.windowsAluminum;
+    cadBoq.windowsIron = cad.windowsIron;
+    cadBoq.doorsWood = cad.doorsWood;
+    cadBoq.doorsAluminum = cad.doorsAluminum;
+    cadBoq.doorsIronSingle = cad.doorsIronSingle;
+    cadBoq.doorsIronDouble = cad.doorsIronDouble;
+    if (cad.concreteColumnsM3 > 0) {
+      cadBoq.custom[CAD_CONCRETE_COLUMNS_KEY] = cad.concreteColumnsM3;
+    }
+    spaceBOQs.push(cadBoq);
+  }
+
+  return sumBOQs(spaceBOQs);
+}
+
+interface ApproxCostEntry {
+  buildingName: string;
+  workType: 'إعادة تأهيل كامل' | 'إعادة تأهيل جزئي';
+  itemKey: string;
+  itemLabel: string;
+  unit: string;
+  qty: number;
+  unitPrice: number;
+}
+
+function collectApproxEntriesFromBoq(params: {
+  boq: BOQQuantities;
+  buildingName: string;
+  workType: 'إعادة تأهيل كامل' | 'إعادة تأهيل جزئي';
+  customCols: ReturnType<typeof collectProjectCustomColumns>;
+  unitPrices: Record<string, number>;
+}): ApproxCostEntry[] {
+  const { boq, buildingName, workType, customCols, unitPrices } = params;
+  const list: ApproxCostEntry[] = [];
+
+  for (const col of STANDARD_BOQ_COLUMNS) {
+    const qty = round2(safeNum(boq[col.key]));
+    if (qty <= 0) continue;
+    const itemLabel = col.key === 'plaster' ? 'طينة جدران' : col.label;
+    list.push({
+      buildingName,
+      workType,
+      itemKey: col.key,
+      itemLabel,
+      unit: col.unit,
+      qty,
+      unitPrice: round2(safeNum(unitPrices[col.key])),
+    });
+  }
+
+  for (const c of customCols) {
+    const qty = round2(safeNum(boq.custom[c.key]));
+    if (qty <= 0) continue;
+    list.push({
+      buildingName,
+      workType,
+      itemKey: c.key,
+      itemLabel: c.name,
+      unit: c.unit,
+      qty,
+      unitPrice: round2(safeNum(unitPrices[c.key])),
+    });
+  }
+
+  return list;
+}
+
+function buildApproxCostWorksheet(params: {
+  projectName: string;
+  todayStr: string;
+  descriptionText: string;
+  requiredNotes: string;
+  entries: ApproxCostEntry[];
+  currency: string;
+  cleanSignature: string;
+}): XLSX.WorkSheet {
+  const {
+    projectName,
+    todayStr,
+    descriptionText,
+    requiredNotes,
+    entries,
+    currency,
+    cleanSignature,
+  } = params;
+
+  const EMERALD_DARK = '004D36';
+  const GOLD_ACCENT = 'A69260';
+  const GOLD_TOTAL_BG = 'B49B67';
+  const GRAY_BAR = '8E9299';
+  const BORDER_DARK = '334155';
+
+  const DARK_THIN_BORDER = {
+    top: { style: 'thin', color: { rgb: BORDER_DARK } },
+    bottom: { style: 'thin', color: { rgb: BORDER_DARK } },
+    left: { style: 'thin', color: { rgb: BORDER_DARK } },
+    right: { style: 'thin', color: { rgb: BORDER_DARK } },
+  };
+  const TABLE_HDR_BORDER = {
+    top: { style: 'medium', color: { rgb: EMERALD_DARK } },
+    bottom: { style: 'medium', color: { rgb: EMERALD_DARK } },
+    left: { style: 'thin', color: { rgb: '475569' } },
+    right: { style: 'thin', color: { rgb: '475569' } },
+  };
+  const TOTAL_BORDER = {
+    top: { style: 'medium', color: { rgb: EMERALD_DARK } },
+    bottom: { style: 'medium', color: { rgb: EMERALD_DARK } },
+    left: { style: 'medium', color: { rgb: EMERALD_DARK } },
+    right: { style: 'medium', color: { rgb: EMERALD_DARK } },
+  };
+
+  const bannerTitleStyle: CellStyle = {
+    font: { name: FONT_NAME, sz: 14, bold: true, color: { rgb: 'FFFFFF' } },
+    fill: { patternType: 'solid', fgColor: { rgb: EMERALD_DARK } },
+    alignment: { horizontal: 'right', vertical: 'center', wrapText: true, readingOrder: 2 },
+    border: {
+      top: { style: 'medium', color: { rgb: GOLD_ACCENT } },
+      bottom: { style: 'medium', color: { rgb: GOLD_ACCENT } },
+      right: { style: 'medium', color: { rgb: EMERALD_DARK } },
+      left: { style: 'thin', color: { rgb: EMERALD_DARK } },
+    },
+  };
+  const bannerDateStyle: CellStyle = {
+    font: { name: FONT_NAME, sz: 11, bold: true, color: { rgb: 'FFFFFF' } },
+    fill: { patternType: 'solid', fgColor: { rgb: EMERALD_DARK } },
+    alignment: { horizontal: 'left', vertical: 'center', wrapText: true, readingOrder: 2 },
+    border: {
+      top: { style: 'medium', color: { rgb: GOLD_ACCENT } },
+      bottom: { style: 'medium', color: { rgb: GOLD_ACCENT } },
+      left: { style: 'medium', color: { rgb: EMERALD_DARK } },
+      right: { style: 'thin', color: { rgb: EMERALD_DARK } },
+    },
+  };
+  const sectionBarStyle: CellStyle = {
+    font: { name: FONT_NAME, sz: 11, bold: true, color: { rgb: 'FFFFFF' } },
+    fill: { patternType: 'solid', fgColor: { rgb: GRAY_BAR } },
+    alignment: { horizontal: 'right', vertical: 'center', wrapText: true, readingOrder: 2 },
+    border: DARK_THIN_BORDER,
+  };
+  const sectionBodyStyle: CellStyle = {
+    font: { name: FONT_NAME, sz: 10.5, bold: false, color: { rgb: '0F172A' } },
+    fill: { patternType: 'solid', fgColor: { rgb: 'FFFFFF' } },
+    alignment: { horizontal: 'right', vertical: 'center', wrapText: true, readingOrder: 2 },
+    border: DARK_THIN_BORDER,
+  };
+  const dividerStyle: CellStyle = {
+    fill: { patternType: 'solid', fgColor: { rgb: EMERALD_DARK } },
+  };
+  const hdrStyle: CellStyle = {
+    font: { name: FONT_NAME, sz: 11, bold: true, color: { rgb: 'FFFFFF' } },
+    fill: { patternType: 'solid', fgColor: { rgb: GRAY_BAR } },
+    alignment: { horizontal: 'center', vertical: 'center', wrapText: true, readingOrder: 2 },
+    border: TABLE_HDR_BORDER,
+  };
+  const buildingStyle = (zebra: boolean): CellStyle => ({
+    font: { name: FONT_NAME, sz: 10.5, bold: true, color: { rgb: '0F172A' } },
+    fill: { patternType: 'solid', fgColor: { rgb: zebra ? 'F8FAFC' : 'FFFFFF' } },
+    alignment: { horizontal: 'center', vertical: 'center', wrapText: true, readingOrder: 2 },
+    border: DARK_THIN_BORDER,
+  });
+  const workTypeStyle = (isFull: boolean): CellStyle => ({
+    font: { name: FONT_NAME, sz: 10, bold: true, color: { rgb: isFull ? '065F46' : '92400E' } },
+    fill: { patternType: 'solid', fgColor: { rgb: isFull ? 'ECFDF5' : 'FFFBEB' } },
+    alignment: { horizontal: 'center', vertical: 'center', wrapText: true, readingOrder: 2 },
+    border: DARK_THIN_BORDER,
+  });
+  const scopeStyle = (zebra: boolean): CellStyle => ({
+    font: { name: FONT_NAME, sz: 10.5, bold: false, color: { rgb: '0F172A' } },
+    fill: { patternType: 'solid', fgColor: { rgb: zebra ? 'F8FAFC' : 'FFFFFF' } },
+    alignment: { horizontal: 'center', vertical: 'center', wrapText: true, readingOrder: 2 },
+    border: DARK_THIN_BORDER,
+  });
+  const qtyStyle = (zebra: boolean, unit: string): CellStyle => ({
+    font: { name: FONT_NAME, sz: 10.5, bold: true, color: { rgb: '0F172A' } },
+    fill: { patternType: 'solid', fgColor: { rgb: zebra ? 'F8FAFC' : 'FFFFFF' } },
+    alignment: { horizontal: 'center', vertical: 'center', wrapText: true, readingOrder: 2 },
+    border: DARK_THIN_BORDER,
+    numFmt: formatApproxUnitNumFmt(unit),
+  });
+  const priceStyle = (zebra: boolean): CellStyle => ({
+    font: { name: FONT_NAME, sz: 10.5, bold: false, color: { rgb: '0F172A' } },
+    fill: { patternType: 'solid', fgColor: { rgb: zebra ? 'FEFCE8' : 'FFFDF5' } },
+    alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
+    border: DARK_THIN_BORDER,
+    numFmt: '#,##0.##;-#,##0.##;"0"',
+  });
+  const currencyFmt = formatApproxCurrencyNumFmt(currency);
+  const totalCellStyle = (zebra: boolean): CellStyle => ({
+    font: { name: FONT_NAME, sz: 10.5, bold: true, color: { rgb: '0F172A' } },
+    fill: { patternType: 'solid', fgColor: { rgb: zebra ? 'F1F5F9' : 'FFFFFF' } },
+    alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
+    border: DARK_THIN_BORDER,
+    numFmt: currencyFmt,
+  });
+  const footerLabelStyle: CellStyle = {
+    font: { name: FONT_NAME, sz: 12, bold: true, color: { rgb: '0F172A' } },
+    fill: { patternType: 'solid', fgColor: { rgb: 'F8FAFC' } },
+    alignment: { horizontal: 'center', vertical: 'center', wrapText: true, readingOrder: 2 },
+    border: TOTAL_BORDER,
+  };
+  const footerSumStyle: CellStyle = {
+    font: { name: FONT_NAME, sz: 12, bold: true, color: { rgb: 'C00000' } },
+    fill: { patternType: 'solid', fgColor: { rgb: GOLD_TOTAL_BG } },
+    alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
+    border: TOTAL_BORDER,
+    numFmt: currencyFmt,
+  };
+  const sigStyle: CellStyle = {
+    font: { name: FONT_NAME, sz: 9, bold: true, color: { rgb: '64748B' } },
+    fill: { patternType: 'solid', fgColor: { rgb: 'F8FAFC' } },
+    alignment: { horizontal: 'center', vertical: 'center', wrapText: true, readingOrder: 2 },
+    border: THIN_BORDER,
+  };
+
+  const rows: StyledCell[][] = [];
+  const heights: { hpt: number }[] = [];
+  const merges: { s: { r: number; c: number }; e: { r: number; c: number } }[] = [];
+  const colWidths = [24, 22, 46, 22, 18, 22];
+
+  // Row 0 (Excel Row 1): Main Emerald Header Banner
+  const titleText = `${projectName || 'اسم المشروع'} : جدول الكلف التقريبية`;
+  const dateText = `التاريخ : ${todayStr}`;
+  rows.push([
+    strCell(titleText, bannerTitleStyle),
+    strCell('', bannerTitleStyle),
+    strCell('', bannerTitleStyle),
+    strCell('', bannerTitleStyle),
+    strCell(dateText, bannerDateStyle),
+    strCell('', bannerDateStyle),
+  ]);
+  heights.push({ hpt: Math.max(40, estimateRowHeight([titleText], 68, 40)) });
+  merges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: 3 } });
+  merges.push({ s: { r: 0, c: 4 }, e: { r: 0, c: 5 } });
+
+  // Row 1 (Excel Row 2): "وصف المشروع" section title bar
+  rows.push(
+    Array.from({ length: 6 }, (_, i) => strCell(i === 0 ? 'وصف المشروع' : '', sectionBarStyle))
+  );
+  heights.push({ hpt: 26 });
+  merges.push({ s: { r: 1, c: 0 }, e: { r: 1, c: 5 } });
+
+  // Row 2 (Excel Row 3): Project description content
+  rows.push(
+    Array.from({ length: 6 }, (_, i) => strCell(i === 0 ? descriptionText : '', sectionBodyStyle))
+  );
+  heights.push({ hpt: Math.max(46, estimateRowHeight([descriptionText], 105, 46)) });
+  merges.push({ s: { r: 2, c: 0 }, e: { r: 2, c: 5 } });
+
+  // Row 3 (Excel Row 4): "المطلوب" section title bar
+  rows.push(
+    Array.from({ length: 6 }, (_, i) => strCell(i === 0 ? 'المطلوب' : '', sectionBarStyle))
+  );
+  heights.push({ hpt: 26 });
+  merges.push({ s: { r: 3, c: 0 }, e: { r: 3, c: 5 } });
+
+  // Row 4 (Excel Row 5): Required / Engineer notes content (blank by default if none)
+  rows.push(
+    Array.from({ length: 6 }, (_, i) => strCell(i === 0 ? requiredNotes : '', sectionBodyStyle))
+  );
+  heights.push({
+    hpt: requiredNotes ? Math.max(54, estimateRowHeight([requiredNotes], 105, 54)) : 56,
+  });
+  merges.push({ s: { r: 4, c: 0 }, e: { r: 4, c: 5 } });
+
+  // Row 5 (Excel Row 6): Dark emerald visual divider matching template
+  rows.push(Array.from({ length: 6 }, () => strCell('', dividerStyle)));
+  heights.push({ hpt: 9 });
+  merges.push({ s: { r: 5, c: 0 }, e: { r: 5, c: 5 } });
+
+  // Row 6 (Excel Row 7): 6-Column Table Header (RTL Right -> Left)
+  const headers = [
+    'البناء',
+    'نوعية الأعمال',
+    'نطاق الأعمال',
+    'مجموع المساحات',
+    'المتر المربع',
+    'الكلفة الإجمالية',
+  ];
+  rows.push(headers.map((h) => strCell(h, hdrStyle)));
+  heights.push({ hpt: estimateHeaderRowHeight(headers, colWidths, 40) });
+
+  const firstDataExcelRow = 8;
+  let grandTotalCached = 0;
+
+  if (entries.length === 0) {
+    const emptyR = rows.length + 1;
+    rows.push([
+      strCell(projectName || 'الموقع', buildingStyle(false)),
+      strCell('إعادة تأهيل جزئي', workTypeStyle(false)),
+      strCell('لا توجد بنود محسوبة لهذا القسم حالياً', scopeStyle(false)),
+      numCell(0, qtyStyle(false, 'م²')),
+      numCell(0, priceStyle(false)),
+      formulaCell(`D${emptyR}*E${emptyR}`, totalCellStyle(false), 0),
+    ]);
+    heights.push({ hpt: 32 });
+  } else {
+    entries.forEach((entry, idx) => {
+      const zebra = idx % 2 === 1;
+      const excelRow = rows.length + 1;
+      const lineTotal = round2(entry.qty * entry.unitPrice);
+      grandTotalCached += lineTotal;
+      const isFull = entry.workType === 'إعادة تأهيل كامل';
+
+      rows.push([
+        strCell(entry.buildingName, buildingStyle(zebra)),
+        strCell(entry.workType, workTypeStyle(isFull)),
+        strCell(entry.itemLabel, scopeStyle(zebra)),
+        numCell(entry.qty, qtyStyle(zebra, entry.unit)),
+        numCell(entry.unitPrice, priceStyle(zebra)),
+        formulaCell(`D${excelRow}*E${excelRow}`, totalCellStyle(zebra), lineTotal),
+      ]);
+      heights.push({
+        hpt: Math.max(
+          30,
+          estimateRowHeight([entry.buildingName], 20, 30),
+          estimateRowHeight([entry.itemLabel], 40, 30)
+        ),
+      });
+    });
+  }
+
+  const lastDataExcelRow = rows.length;
+  const totalRowIdx = rows.length;
+
+  // Footer Grand Total Row (merged A:E + SUM formula in F)
+  rows.push([
+    strCell('مجموع الكلفة التقريبية', footerLabelStyle),
+    strCell('', footerLabelStyle),
+    strCell('', footerLabelStyle),
+    strCell('', footerLabelStyle),
+    strCell('', footerLabelStyle),
+    formulaCell(
+      `SUM(F${firstDataExcelRow}:F${lastDataExcelRow})`,
+      footerSumStyle,
+      round2(grandTotalCached)
+    ),
+  ]);
+  heights.push({ hpt: 38 });
+  merges.push({ s: { r: totalRowIdx, c: 0 }, e: { r: totalRowIdx, c: 4 } });
+
+  // Spacer + Ownership footer row (protected)
+  rows.push([]);
+  heights.push({ hpt: 10 });
+  const sigRowIdx = rows.length;
+  rows.push(
+    Array.from({ length: 6 }, (_, i) =>
+      strCell(i === 0 ? `حقوق الملكية والبرمجة: ${cleanSignature}` : '', sigStyle)
+    )
+  );
+  heights.push({ hpt: 24 });
+  merges.push({ s: { r: sigRowIdx, c: 0 }, e: { r: sigRowIdx, c: 5 } });
+
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  ws['!views'] = [{ rightToLeft: true, state: 'frozen', xSplit: 0, ySplit: 7 }];
+  ws['!autofilter'] = { ref: `A7:F${lastDataExcelRow}` };
+  ws['!merges'] = merges;
+  ws['!rows'] = heights;
+  ws['!cols'] = colWidths.map((wch) => ({ wch }));
+  return ws;
+}
+
+function appendApproxCostSheets(params: {
+  wb: XLSX.WorkBook;
+  project: Project;
+  blocks: Block[];
+  includeQuickMeasure: boolean;
+  resolvedUnitPrices: Record<string, number>;
+  cleanSignature: string;
+}): void {
+  const { wb, project, blocks, includeQuickMeasure, resolvedUnitPrices, cleanSignature } = params;
+  const usedNames = new Set<string>(wb.SheetNames);
+  const projectDisplayName = (project.name || '').trim() || 'اسم المشروع';
+  const todayStr = formatTodayDDMMYYYY();
+  const currency = project.currency || 'USD';
+  const customCols = collectProjectCustomColumns({ ...project, blocks });
+  const qmBuilding = (project.quickMeasureBuildingName || '').trim();
+  const descriptionText = buildSiteDescriptionText(blocks, qmBuilding);
+  const requiredNotes = (project.generalNotes || '').trim();
+
+  const qmBOQ = includeQuickMeasure ? calculateQuickMeasureBOQ(project) : createEmptyBOQ();
+  const hasQuickMeasure =
+    includeQuickMeasure &&
+    (STANDARD_BOQ_COLUMNS.some((c) => round2(qmBOQ[c.key]) > 0) ||
+      customCols.some((c) => round2(qmBOQ.custom[c.key] || 0) > 0));
+
+  const getBlockWorkType = (bSumBoq: BOQQuantities): 'إعادة تأهيل كامل' | 'إعادة تأهيل جزئي' =>
+    round2(bSumBoq.plaster) > 0 && round2(bSumBoq.ceilingPlaster) > 0
+      ? 'إعادة تأهيل كامل'
+      : 'إعادة تأهيل جزئي';
+
+  const hasMultiFloors = blocks.some((b) => b.floors.length > 1);
+  const shouldSplitSheets = blocks.length > 1 || hasMultiFloors;
+
+  if (!shouldSplitSheets) {
+    // Simple project (0 or 1 block, <= 1 floor): single sheet named after the actual project name
+    const entries: ApproxCostEntry[] = [];
+    if (blocks.length === 1) {
+      const b = blocks[0];
+      const bSum = calculateBlockSummary(b);
+      const bName = (b.name || projectDisplayName).trim();
+      entries.push(
+        ...collectApproxEntriesFromBoq({
+          boq: bSum.boq,
+          buildingName: bName,
+          workType: getBlockWorkType(bSum.boq),
+          customCols,
+          unitPrices: resolvedUnitPrices,
+        })
+      );
+    }
+    if (hasQuickMeasure) {
+      entries.push(
+        ...collectApproxEntriesFromBoq({
+          boq: qmBOQ,
+          buildingName: qmBuilding || 'القياس الحر',
+          workType: getBlockWorkType(qmBOQ),
+          customCols,
+          unitPrices: resolvedUnitPrices,
+        })
+      );
+    }
+
+    const ws = buildApproxCostWorksheet({
+      projectName: projectDisplayName,
+      todayStr,
+      descriptionText,
+      requiredNotes,
+      entries,
+      currency,
+      cleanSignature,
+    });
+    const sheetName = makeUniqueSheetName(projectDisplayName, usedNames);
+    XLSX.utils.book_append_sheet(wb, ws, sheetName);
+    return;
+  }
+
+  // Multi-building or multi-floor: separate worksheet per building (1 floor) or per floor (>1 floor)
+  blocks.forEach((block, bIdx) => {
+    const bName = (block.name || `بناء ${bIdx + 1}`).trim();
+    const bSum = calculateBlockSummary(block);
+    const workType = getBlockWorkType(bSum.boq);
+
+    if (block.floors.length <= 1) {
+      const entries = collectApproxEntriesFromBoq({
+        boq: bSum.boq,
+        buildingName: bName,
+        workType,
+        customCols,
+        unitPrices: resolvedUnitPrices,
+      });
+      const ws = buildApproxCostWorksheet({
+        projectName: projectDisplayName,
+        todayStr,
+        descriptionText,
+        requiredNotes,
+        entries,
+        currency,
+        cleanSignature,
+      });
+      const sheetName = makeUniqueSheetName(bName, usedNames);
+      XLSX.utils.book_append_sheet(wb, ws, sheetName);
+    } else {
+      const gw = calculateBlockGeneralWorks(block);
+      block.floors.forEach((floor, fIdx) => {
+        const fName = (floor.name || `طابق ${fIdx + 1}`).trim();
+        const isLastFloor = fIdx === block.floors.length - 1;
+        const floorBoq = calculateFloorBOQ(block, floor);
+        const effectiveBoq = isLastFloor ? sumBOQs([floorBoq, gw.boq]) : floorBoq;
+
+        const entries = collectApproxEntriesFromBoq({
+          boq: effectiveBoq,
+          buildingName: bName,
+          workType,
+          customCols,
+          unitPrices: resolvedUnitPrices,
+        });
+        const ws = buildApproxCostWorksheet({
+          projectName: projectDisplayName,
+          todayStr,
+          descriptionText,
+          requiredNotes,
+          entries,
+          currency,
+          cleanSignature,
+        });
+        const rawSheetName = blocks.length > 1 ? `${bName} - ${fName}` : fName;
+        const sheetName = makeUniqueSheetName(rawSheetName, usedNames);
+        XLSX.utils.book_append_sheet(wb, ws, sheetName);
+      });
+    }
+  });
+
+  if (hasQuickMeasure) {
+    const qmEntries = collectApproxEntriesFromBoq({
+      boq: qmBOQ,
+      buildingName: qmBuilding || 'القياس الحر',
+      workType: getBlockWorkType(qmBOQ),
+      customCols,
+      unitPrices: resolvedUnitPrices,
+    });
+    const wsQm = buildApproxCostWorksheet({
+      projectName: projectDisplayName,
+      todayStr,
+      descriptionText,
+      requiredNotes,
+      entries: qmEntries,
+      currency,
+      cleanSignature,
+    });
+    const qmSheetName = makeUniqueSheetName(
+      qmBuilding ? `القياس الحر - ${qmBuilding}` : 'القياس الحر',
+      usedNames
+    );
+    XLSX.utils.book_append_sheet(wb, wsQm, qmSheetName);
+  }
+}
+
 export function buildProjectExcelWorkbook(
   project: Project,
   ownerSignature = '© م. محمد عواد — جميع الحقوق محفوظة',
@@ -747,7 +1390,7 @@ export function buildProjectExcelWorkbook(
     strCell(currency, STYLES.metaValue),
     strCell('', STYLES.metaValue),
   ]);
-  const wsDetColWidths = [10, 24, 16, 42, 11, 11, 17, 17, 19, 58];
+  const wsDetColWidths = [12, 26, 18, 44, 12, 12, 19, 19, 21, 60];
   wsDetHeights.push({
     hpt: Math.max(
       30,
@@ -953,6 +1596,8 @@ export function buildProjectExcelWorkbook(
     });
   }
 
+  const wsDetLastDataRow = wsDetRows.length;
+
   // Spacer before summary block
   wsDetRows.push([]);
   wsDetHeights.push({ hpt: 12 });
@@ -1143,6 +1788,9 @@ export function buildProjectExcelWorkbook(
 
   const wsDetailed = XLSX.utils.aoa_to_sheet(wsDetRows);
   wsDetailed['!views'] = [{ rightToLeft: true, state: 'frozen', xSplit: 0, ySplit: 6 }];
+  wsDetailed['!autofilter'] = {
+    ref: `A5:${colLetter(wsDetTotalCols - 1)}${Math.max(5, wsDetLastDataRow)}`,
+  };
   wsDetailed['!merges'] = wsDetMerges;
   wsDetailed['!rows'] = wsDetHeights;
   wsDetailed['!cols'] = wsDetColWidths.map((wch) => ({ wch }));
@@ -1446,6 +2094,9 @@ export function buildProjectExcelWorkbook(
 
   const ws1 = XLSX.utils.aoa_to_sheet(ws1Rows);
   ws1['!views'] = [{ rightToLeft: true, state: 'frozen', xSplit: 0, ySplit: 5 }];
+  ws1['!autofilter'] = {
+    ref: `A4:${colLetter(totalCols - 1)}4`,
+  };
   ws1['!merges'] = ws1Merges;
   ws1['!rows'] = ws1RowHeights;
   ws1['!cols'] = ws1ColWidths.map((wch) => ({ wch }));
@@ -1700,6 +2351,9 @@ export function buildProjectExcelWorkbook(
 
   const ws2 = XLSX.utils.aoa_to_sheet(ws2Rows);
   ws2['!views'] = [{ rightToLeft: true, state: 'frozen', xSplit: 0, ySplit: 4 }];
+  ws2['!autofilter'] = {
+    ref: `A4:${colLetter(ws2TotalCols - 1)}${Math.max(4, lastItemExcelRow)}`,
+  };
   ws2['!merges'] = ws2Merges;
   ws2['!rows'] = ws2RowHeights;
   ws2['!cols'] = ws2ColWidths.map((wch) => ({ wch }));
@@ -1712,7 +2366,7 @@ export function buildProjectExcelWorkbook(
   // 1. اسم الكتلة | 2. عدد الطوابق | 3. مساحة الطابق (م²) | 4. المساحة الإجمالية (م²)
   // 5. التكلفة الكلية | 6. تكلفة المتر المربع الواحد | 7. الأعمال | 8. ملاحظات البناء
   // =========================================================================
-  const ws3ColWidths = [26, 14, 18, 20, 20, 24, 54, 38];
+  const ws3ColWidths = [28, 16, 20, 22, 22, 26, 56, 40];
   const ws3Rows: StyledCell[][] = [];
   const ws3Heights: { hpt: number }[] = [];
   const ws3Merges: { s: { r: number; c: number }; e: { r: number; c: number } }[] = [];
@@ -1912,11 +2566,26 @@ export function buildProjectExcelWorkbook(
 
   const ws3 = XLSX.utils.aoa_to_sheet(ws3Rows);
   ws3['!views'] = [{ rightToLeft: true, state: 'frozen', xSplit: 0, ySplit: 4 }];
+  ws3['!autofilter'] = {
+    ref: `A4:H${Math.max(4, ws3LastBlockExcelRow)}`,
+  };
   ws3['!merges'] = ws3Merges;
   ws3['!rows'] = ws3Heights;
   ws3['!cols'] = ws3ColWidths.map((wch) => ({ wch }));
 
   XLSX.utils.book_append_sheet(wb, ws3, 'ملخص المباني والكتل');
+
+  // =========================================================================
+  // NEW REPORT: جدول الكلف التقريبية (Single sheet or split by building/floor)
+  // =========================================================================
+  appendApproxCostSheets({
+    wb,
+    project,
+    blocks: project.blocks,
+    includeQuickMeasure: true,
+    resolvedUnitPrices,
+    cleanSignature,
+  });
 
   return wb;
 }
@@ -1985,10 +2654,10 @@ export function buildBlockExcelWorkbook(
     strCell('التاريخ', STYLES.metaLabel),
     strCell(project.date || '-', STYLES.metaValue),
   ]);
-  pricingHeights.push({ hpt: 24 });
+  pricingHeights.push({ hpt: 30 });
 
   pricingRows.push([]);
-  pricingHeights.push({ hpt: 10 });
+  pricingHeights.push({ hpt: 12 });
 
   pricingRows.push([
     strCell('م', STYLES.tableHeader),
@@ -1998,7 +2667,7 @@ export function buildBlockExcelWorkbook(
     strCell(`السعر الإفرادي (${currency})`, STYLES.tableHeader),
     strCell(`التكلفة الإجمالية (${currency})`, STYLES.tableHeaderHighlight),
   ]);
-  pricingHeights.push({ hpt: 34 });
+  pricingHeights.push({ hpt: 44 });
 
   const allBlockItems: { key: string; label: string; unit: string; qty: number }[] = [
     ...STANDARD_BOQ_COLUMNS.map((c) => ({
@@ -2086,15 +2755,18 @@ export function buildBlockExcelWorkbook(
 
   const wsPricing = XLSX.utils.aoa_to_sheet(pricingRows);
   wsPricing['!views'] = [{ rightToLeft: true, state: 'frozen', xSplit: 0, ySplit: 4 }];
+  wsPricing['!autofilter'] = {
+    ref: `A4:F${Math.max(4, lastPriceExcelRow)}`,
+  };
   wsPricing['!merges'] = pricingMerges;
   wsPricing['!rows'] = pricingHeights;
   wsPricing['!cols'] = [
-    { wch: 9 },
-    { wch: 38 },
-    { wch: 12 },
-    { wch: 18 },
+    { wch: 11 },
+    { wch: 40 },
+    { wch: 14 },
     { wch: 20 },
     { wch: 22 },
+    { wch: 24 },
   ];
 
   // =========================================================================
@@ -2189,15 +2861,18 @@ export function buildBlockExcelWorkbook(
 
   const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
   wsSummary['!views'] = [{ rightToLeft: true }];
+  wsSummary['!autofilter'] = {
+    ref: `A4:G${dataExcelRow}`,
+  };
   wsSummary['!merges'] = summaryMerges;
   wsSummary['!rows'] = summaryHeights;
   wsSummary['!cols'] = [
-    { wch: 26 }, // اسم الكتلة
-    { wch: 14 }, // عدد الطوابق
-    { wch: 18 }, // مساحة الطابق
-    { wch: 20 }, // المساحة الإجمالية
-    { wch: 20 }, // التكلفة الكلية
-    { wch: 24 }, // تكلفة المتر المربع الواحد
+    { wch: 28 }, // اسم الكتلة
+    { wch: 16 }, // عدد الطوابق
+    { wch: 20 }, // مساحة الطابق
+    { wch: 22 }, // المساحة الإجمالية
+    { wch: 22 }, // التكلفة الكلية
+    { wch: 26 }, // تكلفة المتر المربع الواحد
     { wch: 64 }, // الأعمال
   ];
 
@@ -2351,12 +3026,25 @@ export function buildBlockExcelWorkbook(
   const wsSpaces = XLSX.utils.aoa_to_sheet(spaceRows);
   wsSpaces['!merges'] = spaceMerges;
   wsSpaces['!views'] = [{ rightToLeft: true, state: 'frozen', xSplit: 0, ySplit: 5 }];
+  wsSpaces['!autofilter'] = {
+    ref: `A4:${colLetter(spTotalCols - 1)}${Math.max(5, spDataEndExcelRow)}`,
+  };
   wsSpaces['!rows'] = spaceHeights;
   wsSpaces['!cols'] = spColWidths.map((wch) => ({ wch }));
 
   XLSX.utils.book_append_sheet(wb, wsSummary, 'ملخص الكتلة والتكلفة');
   XLSX.utils.book_append_sheet(wb, wsPricing, 'تفاصيل الأسعار والكميات');
   XLSX.utils.book_append_sheet(wb, wsSpaces, 'تفاصيل الفراغات');
+
+  // Append new جدول الكلف التقريبية sheet(s) for this block export as well
+  appendApproxCostSheets({
+    wb,
+    project,
+    blocks: [block],
+    includeQuickMeasure: false,
+    resolvedUnitPrices: resolvedPrices,
+    cleanSignature,
+  });
 
   return wb;
 }

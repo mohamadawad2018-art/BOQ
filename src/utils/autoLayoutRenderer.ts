@@ -85,6 +85,70 @@ export interface AutoLayoutRenderOptions {
   activeMeasurement?: ActiveMeasurement | null;
   measureHoverSnap?: MeasureSnapPoint | null;
   measureMagnifier?: MeasureMagnifierState | null;
+  /** Optional in-memory sketch background image aligned to world bounds for visual verification. */
+  sketchUnderlay?: {
+    image: HTMLImageElement;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    opacity: number;
+    rotationDeg?: number;
+    flipX?: boolean;
+    editHandles?: boolean;
+  } | null;
+}
+
+export type SketchUnderlayHit =
+  | 'rotate'
+  | 'corner_tl'
+  | 'corner_tr'
+  | 'corner_br'
+  | 'corner_bl'
+  | 'body'
+  | null;
+
+const SKETCH_ROTATE_STEM_PX = 34;
+
+export function hitTestSketchUnderlayHandle(
+  screenX: number,
+  screenY: number,
+  underlay: { x: number; y: number; w: number; h: number; rotationDeg?: number },
+  vp: AutoLayoutViewport
+): SketchUnderlayHit {
+  const ux = vp.offsetX + underlay.x * vp.zoom;
+  const uy = vp.offsetY + underlay.y * vp.zoom;
+  const uw = underlay.w * vp.zoom;
+  const uh = underlay.h * vp.zoom;
+  const cx = ux + uw / 2;
+  const cy = uy + uh / 2;
+  const rad = ((underlay.rotationDeg ?? 0) * Math.PI) / 180;
+  const cos = Math.cos(-rad);
+  const sin = Math.sin(-rad);
+  const dx = screenX - cx;
+  const dy = screenY - cy;
+  const lx = dx * cos - dy * sin;
+  const ly = dx * sin + dy * cos;
+
+  const hw = uw / 2;
+  const hh = uh / 2;
+
+  // Top rotation knob above top-center edge
+  if (Math.hypot(lx, ly - (-hh - SKETCH_ROTATE_STEM_PX)) <= 24) {
+    return 'rotate';
+  }
+  // 4 corner resize handles (generous touch radius)
+  const cornerHit = 22;
+  if (Math.hypot(lx - -hw, ly - -hh) <= cornerHit) return 'corner_tl';
+  if (Math.hypot(lx - hw, ly - -hh) <= cornerHit) return 'corner_tr';
+  if (Math.hypot(lx - hw, ly - hh) <= cornerHit) return 'corner_br';
+  if (Math.hypot(lx - -hw, ly - hh) <= cornerHit) return 'corner_bl';
+
+  // Image body
+  if (Math.abs(lx) <= hw + 6 && Math.abs(ly) <= hh + 6) {
+    return 'body';
+  }
+  return null;
 }
 
 export function worldToScreen(wx: number, wy: number, vp: AutoLayoutViewport): { x: number; y: number } {
@@ -1374,6 +1438,103 @@ export function renderAutoLayout(
   // 1. Background
   ctx.fillStyle = '#0b0f19';
   ctx.fillRect(0, 0, width, height);
+
+  // 1b. Optional in-memory transparent sketch underlay
+  const underlay = options.sketchUnderlay;
+  if (underlay && underlay.opacity > 0 && underlay.image.complete && underlay.image.naturalWidth > 0) {
+    const ux = vp.offsetX + underlay.x * vp.zoom;
+    const uy = vp.offsetY + underlay.y * vp.zoom;
+    const uw = underlay.w * vp.zoom;
+    const uh = underlay.h * vp.zoom;
+    if (uw > 4 && uh > 4) {
+      const cx = ux + uw / 2;
+      const cy = uy + uh / 2;
+      const deg = underlay.rotationDeg ?? 0;
+      const rad = (deg * Math.PI) / 180;
+      const fx = underlay.flipX ? -1 : 1;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(1, underlay.opacity));
+      ctx.translate(cx, cy);
+      if (rad !== 0) ctx.rotate(rad);
+      if (fx !== 1) ctx.scale(fx, 1);
+      ctx.drawImage(underlay.image, -uw / 2, -uh / 2, uw, uh);
+      ctx.restore();
+
+      // Interactive direct-manipulation frame + 4 corner scale handles + top rotation knob
+      if (underlay.editHandles) {
+        const hw = uw / 2;
+        const hh = uh / 2;
+        ctx.save();
+        ctx.translate(cx, cy);
+        if (rad !== 0) ctx.rotate(rad);
+
+        // Dashed amber outline around the image
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([7, 5]);
+        ctx.strokeRect(-hw, -hh, uw, uh);
+        ctx.setLineDash([]);
+
+        // Stem + top rotation handle
+        ctx.beginPath();
+        ctx.moveTo(0, -hh);
+        ctx.lineTo(0, -hh - SKETCH_ROTATE_STEM_PX);
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(0, -hh - SKETCH_ROTATE_STEM_PX, 13, 0, Math.PI * 2);
+        ctx.fillStyle = '#0f172a';
+        ctx.fill();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = '#fbbf24';
+        ctx.stroke();
+
+        // Crisp circular arrow glyph inside knob
+        ctx.beginPath();
+        ctx.arc(0, -hh - SKETCH_ROTATE_STEM_PX, 5.5, -Math.PI * 0.75, Math.PI * 0.85);
+        ctx.strokeStyle = '#fde68a';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+
+        // Live angle readout badge right next to rotation knob when rotated
+        if (Math.abs(Math.round(deg)) > 0) {
+          const angleLabel = `${Math.round(deg)}°`;
+          ctx.font = 'bold 11px monospace';
+          const tw = ctx.measureText(angleLabel).width;
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+          ctx.fillRect(18, -hh - SKETCH_ROTATE_STEM_PX - 10, tw + 10, 20);
+          ctx.strokeStyle = '#fbbf24';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(18, -hh - SKETCH_ROTATE_STEM_PX - 10, tw + 10, 20);
+          ctx.fillStyle = '#fde68a';
+          ctx.textBaseline = 'middle';
+          ctx.textAlign = 'left';
+          ctx.fillText(angleLabel, 23, -hh - SKETCH_ROTATE_STEM_PX);
+        }
+
+        // 4 corner resize handles
+        const corners: Array<[number, number]> = [
+          [-hw, -hh],
+          [hw, -hh],
+          [hw, hh],
+          [-hw, hh],
+        ];
+        for (const [kx, ky] of corners) {
+          ctx.beginPath();
+          ctx.arc(kx, ky, 9, 0, Math.PI * 2);
+          ctx.fillStyle = '#fbbf24';
+          ctx.fill();
+          ctx.lineWidth = 2.5;
+          ctx.strokeStyle = '#0f172a';
+          ctx.stroke();
+        }
+
+        ctx.restore();
+      }
+    }
+  }
 
   // 2. Grid
   if (options.showGrid) {

@@ -2836,10 +2836,18 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
     if (!hasExportableSource(req.source)) return;
     try {
       setExportBusy(true);
+      const activeFloorIndex = Math.max(
+        0,
+        activeBlock.floors.findIndex((f) => f.id === activeFloor.id)
+      );
       const opts = {
         projectName: project.name,
         buildingName: activeBlock.name,
         floor: { ...activeFloor, cadPlan: plan },
+        floorIndex: activeFloorIndex,
+        allFloors: activeBlock.floors.map((f) =>
+          f.id === activeFloor.id ? { ...f, cadPlan: plan } : f
+        ),
         unit: req.unit,
         version: req.version,
         plotStyle: req.plotStyle,
@@ -2850,6 +2858,7 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
         includeSanitaryFixtures: req.includeSanitaryFixtures,
         includeSheetFrame: req.includeSheetFrame,
         includeOpeningSchedules: req.includeOpeningSchedules,
+        includeFinishesSchedule: req.includeFinishesSchedule,
         openingScheduleOptions: req.openingScheduleOptions,
         ownerSignature,
       };
@@ -4784,6 +4793,13 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
         buildingName={activeBlock.name}
         projectName={project.name}
         floor={exportFloor}
+        floorIndex={Math.max(
+          0,
+          activeBlock.floors.findIndex((f) => f.id === activeFloor.id)
+        )}
+        allFloors={activeBlock.floors.map((f) =>
+          f.id === activeFloor.id ? exportFloor ?? f : f
+        )}
         busy={exportBusy}
         activeMode={cadMode}
         hasAutoLayout={(activeFloor.autoLayout?.roomPlacements?.length ?? 0) > 0}

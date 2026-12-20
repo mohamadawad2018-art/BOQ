@@ -96,6 +96,7 @@ export interface DxfExportRequest {
   includeSanitaryFixtures: boolean;
   includeSheetFrame: boolean;
   includeOpeningSchedules: boolean;
+  includeFinishesSchedule: boolean;
   openingScheduleOptions: OpeningScheduleOptions;
 }
 
@@ -105,6 +106,8 @@ export interface CadExportModalProps {
   buildingName: string;
   projectName?: string;
   floor?: Floor;
+  floorIndex?: number;
+  allFloors?: Floor[];
   busy: boolean;
   activeMode?: 'auto' | 'manual';
   hasAutoLayout?: boolean;
@@ -286,6 +289,8 @@ export const CadExportModal: React.FC<CadExportModalProps> = ({
   buildingName,
   projectName = '',
   floor,
+  floorIndex = 0,
+  allFloors,
   busy,
   activeMode = 'manual',
   hasAutoLayout = false,
@@ -303,6 +308,7 @@ export const CadExportModal: React.FC<CadExportModalProps> = ({
   const [includePinned, setIncludePinned] = useState(true);
   const [includeExtras, setIncludeExtras] = useState(true);
   const [includeOpeningSchedules, setIncludeOpeningSchedules] = useState(true);
+  const [includeFinishesSchedule, setIncludeFinishesSchedule] = useState(true);
   const [scheduleFillMode, setScheduleFillMode] = useState<OpeningScheduleFillMode>('sequential');
   const [scheduleMaxRows, setScheduleMaxRows] = useState<OpeningScheduleMaxRowsSetting>('auto');
   const [alignTableHeights, setAlignTableHeights] = useState(false);
@@ -365,6 +371,8 @@ export const CadExportModal: React.FC<CadExportModalProps> = ({
         projectName: projectName || buildingName || 'مخطط',
         buildingName,
         floor,
+        floorIndex,
+        allFloors,
         unit: dxfUnit,
         version: dxfVersion,
         plotStyle,
@@ -375,6 +383,7 @@ export const CadExportModal: React.FC<CadExportModalProps> = ({
         includeSanitaryFixtures: includeExtras,
         includeSheetFrame,
         includeOpeningSchedules,
+        includeFinishesSchedule,
         openingScheduleOptions,
       });
       return parseDxfPreview(content);
@@ -384,6 +393,8 @@ export const CadExportModal: React.FC<CadExportModalProps> = ({
   }, [
     open,
     floor,
+    floorIndex,
+    allFloors,
     source,
     projectName,
     buildingName,
@@ -397,6 +408,7 @@ export const CadExportModal: React.FC<CadExportModalProps> = ({
     includeExtras,
     includeSheetFrame,
     includeOpeningSchedules,
+    includeFinishesSchedule,
     openingScheduleOptions,
   ]);
 
@@ -434,6 +446,7 @@ export const CadExportModal: React.FC<CadExportModalProps> = ({
       includeSanitaryFixtures: includeExtras,
       includeSheetFrame,
       includeOpeningSchedules,
+      includeFinishesSchedule,
       openingScheduleOptions,
     });
   };
@@ -943,6 +956,15 @@ export const CadExportModal: React.FC<CadExportModalProps> = ({
                 className="h-4 w-4 rounded border-slate-600 bg-slate-900 accent-emerald-500"
               />
               <span>تضمين إطار اللوحة والخرطوشة ({sheetSize}) حول المسقط</span>
+            </label>
+            <label className="flex min-h-[34px] cursor-pointer items-center gap-2.5 rounded-lg px-1 text-[11.5px] text-slate-300 select-none">
+              <input
+                type="checkbox"
+                checked={includeFinishesSchedule}
+                onChange={(e) => setIncludeFinishesSchedule(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-600 bg-slate-900 accent-emerald-500"
+              />
+              <span>إدراج جدول إكساء الفراغات (أرضيات، جدران، أسقف، نعلات) في طبقة مستقلة</span>
             </label>
             {dxfVersion === 'r2007' && (
               <label className="flex min-h-[34px] cursor-pointer items-center gap-2.5 rounded-lg px-1 text-[11.5px] text-slate-300 select-none">

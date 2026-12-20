@@ -10,6 +10,8 @@ import {
   Crosshair,
   DoorOpen,
   Download,
+  Eye,
+  EyeOff,
   FileCode2,
   FlipHorizontal2,
   Grid3X3,
@@ -36,6 +38,7 @@ import {
   RotateCcw,
   RotateCw,
   Ruler,
+  ScanText,
   SlidersHorizontal,
   Square,
   Trash2,
@@ -108,6 +111,7 @@ import {
   setStallDoorOffset,
   solveAutoLayout,
   syncAutoLayoutWithSurvey,
+  toggleAllRoomsLock,
   toggleRoomLock,
   toggleWallSegmentDeleted,
   updateOpeningDimensionsInFloor,
@@ -115,6 +119,8 @@ import {
   updateSubRoomDimensionsInFloor,
   WINDOW_LABELS,
 } from '../../utils/wallMergeEngine';
+import { applySketchAssemblyToLayout } from '../../utils/sketchLayoutEngine';
+import { SketchAutoLayoutModal, type SketchCommitPayload } from './SketchAutoLayoutModal';
 import { buildManualMeasurementGeometry } from '../../utils/architecturalGeometry';
 import {
   fitAutoLayoutViewport,
@@ -123,6 +129,7 @@ import {
   hitTestResizeHandle,
   hitTestRoom,
   hitTestRoomDimBadge,
+  hitTestSketchUnderlayHandle,
   hitTestWallSegment,
   isPointOnExactResizeHandle,
   renderAutoLayout,
@@ -315,6 +322,23 @@ const DecimalStepperField: React.FC<DecimalStepperFieldProps> = ({
 };
 
 type ActiveCanvasGesture =
+  | {
+      mode: 'underlay_drag';
+      action: 'move' | 'rotate' | 'scale';
+      pointerId: number;
+      startX: number;
+      startY: number;
+      originX: number;
+      originY: number;
+      centerScreenX: number;
+      centerScreenY: number;
+      startDist: number;
+      originScale: number;
+      originW: number;
+      originH: number;
+      originRotationDeg: number;
+      startAngleRad: number;
+    }
   | {
       mode: 'pan';
       pointerId: number;
@@ -513,6 +537,42 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
   const [awaitingSecondMeasurePoint, setAwaitingSecondMeasurePoint] = useState(false);
   const [osnap, setOsnap] = useState<MeasureOsnapSettings>(DEFAULT_MEASURE_OSNAP);
 
+  // Offline Sketch-to-AutoLayout modal + strictly in-memory transparent underlay state
+  const [sketchModalOpen, setSketchModalOpen] = useState(false);
+  const [sketchUnderlay, setSketchUnderlay] = useState<{
+    url: string;
+    image: HTMLImageElement;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    baseX: number;
+    baseY: number;
+    baseW: number;
+    baseH: number;
+    scale: number;
+    rotationDeg: number;
+    flipX: boolean;
+    opacity: number;
+    visible: boolean;
+  } | null>(null);
+  const [moveUnderlayMode, setMoveUnderlayMode] = useState(false);
+  const [underlayPanelExpanded, setUnderlayPanelExpanded] = useState(true);
+  const sketchUnderlayRef = useRef(sketchUnderlay);
+  sketchUnderlayRef.current = sketchUnderlay;
+  const moveUnderlayModeRef = useRef(moveUnderlayMode);
+  moveUnderlayModeRef.current = moveUnderlayMode;
+  const sketchUrlCleanupRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (sketchUrlCleanupRef.current) {
+        URL.revokeObjectURL(sketchUrlCleanupRef.current);
+        sketchUrlCleanupRef.current = null;
+      }
+    };
+  }, []);
+
   const gridStep: 0.05 | 0.1 = layout.gridSnapStep === 0.1 ? 0.1 : 0.05;
 
   const activeToolRef = useRef(activeTool);
@@ -681,6 +741,20 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
         activeMeasurement: activeMeasurementRef.current,
         measureHoverSnap: measureHoverSnapRef.current,
         measureMagnifier: measureMagnifierRef.current,
+        sketchUnderlay:
+          sketchUnderlayRef.current && sketchUnderlayRef.current.visible
+            ? {
+                image: sketchUnderlayRef.current.image,
+                x: sketchUnderlayRef.current.x,
+                y: sketchUnderlayRef.current.y,
+                w: sketchUnderlayRef.current.w,
+                h: sketchUnderlayRef.current.h,
+                opacity: sketchUnderlayRef.current.opacity,
+                rotationDeg: sketchUnderlayRef.current.rotationDeg,
+                flipX: sketchUnderlayRef.current.flipX,
+                editHandles: moveUnderlayModeRef.current,
+              }
+            : null,
       });
       if (zoomHudRef.current) {
         const pct = Math.round((viewportRef.current.zoom / 52) * 100);
@@ -1660,6 +1734,43 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
       return;
     }
 
+    // Direct drag/rotate/scale mode for aligning the transparent sketch underlay image
+    if (
+      moveUnderlayModeRef.current &&
+      sketchUnderlayRef.current &&
+      sketchUnderlayRef.current.visible &&
+      !(e.pointerType === 'mouse' && e.button === 1) &&
+      !spacePanRef.current
+    ) {
+      const u = sketchUnderlayRef.current;
+      const hit = hitTestSketchUnderlayHandle(lx, ly, u, viewportRef.current);
+      if (hit) {
+        const vp = viewportRef.current;
+        const centerScreenX = vp.offsetX + (u.x + u.w / 2) * vp.zoom;
+        const centerScreenY = vp.offsetY + (u.y + u.h / 2) * vp.zoom;
+        const action: 'move' | 'rotate' | 'scale' =
+          hit === 'rotate' ? 'rotate' : hit === 'body' ? 'move' : 'scale';
+        activeGestureRef.current = {
+          mode: 'underlay_drag',
+          action,
+          pointerId: e.pointerId,
+          startX: lx,
+          startY: ly,
+          originX: u.x,
+          originY: u.y,
+          centerScreenX,
+          centerScreenY,
+          startDist: Math.max(12, Math.hypot(lx - centerScreenX, ly - centerScreenY)),
+          originScale: u.scale,
+          originW: u.w,
+          originH: u.h,
+          originRotationDeg: u.rotationDeg,
+          startAngleRad: Math.atan2(ly - centerScreenY, lx - centerScreenX),
+        };
+        return;
+      }
+    }
+
     // Middle mouse button, dedicated pan tool, or Spacebar hold always pans smoothly
     if (
       (e.pointerType === 'mouse' && e.button === 1) ||
@@ -2243,6 +2354,47 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
       return;
     }
 
+    if (gesture.mode === 'underlay_drag') {
+      const cur = sketchUnderlayRef.current;
+      if (!cur) return;
+      if (gesture.action === 'move') {
+        const zoom = Math.max(6, viewportRef.current.zoom);
+        const nextX = gesture.originX + (lx - gesture.startX) / zoom;
+        const nextY = gesture.originY + (ly - gesture.startY) / zoom;
+        sketchUnderlayRef.current = { ...cur, x: nextX, y: nextY };
+      } else if (gesture.action === 'rotate') {
+        const curAngleRad = Math.atan2(ly - gesture.centerScreenY, lx - gesture.centerScreenX);
+        const deltaDeg = ((curAngleRad - gesture.startAngleRad) * 180) / Math.PI;
+        let nextDeg = ((gesture.originRotationDeg + deltaDeg + 540) % 360) - 180;
+        // Gentle magnetic snap to clean cardinal angles (0, ±90, ±180)
+        for (const snapTarget of [-180, -90, 0, 90, 180]) {
+          if (Math.abs(nextDeg - snapTarget) <= 4) {
+            nextDeg = snapTarget === -180 ? 180 : snapTarget;
+            break;
+          }
+        }
+        sketchUnderlayRef.current = { ...cur, rotationDeg: Math.round(nextDeg * 2) / 2 };
+      } else if (gesture.action === 'scale') {
+        const curDist = Math.max(8, Math.hypot(lx - gesture.centerScreenX, ly - gesture.centerScreenY));
+        const ratio = curDist / gesture.startDist;
+        const nextScale = Math.max(0.1, Math.min(6, Math.round(gesture.originScale * ratio * 100) / 100));
+        const cx = cur.x + cur.w / 2;
+        const cy = cur.y + cur.h / 2;
+        const nextW = cur.baseW * nextScale;
+        const nextH = cur.baseH * nextScale;
+        sketchUnderlayRef.current = {
+          ...cur,
+          scale: nextScale,
+          w: nextW,
+          h: nextH,
+          x: cx - nextW / 2,
+          y: cy - nextH / 2,
+        };
+      }
+      scheduleRender();
+      return;
+    }
+
     if (gesture.mode === 'pan') {
       const dx = lx - gesture.startX;
       const dy = ly - gesture.startY;
@@ -2535,6 +2687,13 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
       return;
     }
 
+    if (gesture.mode === 'underlay_drag') {
+      if (sketchUnderlayRef.current) {
+        setSketchUnderlay(sketchUnderlayRef.current);
+      }
+      return;
+    }
+
     if (gesture.mode === 'pan') {
       if (!gesture.moved && gesture.clearOnTap) {
         setSelection(null);
@@ -2647,6 +2806,148 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
       setEditingDims(false);
       setEditingSubRooms(false);
     }
+  };
+
+  const allRoomsLocked =
+    layout.roomPlacements.length > 0 && layout.roomPlacements.every((rp) => Boolean(rp.locked));
+
+  const handleToggleLockAllRooms = () => {
+    if (layout.roomPlacements.length === 0) return;
+    const willLockAll = !allRoomsLocked;
+    const next = toggleAllRoomsLock(layout, willLockAll);
+    commitLayout(
+      next,
+      true,
+      undefined,
+      willLockAll ? 'تم قفل كامل المخطط' : 'تم فك قفل كامل المخطط'
+    );
+    if (willLockAll) {
+      setEditingDims(false);
+      setEditingSubRooms(false);
+    }
+  };
+
+  const handleClearSketchUnderlay = () => {
+    if (sketchUrlCleanupRef.current) {
+      URL.revokeObjectURL(sketchUrlCleanupRef.current);
+      sketchUrlCleanupRef.current = null;
+    }
+    sketchUnderlayRef.current = null;
+    setSketchUnderlay(null);
+    setMoveUnderlayMode(false);
+    scheduleRender();
+  };
+
+  const updateSketchUnderlay = (
+    updater: (prev: NonNullable<typeof sketchUnderlay>) => NonNullable<typeof sketchUnderlay>
+  ) => {
+    setSketchUnderlay((prev) => {
+      if (!prev) return null;
+      const next = updater(prev);
+      sketchUnderlayRef.current = next;
+      return next;
+    });
+    scheduleRender();
+  };
+
+  const handleCommitSketchAssembly = (payload: SketchCommitPayload) => {
+    const nextLayout = applySketchAssemblyToLayout(layout, payload.assembly.boxes);
+    commitLayout(
+      nextLayout,
+      true,
+      undefined,
+      `تم تجميع ${payload.assembly.boxes.length} فراغ من السكتش مع دمج الجدران المشتركة`
+    );
+    setSelection(null);
+    setDrawerOpen(false);
+    setMoveUnderlayMode(false);
+
+    if (payload.keepUnderlay && payload.imageFile) {
+      if (sketchUrlCleanupRef.current) {
+        URL.revokeObjectURL(sketchUrlCleanupRef.current);
+        sketchUrlCleanupRef.current = null;
+      }
+      const url = URL.createObjectURL(payload.imageFile);
+      sketchUrlCleanupRef.current = url;
+      const img = new Image();
+      const bounds = payload.assembly.worldBounds;
+      const pinBounds = payload.assembly.pinNormBounds;
+      const aspect =
+        payload.naturalWidth > 0 && payload.naturalHeight > 0
+          ? payload.naturalWidth / payload.naturalHeight
+          : bounds.w / Math.max(0.1, bounds.h);
+
+      let drawW: number;
+      let drawH: number;
+      let drawX: number;
+      let drawY: number;
+
+      if (
+        pinBounds &&
+        pinBounds.maxX - pinBounds.minX >= 0.08 &&
+        pinBounds.maxY - pinBounds.minY >= 0.08
+      ) {
+        // Estimate drawn floorplan span (~1.42x of pin-center span) and map it directly to worldBounds
+        const pSpanX = pinBounds.maxX - pinBounds.minX;
+        const pSpanY = pinBounds.maxY - pinBounds.minY;
+        const pCenterX = (pinBounds.minX + pinBounds.maxX) / 2;
+        const pCenterY = (pinBounds.minY + pinBounds.maxY) / 2;
+        const estDrawFracX = Math.min(1, pSpanX * 1.48);
+        const estDrawFracY = Math.min(1, pSpanY * 1.48);
+        const wFromX = bounds.w / Math.max(0.18, estDrawFracX);
+        const hFromY = bounds.h / Math.max(0.18, estDrawFracY);
+        const wFromY = hFromY * aspect;
+        drawW = Math.min(bounds.w * 4.5, Math.max(bounds.w * 1.15, (wFromX + wFromY) / 2));
+        drawH = drawW / aspect;
+        const worldCx = bounds.x + bounds.w / 2;
+        const worldCy = bounds.y + bounds.h / 2;
+        drawX = worldCx - pCenterX * drawW;
+        drawY = worldCy - pCenterY * drawH;
+      } else {
+        drawW = bounds.w * 1.15;
+        drawH = drawW / aspect;
+        if (drawH < bounds.h * 1.05) {
+          drawH = bounds.h * 1.15;
+          drawW = drawH * aspect;
+        }
+        drawX = bounds.x + (bounds.w - drawW) / 2;
+        drawY = bounds.y + (bounds.h - drawH) / 2;
+      }
+
+      const nextUnderlay = {
+        url,
+        image: img,
+        x: drawX,
+        y: drawY,
+        w: drawW,
+        h: drawH,
+        baseX: drawX,
+        baseY: drawY,
+        baseW: drawW,
+        baseH: drawH,
+        scale: 1,
+        rotationDeg: 0,
+        flipX: false,
+        opacity: 0.35,
+        visible: true,
+      };
+      img.onload = () => {
+        scheduleRender();
+      };
+      img.src = url;
+      sketchUnderlayRef.current = nextUnderlay;
+      setSketchUnderlay(nextUnderlay);
+      setUnderlayPanelExpanded(true);
+      moveUnderlayModeRef.current = true;
+      setMoveUnderlayMode(true);
+    } else if (!payload.keepUnderlay) {
+      handleClearSketchUnderlay();
+    }
+
+    // Smoothly auto-fit viewport to the newly assembled plan
+    window.setTimeout(() => {
+      handleFit();
+    }, 60);
   };
 
   const handleRotateSelectedRoom = () => {
@@ -3610,9 +3911,279 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
                       <LayoutGrid className="h-4 w-4" />
                       <span>وضع الكل تلقائياً</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setSketchModalOpen(true)}
+                      className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl border border-amber-500/50 bg-amber-500/15 px-3.5 text-xs font-bold text-amber-200 hover:bg-amber-500/25"
+                    >
+                      <ScanText className="h-4 w-4 text-amber-300" />
+                      <span>تخطيط تلقائي من سكتش (صورة)</span>
+                    </button>
                   </div>
                 )}
               </div>
+            </div>
+          )}
+
+          {/* Floating Sketch Underlay Control Bar (in-memory only: rotate, flip, scale, move, opacity) */}
+          {sketchUnderlay && (
+            <div
+              className="pointer-events-auto absolute top-2.5 right-2.5 z-20 flex max-w-[min(94vw,430px)] flex-col gap-1.5 rounded-xl border border-amber-500/45 bg-[#0f1626]/95 px-2.5 py-2 text-[11px] text-slate-200 shadow-2xl backdrop-blur-md"
+              dir="rtl"
+            >
+              {/* Header row */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setUnderlayPanelExpanded((v) => !v)}
+                  className="font-bold text-amber-300 flex items-center gap-1 hover:text-amber-200"
+                >
+                  <ScanText className="h-3.5 w-3.5" />
+                  <span>خلفية السكتش</span>
+                  <span className="text-[10px] text-slate-400">
+                    {underlayPanelExpanded ? '(طي)' : '(تحكم)'}
+                  </span>
+                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !moveUnderlayMode;
+                      moveUnderlayModeRef.current = next;
+                      setMoveUnderlayMode(next);
+                      scheduleRender();
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-bold transition-colors ${
+                      moveUnderlayMode
+                        ? 'border-amber-400 bg-amber-500 text-slate-950'
+                        : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-amber-400/70'
+                    }`}
+                    title="إظهار مقابض التحريك والتدوير وتغيير الحجم مباشرة على الصورة"
+                  >
+                    <Hand className="h-3.5 w-3.5" />
+                    <span>{moveUnderlayMode ? 'إنهاء الضبط' : 'ضبط الصورة'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateSketchUnderlay((prev) => ({ ...prev, visible: !prev.visible }))
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 font-semibold hover:border-slate-500"
+                    title={sketchUnderlay.visible ? 'إخفاء خلفية السكتش' : 'إظهار خلفية السكتش'}
+                  >
+                    {sketchUnderlay.visible ? (
+                      <EyeOff className="h-3.5 w-3.5 text-slate-300" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5 text-amber-300" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClearSketchUnderlay}
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2 py-1 font-semibold text-rose-200 hover:bg-rose-500/25"
+                    title="حذف خلفية السكتش"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {underlayPanelExpanded && (
+                <div className="flex flex-col gap-1.5 border-t border-slate-800 pt-1.5">
+                  {/* Rotate 90 / Flip / Reset buttons */}
+                  <div className="flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSketchUnderlay((prev) => ({
+                          ...prev,
+                          rotationDeg: ((prev.rotationDeg - 90 + 540) % 360) - 180,
+                        }))
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2 py-1 font-semibold"
+                      title="تدوير الخلفية 90° يسار"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5 text-amber-300" />
+                      <span>-90°</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSketchUnderlay((prev) => ({
+                          ...prev,
+                          rotationDeg: ((prev.rotationDeg + 90 + 540) % 360) - 180,
+                        }))
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2 py-1 font-semibold"
+                      title="تدوير الخلفية 90° يمين"
+                    >
+                      <RotateCw className="h-3.5 w-3.5 text-amber-300" />
+                      <span>+90°</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSketchUnderlay((prev) => ({ ...prev, flipX: !prev.flipX }))
+                      }
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-semibold ${
+                        sketchUnderlay.flipX
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                          : 'border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-200'
+                      }`}
+                      title="قلب أفقي للخلفية"
+                    >
+                      <FlipHorizontal2 className="h-3.5 w-3.5" />
+                      <span>قلب</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSketchUnderlay((prev) => ({
+                          ...prev,
+                          x: prev.baseX,
+                          y: prev.baseY,
+                          w: prev.baseW,
+                          h: prev.baseH,
+                          scale: 1,
+                          rotationDeg: 0,
+                          flipX: false,
+                        }))
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2 py-1 text-slate-300"
+                      title="إعادة ضبط موقع وحجم وزاوية الخلفية"
+                    >
+                      <span>إعادة ضبط</span>
+                    </button>
+                  </div>
+
+                  {/* Fine Angle slider */}
+                  <label className="flex items-center justify-between gap-2 text-slate-300">
+                    <span className="w-12 shrink-0">الزاوية</span>
+                    <input
+                      type="range"
+                      min={-180}
+                      max={180}
+                      step={1}
+                      value={sketchUnderlay.rotationDeg}
+                      onChange={(e) => {
+                        const deg = Number(e.target.value);
+                        updateSketchUnderlay((prev) => ({ ...prev, rotationDeg: deg }));
+                      }}
+                      className="flex-1 accent-amber-400"
+                    />
+                    <span className="font-mono w-10 text-center text-amber-300" dir="ltr">
+                      {Math.round(sketchUnderlay.rotationDeg)}°
+                    </span>
+                  </label>
+
+                  {/* Scale slider + quick -/+ buttons (10% to 600%) */}
+                  <div className="flex items-center justify-between gap-1.5 text-slate-300">
+                    <span className="w-12 shrink-0">المقياس</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSketchUnderlay((prev) => {
+                          const nextScale = Math.max(0.1, Math.round((prev.scale - 0.1) * 100) / 100);
+                          const cx = prev.x + prev.w / 2;
+                          const cy = prev.y + prev.h / 2;
+                          const nextW = prev.baseW * nextScale;
+                          const nextH = prev.baseH * nextScale;
+                          return {
+                            ...prev,
+                            scale: nextScale,
+                            w: nextW,
+                            h: nextH,
+                            x: cx - nextW / 2,
+                            y: cy - nextH / 2,
+                          };
+                        })
+                      }
+                      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-slate-700 bg-slate-900 text-slate-200 hover:border-sky-400 font-bold"
+                      title="تصغير الصورة"
+                    >
+                      <Minus className="h-3 w-3" />
+                    </button>
+                    <input
+                      type="range"
+                      min={0.1}
+                      max={6}
+                      step={0.05}
+                      value={sketchUnderlay.scale}
+                      onChange={(e) => {
+                        const nextScale = Number(e.target.value);
+                        updateSketchUnderlay((prev) => {
+                          const cx = prev.x + prev.w / 2;
+                          const cy = prev.y + prev.h / 2;
+                          const nextW = prev.baseW * nextScale;
+                          const nextH = prev.baseH * nextScale;
+                          return {
+                            ...prev,
+                            scale: nextScale,
+                            w: nextW,
+                            h: nextH,
+                            x: cx - nextW / 2,
+                            y: cy - nextH / 2,
+                          };
+                        });
+                      }}
+                      className="flex-1 accent-sky-400"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSketchUnderlay((prev) => {
+                          const nextScale = Math.min(6, Math.round((prev.scale + 0.1) * 100) / 100);
+                          const cx = prev.x + prev.w / 2;
+                          const cy = prev.y + prev.h / 2;
+                          const nextW = prev.baseW * nextScale;
+                          const nextH = prev.baseH * nextScale;
+                          return {
+                            ...prev,
+                            scale: nextScale,
+                            w: nextW,
+                            h: nextH,
+                            x: cx - nextW / 2,
+                            y: cy - nextH / 2,
+                          };
+                        })
+                      }
+                      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-slate-700 bg-slate-900 text-slate-200 hover:border-sky-400 font-bold"
+                      title="تكبير الصورة"
+                    >
+                      <Plus className="h-3 w-3" />
+                    </button>
+                    <span className="font-mono w-10 text-center text-sky-300">
+                      {Math.round(sketchUnderlay.scale * 100)}%
+                    </span>
+                  </div>
+
+                  {/* Opacity slider */}
+                  <label className="flex items-center justify-between gap-2 text-slate-300">
+                    <span className="w-12 shrink-0">الشفافية</span>
+                    <input
+                      type="range"
+                      min={0.05}
+                      max={0.95}
+                      step={0.05}
+                      value={sketchUnderlay.opacity}
+                      onChange={(e) => {
+                        const nextOpacity = Number(e.target.value);
+                        updateSketchUnderlay((prev) => ({ ...prev, opacity: nextOpacity }));
+                      }}
+                      className="flex-1 accent-emerald-400"
+                    />
+                    <span className="font-mono w-10 text-center text-emerald-300">
+                      {Math.round(sketchUnderlay.opacity * 100)}%
+                    </span>
+                  </label>
+
+                  {moveUnderlayMode && (
+                    <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-200 text-center font-semibold">
+                      اسحب وسط الصورة للتحريك • الزوايا للتكبير والتصغير • الدائرة العليا للتدوير
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -5285,6 +5856,31 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
             <span>التصاق</span>
           </button>
 
+          <button
+            type="button"
+            onClick={() => setSketchModalOpen(true)}
+            title="تخطيط تلقائي من سكتش (صورة)"
+            className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border border-amber-500/50 bg-amber-500/15 px-3 text-xs font-bold text-amber-200 whitespace-nowrap hover:bg-amber-500/25"
+          >
+            <ScanText className="h-4 w-4 text-amber-300" />
+            <span>تخطيط تلقائي من سكتش (صورة)</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={layout.roomPlacements.length === 0}
+            onClick={handleToggleLockAllRooms}
+            title={allRoomsLocked ? 'فك قفل كامل المخطط' : 'قفل كامل المخطط'}
+            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold whitespace-nowrap disabled:opacity-40 ${
+              allRoomsLocked
+                ? 'border-amber-400/80 bg-amber-500/20 text-amber-200'
+                : 'border-slate-700 bg-[#0b0f19] text-slate-200 hover:border-amber-400/60'
+            }`}
+          >
+            {allRoomsLocked ? <Unlock className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
+            <span>{allRoomsLocked ? 'فك قفل الكل' : 'قفل الكل'}</span>
+          </button>
+
           <div className="inline-flex min-h-[44px] shrink-0 items-center">
             <button
               type="button"
@@ -6008,6 +6604,15 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Offline Sketch-to-AutoLayout Modal (Camera/Gallery + Local Tesseract OCR + Tap-to-Place) */}
+      <SketchAutoLayoutModal
+        isOpen={sketchModalOpen}
+        onClose={() => setSketchModalOpen(false)}
+        catalog={solved.catalog}
+        floorLabel={`${blockName} / ${floor.name}`}
+        onCommitAssembly={handleCommitSketchAssembly}
+      />
     </div>
   );
 };

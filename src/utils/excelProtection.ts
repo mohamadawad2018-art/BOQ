@@ -67,8 +67,115 @@ function containsCopyrightText(text: string, cleanSignature: string): boolean {
   return COPYRIGHT_MARKERS.some((marker) => normalized.includes(marker));
 }
 
+function sanitizeXmlString(input: string): string {
+  return String(input ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '');
+}
+
+function normalizeArgbString(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().replace(/^#/, '').toUpperCase();
+  if (/^[0-9A-F]{6}$/.test(trimmed)) return `FF${trimmed}`;
+  if (/^[0-9A-F]{8}$/.test(trimmed)) return trimmed;
+  return undefined;
+}
+
+function normalizeColorRef(color: unknown): Record<string, unknown> | undefined {
+  if (!color || typeof color !== 'object') return undefined;
+  const c = { ...(color as Record<string, unknown>) };
+  if ('argb' in c) {
+    const norm = normalizeArgbString(c.argb);
+    if (norm) c.argb = norm;
+  }
+  if ('rgb' in c) {
+    const norm = normalizeArgbString(c.rgb);
+    if (norm) {
+      c.argb = norm;
+      delete c.rgb;
+    }
+  }
+  return c;
+}
+
+function normalizeStyleColors(style: Partial<ExcelJS.Style>): Partial<ExcelJS.Style> {
+  const next: Partial<ExcelJS.Style> = { ...style };
+  if (next.font && typeof next.font === 'object') {
+    const nextFont = { ...next.font };
+    if (nextFont.color) {
+      const nc = normalizeColorRef(nextFont.color);
+      if (nc) nextFont.color = nc as Partial<ExcelJS.Color>;
+    }
+    next.font = nextFont;
+  }
+  if (next.fill && typeof next.fill === 'object' && next.fill.type === 'pattern') {
+    const nextFill: ExcelJS.FillPattern = { ...next.fill };
+    if (nextFill.fgColor) {
+      const nc = normalizeColorRef(nextFill.fgColor);
+      if (nc) nextFill.fgColor = nc as Partial<ExcelJS.Color>;
+    }
+    if (nextFill.bgColor) {
+      const nc = normalizeColorRef(nextFill.bgColor);
+      if (nc) nextFill.bgColor = nc as Partial<ExcelJS.Color>;
+    }
+    next.fill = nextFill;
+  }
+  if (next.border && typeof next.border === 'object') {
+    const nextBorder: Partial<ExcelJS.Borders> = { ...next.border };
+    for (const side of ['top', 'bottom', 'left', 'right', 'diagonal'] as const) {
+      const s = nextBorder[side];
+      if (s && typeof s === 'object' && s.color) {
+        const nc = normalizeColorRef(s.color);
+        if (nc) nextBorder[side] = { ...s, color: nc as Partial<ExcelJS.Color> };
+      }
+    }
+    next.border = nextBorder;
+  }
+  return next;
+}
+
+interface ParsedRange {
+  c1: number;
+  r1: number;
+  c2: number;
+  r2: number;
+}
+
+function colLettersToNumber(letters: string): number {
+  let n = 0;
+  for (let i = 0; i < letters.length; i++) {
+    n = n * 26 + (letters.charCodeAt(i) - 64);
+  }
+  return n;
+}
+
+function parseA1Range(ref: string): ParsedRange | null {
+  const cleaned = ref.trim().replace(/\$/g, '');
+  const m = cleaned.match(/^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/i);
+  if (!m) return null;
+  const cA = colLettersToNumber(m[1].toUpperCase());
+  const rA = parseInt(m[2], 10);
+  const cB = m[3] ? colLettersToNumber(m[3].toUpperCase()) : cA;
+  const rB = m[4] ? parseInt(m[4], 10) : rA;
+  if (!Number.isFinite(cA) || !Number.isFinite(rA) || !Number.isFinite(cB) || !Number.isFinite(rB)) {
+    return null;
+  }
+  return {
+    c1: Math.min(cA, cB),
+    r1: Math.min(rA, rB),
+    c2: Math.max(cA, cB),
+    r2: Math.max(rA, rB),
+  };
+}
+
+function rangesOverlap(a: ParsedRange, b: ParsedRange): boolean {
+  return !(a.c2 < b.c1 || a.c1 > b.c2 || a.r2 < b.r1 || a.r1 > b.r2);
+}
+
+function formatA1Range(r: ParsedRange): string {
+  return `${colIndexToLetter(r.c1 - 1)}${r.r1}:${colIndexToLetter(r.c2 - 1)}${r.r2}`;
+}
+
 function escapeHeaderFooterText(text: string): string {
-  return text.replace(/&/g, '&&');
+  return sanitizeXmlString(text).replace(/&/g, '&&');
 }
 
 function normalizeWorksheetViews(ws: ExcelJS.Worksheet): void {
@@ -120,7 +227,7 @@ export async function protectExcelJsWorkbookCopyright(
   ownerSignature: string = DEFAULT_OWNER_SIGNATURE,
   extraColCounts?: Map<string, number>
 ): Promise<void> {
-  const cleanSignature = ownerSignature.trim() || DEFAULT_OWNER_SIGNATURE;
+  const cleanSignature = sanitizeXmlString(ownerSignature.trim()) || DEFAULT_OWNER_SIGNATURE;
   const footerText = `&C&"Arial,Bold"&8&K64748B${escapeHeaderFooterText(
     `حقوق الملكية والبرمجة: ${cleanSignature}`
   )}`;
@@ -129,12 +236,25 @@ export async function protectExcelJsWorkbookCopyright(
   workbook.company = cleanSignature;
   if (!workbook.description) {
     workbook.description = `تم الإنشاء عبر تطبيق حصر الكميات الهندسي — ${cleanSignature}`;
+  } else {
+    workbook.description = sanitizeXmlString(workbook.description);
   }
+  if (workbook.title) workbook.title = sanitizeXmlString(workbook.title);
+  if (workbook.subject) workbook.subject = sanitizeXmlString(workbook.subject);
 
   const ephemeralKey = generateEphemeralProtectionKey();
   let cachedProtection: ExcelJS.WorksheetProtection | null = null;
 
   for (const ws of workbook.worksheets) {
+    ws.properties = {
+      ...(ws.properties || {}),
+      defaultRowHeight:
+        typeof ws.properties?.defaultRowHeight === 'number' &&
+        Number.isFinite(ws.properties.defaultRowHeight) &&
+        ws.properties.defaultRowHeight > 0
+          ? ws.properties.defaultRowHeight
+          : 15,
+    };
     const copyrightRows = new Set<number>();
     ws.eachRow({ includeEmpty: false }, (row, rowNumber) => {
       row.eachCell({ includeEmpty: false }, (cell) => {
@@ -197,11 +317,29 @@ export async function protectExcelJsWorkbookCopyright(
 
       for (let c = 1; c <= maxCol; c++) {
         const cell = row.getCell(c);
-        if (cell.isMerged && cell.address !== cell.master.address) {
-          continue;
+        const isSlave = cell.isMerged && cell.address !== cell.master.address;
+        if (!isSlave) {
+          // Sanitize illegal XML control characters in string values
+          if (typeof cell.value === 'string') {
+            const cleaned = sanitizeXmlString(cell.value);
+            if (cleaned !== cell.value) cell.value = cleaned;
+          } else if (
+            cell.value &&
+            typeof cell.value === 'object' &&
+            'richText' in cell.value &&
+            Array.isArray(cell.value.richText)
+          ) {
+            cell.value = {
+              richText: cell.value.richText.map((part) => ({
+                ...part,
+                text: sanitizeXmlString(part.text || ''),
+              })),
+            };
+          }
         }
+        const normalizedStyle = normalizeStyleColors(cell.style || {});
         cell.style = {
-          ...(cell.style || {}),
+          ...normalizedStyle,
           protection: { ...targetProtection },
         };
       }
@@ -285,6 +423,38 @@ export async function writeProtectedSheetJsWorkbook(
     const dstSheet = ejWb.getWorksheet(sheetName);
     if (!srcSheet || !dstSheet) continue;
 
+    // 0. Ensure REQUIRED OOXML attribute defaultRowHeight exists on <sheetFormatPr>
+    //    (missing defaultRowHeight causes Excel "Repaired Part: sheet1.xml Line 2, column 0" error)
+    dstSheet.properties = {
+      ...(dstSheet.properties || {}),
+      defaultRowHeight:
+        typeof dstSheet.properties?.defaultRowHeight === 'number' &&
+        Number.isFinite(dstSheet.properties.defaultRowHeight) &&
+        dstSheet.properties.defaultRowHeight > 0
+          ? dstSheet.properties.defaultRowHeight
+          : 15,
+    };
+
+    // 0b. Deduplicate and eliminate any overlapping merged ranges cleanly
+    const rawMerges = Array.isArray(dstSheet.model?.merges) ? [...dstSheet.model.merges] : [];
+    const acceptedMerges: ParsedRange[] = [];
+    let hadMergeConflict = false;
+    for (const mRef of rawMerges) {
+      const parsed = parseA1Range(mRef);
+      if (!parsed) {
+        hadMergeConflict = true;
+        continue;
+      }
+      if (acceptedMerges.some((existing) => rangesOverlap(existing, parsed))) {
+        hadMergeConflict = true;
+        continue;
+      }
+      acceptedMerges.push(parsed);
+    }
+    if (hadMergeConflict && dstSheet.model) {
+      dstSheet.model.merges = acceptedMerges.map((r) => formatA1Range(r));
+    }
+
     // 1. Restore explicit column widths (with slight Arabic glyph breathing room)
     const cols = srcSheet['!cols'];
     let declaredColCount = 0;
@@ -300,7 +470,7 @@ export async function writeProtectedSheetJsWorkbook(
               ? colSpec.width
               : undefined;
         if (wch !== undefined && wch > 0) {
-          dstSheet.getColumn(idx + 1).width = Math.max(8, Math.round((wch + 2.2) * 10) / 10);
+          dstSheet.getColumn(idx + 1).width = Math.max(10, Math.round((wch + 3.0) * 10) / 10);
         }
       });
     }
@@ -326,12 +496,14 @@ export async function writeProtectedSheetJsWorkbook(
       if (addr.startsWith('!')) continue;
       const srcCell = srcSheet[addr] as SheetJsCellLike | undefined;
       if (!srcCell || typeof srcCell.f !== 'string' || !srcCell.f.trim()) continue;
+      const cleanFormula = sanitizeXmlString(srcCell.f).trim().replace(/^=+/, '');
+      if (!cleanFormula) continue;
       if (typeof srcCell.v === 'number' && Number.isFinite(srcCell.v)) {
         const dstCell = dstSheet.getCell(addr);
-        dstCell.value = { formula: srcCell.f, result: srcCell.v };
+        dstCell.value = { formula: cleanFormula, result: srcCell.v };
       } else if (typeof srcCell.v === 'string') {
         const dstCell = dstSheet.getCell(addr);
-        dstCell.value = { formula: srcCell.f, result: srcCell.v };
+        dstCell.value = { formula: cleanFormula, result: sanitizeXmlString(srcCell.v) };
       }
     }
 
@@ -370,6 +542,30 @@ export async function writeProtectedSheetJsWorkbook(
           showGridLines: true,
         },
       ];
+    }
+
+    // 4b. Restore AutoFilter range strictly without overlapping any merged cells
+    const rawAutoFilter = srcSheet['!autofilter'] as { ref?: string } | undefined;
+    dstSheet.autoFilter = undefined;
+    if (rawAutoFilter && typeof rawAutoFilter.ref === 'string' && rawAutoFilter.ref.trim()) {
+      const afParsed = parseA1Range(rawAutoFilter.ref);
+      if (afParsed) {
+        const overlapsAny = acceptedMerges.some((mr) => rangesOverlap(afParsed, mr));
+        if (!overlapsAny) {
+          dstSheet.autoFilter = formatA1Range(afParsed);
+        } else {
+          // Fall back safely to the single header row if data region contains merged subtotal/note rows
+          const headerOnly: ParsedRange = {
+            c1: afParsed.c1,
+            r1: afParsed.r1,
+            c2: afParsed.c2,
+            r2: afParsed.r1,
+          };
+          if (!acceptedMerges.some((mr) => rangesOverlap(headerOnly, mr))) {
+            dstSheet.autoFilter = formatA1Range(headerOnly);
+          }
+        }
+      }
     }
 
     // 5. Clean A4 print setup (fit all columns onto 1 page wide, repeat headers on multi-page prints)

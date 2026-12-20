@@ -50,7 +50,7 @@ export const DEFAULT_EXTERIOR_WALL_M = 0.15;
 export const DEFAULT_MAIN_WALL_M = 0.15;
 export const DEFAULT_SUBSPACE_WALL_M = 0.1;
 export const DEFAULT_PARTITION_WALL_M = 0.1;
-export const DEFAULT_SNAP_TOLERANCE_M = 0.2;
+export const DEFAULT_SNAP_TOLERANCE_M = 0.35;
 export const MIN_OPENING_CORNER_CLEARANCE_M = 0.1;
 export const PREFERRED_OPENING_CORNER_CLEARANCE_M = 0.18;
 export const PREFERRED_OPENING_GAP_M = 0.25;
@@ -1281,8 +1281,8 @@ export function computeRoomSnap(
 
   const tryX = (candidateX: number, dist: number, guide: SnapGuideLine, isWallMerge: boolean) => {
     if (dist > tol) return;
-    const priorityBonus = isWallMerge ? -0.025 : 0;
-    const prevBonus = snappedWallX ? -0.025 : 0;
+    const priorityBonus = isWallMerge ? -0.045 : 0;
+    const prevBonus = snappedWallX ? -0.045 : 0;
     if (dist + priorityBonus < bestDx + prevBonus - 1e-6) {
       bestDx = dist;
       bestX = candidateX;
@@ -1293,8 +1293,8 @@ export function computeRoomSnap(
 
   const tryY = (candidateY: number, dist: number, guide: SnapGuideLine, isWallMerge: boolean) => {
     if (dist > tol) return;
-    const priorityBonus = isWallMerge ? -0.025 : 0;
-    const prevBonus = snappedWallY ? -0.025 : 0;
+    const priorityBonus = isWallMerge ? -0.045 : 0;
+    const prevBonus = snappedWallY ? -0.045 : 0;
     if (dist + priorityBonus < bestDy + prevBonus - 1e-6) {
       bestDy = dist;
       bestY = candidateY;
@@ -1307,8 +1307,8 @@ export function computeRoomSnap(
     for (const other of others) {
       if (other.catalog.roomId === moving.roomId) continue;
 
-      const hasYOverlap = Math.min(rawY + moving.h, other.y + other.h) - Math.max(rawY, other.y) > -0.35;
-      const hasXOverlap = Math.min(rawX + moving.w, other.x + other.w) - Math.max(rawX, other.x) > -0.35;
+      const hasYOverlap = Math.min(rawY + moving.h, other.y + other.h) - Math.max(rawY, other.y) > -0.55;
+      const hasXOverlap = Math.min(rawX + moving.w, other.x + other.w) - Math.max(rawX, other.x) > -0.55;
 
       if (hasYOverlap) {
         const tLeft = resolveSharedTargetGap(
@@ -1377,14 +1377,16 @@ export function computeRoomSnap(
       const alignXCoords = [
         { cand: other.x, line: other.x },
         { cand: other.x + other.w - moving.w, line: other.x + other.w },
+        { cand: other.x + other.w, line: other.x + other.w }, // outer corner to inner corner X
+        { cand: other.x - moving.w, line: other.x }, // inner corner to outer corner X
         { cand: other.x + (other.w - moving.w) / 2, line: other.x + other.w / 2 },
       ];
       for (const a of alignXCoords) {
         tryX(a.cand, Math.abs(rawX - a.cand), {
           orientation: 'v',
           coord: a.line,
-          from: Math.min(rawY, other.y) - 0.4,
-          to: Math.max(rawY + moving.h, other.y + other.h) + 0.4,
+          from: Math.min(rawY, other.y) - 0.45,
+          to: Math.max(rawY + moving.h, other.y + other.h) + 0.45,
           kind: 'align',
         }, false);
       }
@@ -1392,14 +1394,16 @@ export function computeRoomSnap(
       const alignYCoords = [
         { cand: other.y, line: other.y },
         { cand: other.y + other.h - moving.h, line: other.y + other.h },
+        { cand: other.y + other.h, line: other.y + other.h }, // corner-to-corner Y
+        { cand: other.y - moving.h, line: other.y }, // corner-to-corner Y
         { cand: other.y + (other.h - moving.h) / 2, line: other.y + other.h / 2 },
       ];
       for (const a of alignYCoords) {
         tryY(a.cand, Math.abs(rawY - a.cand), {
           orientation: 'h',
           coord: a.line,
-          from: Math.min(rawX, other.x) - 0.4,
-          to: Math.max(rawX + moving.w, other.x + other.w) + 0.4,
+          from: Math.min(rawX, other.x) - 0.45,
+          to: Math.max(rawX + moving.w, other.x + other.w) + 0.45,
           kind: 'align',
         }, false);
       }
@@ -3783,6 +3787,15 @@ export function toggleRoomLock(layout: ParametricFloorLayout, roomId: string): P
     roomPlacements: layout.roomPlacements.map((rp) =>
       rp.roomId === roomId ? { ...rp, locked: !rp.locked } : rp
     ),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function toggleAllRoomsLock(layout: ParametricFloorLayout, locked: boolean): ParametricFloorLayout {
+  if (layout.roomPlacements.length === 0) return layout;
+  return {
+    ...layout,
+    roomPlacements: layout.roomPlacements.map((rp) => ({ ...rp, locked })),
     updatedAt: new Date().toISOString(),
   };
 }

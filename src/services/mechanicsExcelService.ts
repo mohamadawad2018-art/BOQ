@@ -116,13 +116,18 @@ function setupSheetBase(
 }
 
 function styleHeaderRow(row: ExcelJS.Row, colCount: number) {
-  row.height = 28;
+  row.height = 36;
   for (let c = 1; c <= colCount; c++) {
     const cell = row.getCell(c);
     cell.fill = FILL_DARK_HEADER;
     cell.font = FONT_HEADER;
     cell.border = BORDER_THIN;
-    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    cell.alignment = {
+      vertical: 'middle',
+      horizontal: 'center',
+      wrapText: true,
+      readingOrder: 'rtl',
+    };
   }
 }
 
@@ -538,6 +543,7 @@ export async function buildMechanicsWorkbook(
   const hvacHeaderRow = wsHvac.getRow(7);
   hvacHeaderRow.values = hvacHeaders;
   styleHeaderRow(hvacHeaderRow, 19);
+  wsHvac.autoFilter = `A7:S${Math.max(7, HVAC_DATA_END)}`;
   wsHvac.getCell('L7').note =
     'قيمة محسوبة وقت التصدير للاختيار الأرخص (يمكن تعديل استطاعة القطعة يدوياً من العمود G)';
 
@@ -935,6 +941,7 @@ export async function buildMechanicsWorkbook(
   const vrfHdr = wsVrf.getRow(6);
   vrfHdr.values = ['#', 'المكان', 'المساحة م²', 'سعر المتر ($)', 'الكلفة ($)'];
   styleHeaderRow(vrfHdr, 5);
+  wsVrf.autoFilter = `A6:E${Math.max(6, VRF_DATA_END)}`;
 
   // Example row
   wsVrf.getCell(VRF_EXAMPLE_ROW, 1).value = 'مثال';
@@ -1038,6 +1045,7 @@ export async function buildMechanicsWorkbook(
     'الإجمالي',
   ];
   styleHeaderRow(exhHdr, 12);
+  wsExhaust.autoFilter = `A5:L${Math.max(5, EXH_DATA_END)}`;
 
   const buildFanSelectFormula = (flowRef: string, manualFanRef: string) => {
     const nwNames = `الأسعار!$A$${NW_START}:$A$${NW_END}`;
@@ -1230,6 +1238,7 @@ export async function buildMechanicsWorkbook(
     'الإجمالي',
   ];
   styleHeaderRow(ventHdr, 21);
+  wsVent.autoFilter = `A5:U${Math.max(5, VENT_DATA_END)}`;
 
   const writeVentRow = (
     r: number,
@@ -1490,6 +1499,7 @@ export async function buildMechanicsWorkbook(
     'الإجمالي',
   ];
   styleHeaderRow(plumbHdr, 13);
+  wsPlumb.autoFilter = `A5:M${Math.max(5, PLUMB_DATA_END)}`;
 
   const writePlumbRow = (
     r: number,
@@ -1638,6 +1648,7 @@ export async function buildMechanicsWorkbook(
   const finHdr = wsFinal.getRow(5);
   finHdr.values = ['القسم', 'ملخص الكميات', 'النسبة', 'التكلفة ($)'];
   styleHeaderRow(finHdr, 4);
+  wsFinal.autoFilter = 'A5:D10';
 
   const finRowsSpec: [number, string, string, string, number][] = [
     [
@@ -1741,6 +1752,7 @@ export async function buildMechanicsWorkbook(
   const repHdr = wsReport.getRow(4);
   repHdr.values = ['القسم', 'التفاصيل', 'النسبة', 'التكلفة ($)'];
   styleHeaderRow(repHdr, 4);
+  wsReport.autoFilter = 'A4:D9';
 
   for (let r = 5; r <= 10; r++) {
     const srcR = r + 1; // rows 6..11 in المجموع النهائي
