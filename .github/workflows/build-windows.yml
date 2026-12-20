@@ -19,7 +19,11 @@ jobs:
           node-version: 22
 
       - name: Install dependencies
-        run: npm install --legacy-peer-deps
+        shell: pwsh
+        run: |
+          Remove-Item -Force package-lock.json -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force node_modules -ErrorAction SilentlyContinue
+          npm install --legacy-peer-deps
 
       - name: Build web app
         run: npm run build
