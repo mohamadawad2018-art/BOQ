@@ -63,6 +63,14 @@ export interface AutoLayoutRenderOptions {
   selection: AutoLayoutSelection;
   /** Additional selected wall segment keys for multi-wall batch editing/coloring. */
   selectedWallKeys?: string[];
+  /** Additional selected opening IDs for multi-element marquee selection. */
+  selectedOpeningIds?: string[];
+  /** Additional selected room IDs for multi-element marquee selection. */
+  selectedRoomIds?: string[];
+  /** AutoCAD-style marquee box drawn after long-press + drag. */
+  marqueeBox?: { x1: number; y1: number; x2: number; y2: number; isCrossing: boolean } | null;
+  /** Expanding touch-hold ripple ring shown briefly while long-press locks in. */
+  longPressHint?: { x: number; y: number; progress: number } | null;
   activeTool?: 'select' | 'pan' | 'measure';
   wallColorStyle?: WallColorStyle;
   customWallColor?: string;
@@ -537,25 +545,29 @@ function drawOpening(
   const padPerp = 1.8;
   ctx.save();
 
-  // 1. Mask/pierce the full wall band thickness
-  ctx.fillStyle = op.isStallDoor
-    ? '#0d2233'
-    : op.isOnSharedWall
-      ? '#0f172a'
-      : '#0b0f19';
-  if (isHoriz) {
-    ctx.fillRect(sx, sy - padPerp, sw, sh + padPerp * 2);
-  } else {
-    ctx.fillRect(sx - padPerp, sy, sw + padPerp * 2, sh);
-  }
+  const isDashedHighWindow = op.catalog.kind === 'window' && Boolean(op.isOverlappingDoor);
 
-  // Subtle shared-wall or aluminum threshold band
-  if (op.isAluminumDoor && !isSelected && !isDragging) {
-    ctx.fillStyle = 'rgba(125, 211, 252, 0.14)';
-    ctx.fillRect(sx, sy, sw, sh);
-  } else if (op.isOnSharedWall) {
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.12)';
-    ctx.fillRect(sx, sy, sw, sh);
+  // 1. Mask/pierce the full wall band thickness (skip for dashed high windows so the door beneath remains clearly visible)
+  if (!isDashedHighWindow) {
+    ctx.fillStyle = op.isStallDoor
+      ? '#0d2233'
+      : op.isOnSharedWall
+        ? '#0f172a'
+        : '#0b0f19';
+    if (isHoriz) {
+      ctx.fillRect(sx, sy - padPerp, sw, sh + padPerp * 2);
+    } else {
+      ctx.fillRect(sx - padPerp, sy, sw + padPerp * 2, sh);
+    }
+
+    // Subtle shared-wall or aluminum threshold band
+    if (op.isAluminumDoor && !isSelected && !isDragging) {
+      ctx.fillStyle = 'rgba(125, 211, 252, 0.14)';
+      ctx.fillRect(sx, sy, sw, sh);
+    } else if (op.isOnSharedWall) {
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.12)';
+      ctx.fillRect(sx, sy, sw, sh);
+    }
   }
 
   const accent = isSelected || isDragging
@@ -569,8 +581,11 @@ function drawOpening(
           : '#f8fafc';
 
   // 2. Jamb end-caps at both sides of the wall cutout
+  if (isDashedHighWindow) {
+    ctx.setLineDash([4, 3]);
+  }
   ctx.strokeStyle = op.isAluminumDoor && !isSelected && !isDragging && !op.hasWarning ? '#bae6fd' : accent;
-  ctx.lineWidth = isSelected ? 2.4 : op.isAluminumDoor ? 2 : 1.8;
+  ctx.lineWidth = isSelected ? 2.4 : isDashedHighWindow ? 1.8 : op.isAluminumDoor ? 2 : 1.8;
   ctx.beginPath();
   if (isHoriz) {
     ctx.moveTo(sx, sy - 0.5);
@@ -589,15 +604,20 @@ function drawOpening(
   if (op.catalog.kind === 'window') {
     const glassFill = isSelected
       ? 'rgba(52, 211, 153, 0.25)'
-      : op.hasWarning
-        ? 'rgba(251, 191, 36, 0.22)'
-        : 'rgba(56, 189, 248, 0.22)';
+      : isDashedHighWindow
+        ? 'rgba(56, 189, 248, 0.12)'
+        : op.hasWarning
+          ? 'rgba(251, 191, 36, 0.22)'
+          : 'rgba(56, 189, 248, 0.22)';
     ctx.fillStyle = glassFill;
     ctx.fillRect(sx, sy, sw, sh);
 
     // Outer sill hairlines
-    ctx.strokeStyle = isSelected ? '#6ee7b7' : '#94a3b8';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = isSelected ? '#6ee7b7' : isDashedHighWindow ? '#38bdf8' : '#94a3b8';
+    ctx.lineWidth = isDashedHighWindow ? 1.2 : 1;
+    if (isDashedHighWindow) {
+      ctx.setLineDash([5, 3]);
+    }
     ctx.beginPath();
     if (isHoriz) {
       ctx.moveTo(sx, sy + 0.8);
@@ -612,9 +632,12 @@ function drawOpening(
     }
     ctx.stroke();
 
-    // Double center glass panes
+    // Double center glass panes (dashed when high window overlaps a door)
     ctx.strokeStyle = accent;
-    ctx.lineWidth = 1.4;
+    ctx.lineWidth = isDashedHighWindow ? 1.6 : 1.4;
+    if (isDashedHighWindow) {
+      ctx.setLineDash([4, 3]);
+    }
     ctx.beginPath();
     if (isHoriz) {
       const midY = sy + sh / 2;
@@ -632,6 +655,9 @@ function drawOpening(
       ctx.lineTo(midX + off, sy + sh - 1);
     }
     ctx.stroke();
+    if (isDashedHighWindow) {
+      ctx.setLineDash([]);
+    }
   } else {
     // Door symbol with 4-state swing
     const swingState = op.placement.swingState;
@@ -1355,6 +1381,9 @@ export function renderAutoLayout(
   }
 
   // 3. Room clear net interior fills (drawn beneath wall fills, with crisp borders)
+  const selectedRoomSet = new Set<string>(options.selectedRoomIds ?? []);
+  if (options.selection?.kind === 'room') selectedRoomSet.add(options.selection.roomId);
+
   for (const r of solved.rooms) {
     const sx = vp.offsetX + r.x * vp.zoom;
     const sy = vp.offsetY + r.y * vp.zoom;
@@ -1362,7 +1391,7 @@ export function renderAutoLayout(
     const sh = r.h * vp.zoom;
     if (sx + sw < -80 || sy + sh < -80 || sx > width + 80 || sy > height + 80) continue;
 
-    const isSelected = options.selection?.kind === 'room' && options.selection.roomId === r.catalog.roomId;
+    const isSelected = selectedRoomSet.has(r.catalog.roomId);
     const isDragging = options.draggingRoomId === r.catalog.roomId;
 
     if (isDragging) {
@@ -1432,6 +1461,19 @@ export function renderAutoLayout(
     }
   }
 
+  // 3b. Seamlessly bridge deleted shared/internal walls with continuous room floor fill (no empty dark gap/void)
+  for (const w of solved.walls) {
+    if (!w.isDeleted) continue;
+    if (!w.isShared && !w.isInternalPartition) continue;
+    const { sx, sy, sw, sh } = getWallScreenRect(w, vp);
+    const roomA = solved.roomsById.get(w.roomAId);
+    const roomB = w.roomBId ? solved.roomsById.get(w.roomBId) : undefined;
+    const bothSubSpace = Boolean(roomA?.isSubSpace && (!roomB || roomB.isSubSpace));
+    ctx.fillStyle = bothSubSpace ? 'rgba(8, 145, 178, 0.14)' : 'rgba(30, 41, 59, 0.44)';
+    // Expand by 1px along the band thickness to avoid sub-pixel hairline seams
+    ctx.fillRect(sx - 0.5, sy - 0.5, sw + 1, sh + 1);
+  }
+
   // 4. Merged Walls & Corner Caps — 2-pass silhouette-then-fill for seamless L/T/X joints
   const wallStyle = options.wallColorStyle ?? 'by_thickness';
   const customColor = options.customWallColor;
@@ -1494,27 +1536,20 @@ export function renderAutoLayout(
     const cy = sy + sh / 2;
 
     if (w.isDeleted) {
-      ctx.save();
-      ctx.strokeStyle = isSel ? '#38bdf8' : 'rgba(148, 163, 184, 0.36)';
-      ctx.lineWidth = isSel ? 2.2 : 1.1;
-      ctx.setLineDash([6, 5]);
-      ctx.strokeRect(sx + 0.5, sy + 0.5, Math.max(1, sw - 1), Math.max(1, sh - 1));
-      ctx.beginPath();
-      if (w.orientation === 'h') {
-        ctx.moveTo(sx, cy);
-        ctx.lineTo(sx + sw, cy);
-      } else {
-        ctx.moveTo(cx, sy);
-        ctx.lineTo(cx, sy + sh);
-      }
-      ctx.stroke();
-      ctx.setLineDash([]);
+      // Only show dashed restore indicator when user explicitly selects the deleted wall;
+      // otherwise keep the opened passage completely clean with zero empty gap or dashed clutter.
       if (isSel) {
-        ctx.fillStyle = 'rgba(16, 185, 129, 0.14)';
+        ctx.save();
+        ctx.fillStyle = 'rgba(16, 185, 129, 0.18)';
         ctx.fillRect(sx, sy, sw, sh);
-        drawDimTag(ctx, cx, cy, 'جدار محذوف · انقر استعادة', '#6ee7b7');
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 4]);
+        ctx.strokeRect(sx + 0.5, sy + 0.5, Math.max(1, sw - 1), Math.max(1, sh - 1));
+        ctx.setLineDash([]);
+        drawDimTag(ctx, cx, cy, 'جدار محذوف · استعادة', '#6ee7b7');
+        ctx.restore();
       }
-      ctx.restore();
       continue;
     }
 
@@ -1598,14 +1633,24 @@ export function renderAutoLayout(
   }
 
   // 5. Openings (cutouts piercing full wall band + CAD door/window symbols)
+  // Order: doors & regular windows -> dashed high windows over doors -> selected/dragging opening
+  const selectedOpeningSet = new Set<string>(options.selectedOpeningIds ?? []);
+  if (options.selection?.kind === 'opening') selectedOpeningSet.add(options.selection.openingId);
+
   for (const op of solved.openings) {
-    const isSel = options.selection?.kind === 'opening' && options.selection.openingId === op.catalog.openingId;
+    const isSel = selectedOpeningSet.has(op.catalog.openingId);
     const isDrag = options.draggingOpeningId === op.catalog.openingId;
-    if (isSel || isDrag) continue;
+    if (isSel || isDrag || op.isOverlappingDoor) continue;
     drawOpening(ctx, op, vp, false, false);
   }
   for (const op of solved.openings) {
-    const isSel = options.selection?.kind === 'opening' && options.selection.openingId === op.catalog.openingId;
+    const isSel = selectedOpeningSet.has(op.catalog.openingId);
+    const isDrag = options.draggingOpeningId === op.catalog.openingId;
+    if (isSel || isDrag || !op.isOverlappingDoor) continue;
+    drawOpening(ctx, op, vp, false, false);
+  }
+  for (const op of solved.openings) {
+    const isSel = selectedOpeningSet.has(op.catalog.openingId);
     const isDrag = options.draggingOpeningId === op.catalog.openingId;
     if (!isSel && !isDrag) continue;
     drawOpening(ctx, op, vp, isSel, isDrag);
@@ -1619,7 +1664,7 @@ export function renderAutoLayout(
     const sh = r.h * vp.zoom;
     if (sx + sw < -80 || sy + sh < -80 || sx > width + 80 || sy > height + 80) continue;
 
-    const isSelected = options.selection?.kind === 'room' && options.selection.roomId === r.catalog.roomId;
+    const isSelected = selectedRoomSet.has(r.catalog.roomId);
     if (isSelected) {
       ctx.save();
       ctx.strokeStyle = r.locked ? '#fbbf24' : '#10b981';
@@ -2081,6 +2126,62 @@ export function renderAutoLayout(
 
   if (options.measureMagnifier) {
     drawMeasureMagnifierLoupe(ctx, width, height, options.measureMagnifier);
+  }
+
+  // Expanding ripple ring while user is holding to trigger AutoCAD box selection
+  if (options.longPressHint) {
+    const { x, y, progress } = options.longPressHint;
+    const r = 10 + progress * 24;
+    ctx.save();
+    ctx.strokeStyle = `rgba(56, 189, 248, ${Math.max(0.25, 0.9 - progress * 0.45)})`;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y, 4.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // AutoCAD-style Marquee / Window & Crossing Selection Box
+  if (options.marqueeBox) {
+    const { x1, y1, x2, y2, isCrossing } = options.marqueeBox;
+    const rx = Math.min(x1, x2);
+    const ry = Math.min(y1, y2);
+    const rw = Math.abs(x2 - x1);
+    const rh = Math.abs(y2 - y1);
+    ctx.save();
+    if (isCrossing) {
+      // Right-to-left: Green dashed Crossing selection (touches or inside)
+      ctx.fillStyle = 'rgba(34, 197, 94, 0.16)';
+      ctx.strokeStyle = '#22c55e';
+      ctx.setLineDash([6, 4]);
+    } else {
+      // Left-to-right: Blue solid Window selection (fully enclosed)
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+      ctx.strokeStyle = '#38bdf8';
+      ctx.setLineDash([]);
+    }
+    ctx.lineWidth = 1.8;
+    ctx.fillRect(rx, ry, rw, rh);
+    ctx.strokeRect(rx, ry, rw, rh);
+    ctx.setLineDash([]);
+
+    if (rw >= 48 || rh >= 24) {
+      const tag = isCrossing ? 'تقاطع (يلمس المربع)' : 'نافذة (داخل المربع)';
+      drawDimTag(
+        ctx,
+        rx + rw / 2,
+        Math.max(18, ry - 12),
+        tag,
+        isCrossing ? '#86efac' : '#7dd3fc',
+        'rgba(11, 15, 25, 0.92)',
+        10
+      );
+    }
+    ctx.restore();
   }
 }
 

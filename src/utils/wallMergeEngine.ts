@@ -2896,8 +2896,10 @@ export function solveAutoLayout(
     for (const c of corners) {
       const hInfo = getEdgeProtrusionAt(r.catalog.roomId, c.hEdge, c.hCoord, DEFAULT_EXTERIOR_WALL_M);
       const vInfo = getEdgeProtrusionAt(r.catalog.roomId, c.vEdge, c.vCoord, DEFAULT_EXTERIOR_WALL_M);
-      // Skip corner cap if either meeting edge is deleted so open passages/corridors end cleanly
-      if (hInfo.deleted || vInfo.deleted) continue;
+      // Only skip the corner cap when BOTH meeting walls are deleted.
+      // If only one wall is deleted (e.g. a shared partition between two rooms), keep the cap
+      // so the perpendicular surviving walls stay 100% continuous with zero gap/hole.
+      if (hInfo.deleted && vInfo.deleted) continue;
       const rw = vInfo.t;
       const rh = hInfo.t;
       cornerCaps.push({
@@ -2906,7 +2908,7 @@ export function solveAutoLayout(
         ry: round3(c.sy < 0 ? c.cy - rh : c.cy),
         rw: round3(rw),
         rh: round3(rh),
-        thicknessCm: Math.max(hInfo.cm, vInfo.cm),
+        thicknessCm: hInfo.deleted ? vInfo.cm : vInfo.deleted ? hInfo.cm : Math.max(hInfo.cm, vInfo.cm),
       });
     }
   }
@@ -3186,6 +3188,17 @@ export function solveAutoLayout(
   }
 
   // 4c. Detect overlapping openings on the same perimeter room edge
+  // Note: A window overlapping a door is treated as a valid high/transom window above the door
+  // (never a geometric error) and flagged with `isOverlappingDoor` so the renderer draws it dashed.
+  const SHARED_WALL_WIN_WARNING = 'النافذة موضوعة على جدار داخلي مشترك بين غرفتين';
+  const markHighWindowOverDoor = (winOp: SolvedOpening) => {
+    winOp.isOverlappingDoor = true;
+    if (winOp.hasWarning && winOp.warningReason === SHARED_WALL_WIN_WARNING) {
+      winOp.hasWarning = false;
+      winOp.warningReason = undefined;
+    }
+  };
+
   const opsByEdge = new Map<string, SolvedOpening[]>();
   for (const op of openings) {
     if (op.isOnDeletedWall) continue;
@@ -3197,14 +3210,22 @@ export function solveAutoLayout(
   }
   for (const list of opsByEdge.values()) {
     list.sort((a, b) => a.worldStart - b.worldStart);
-    for (let i = 0; i < list.length - 1; i++) {
+    for (let i = 0; i < list.length; i++) {
       const a = list[i];
-      const b = list[i + 1];
-      if (a.worldEnd > b.worldStart + 0.01) {
-        a.hasWarning = true;
-        b.hasWarning = true;
-        a.warningReason = a.warningReason ?? 'تداخل مع فتحة مجاورة على نفس الجدار';
-        b.warningReason = b.warningReason ?? 'تداخل مع فتحة مجاورة على نفس الجدار';
+      for (let j = i + 1; j < list.length; j++) {
+        const b = list[j];
+        if (b.worldStart >= a.worldEnd - 0.01) break;
+        const aIsWin = a.catalog.kind === 'window';
+        const bIsWin = b.catalog.kind === 'window';
+        if (aIsWin !== bIsWin) {
+          // Valid high/transom window above door: no warning, render window dashed
+          markHighWindowOverDoor(aIsWin ? a : b);
+        } else {
+          a.hasWarning = true;
+          b.hasWarning = true;
+          a.warningReason = a.warningReason ?? 'تداخل مع فتحة مجاورة على نفس الجدار';
+          b.warningReason = b.warningReason ?? 'تداخل مع فتحة مجاورة على نفس الجدار';
+        }
       }
     }
   }
@@ -3223,6 +3244,13 @@ export function solveAutoLayout(
         if (a.room.catalog.roomId === b.room.catalog.roomId) continue;
         const ov = Math.min(a.worldEnd, b.worldEnd) - Math.max(a.worldStart, b.worldStart);
         if (ov > 0.02) {
+          const aIsWin = a.catalog.kind === 'window';
+          const bIsWin = b.catalog.kind === 'window';
+          if (aIsWin !== bIsWin) {
+            // High/transom window opposite/above a door on a shared wall: no warning, draw dashed
+            markHighWindowOverDoor(aIsWin ? a : b);
+            continue;
+          }
           const sameSlot =
             Math.abs(a.worldStart - b.worldStart) <= 0.15 &&
             Math.abs(a.worldEnd - b.worldEnd) <= 0.15;

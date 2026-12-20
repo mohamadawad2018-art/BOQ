@@ -355,6 +355,8 @@ export interface SolvedOpening {
   warningReason?: string;
   /** True when another room placed a matching door on the exact same shared wall slot. */
   isPairedDuplicate?: boolean;
+  /** True when a window shares wall space with a door (e.g. high/transom window above a door). Rendered dashed, never an error. */
+  isOverlappingDoor?: boolean;
   /** True when all host wall segments for this opening have been deleted in Auto-Layout. */
   isOnDeletedWall?: boolean;
 }

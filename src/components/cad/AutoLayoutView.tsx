@@ -418,6 +418,17 @@ type ActiveCanvasGesture =
   | {
       mode: 'measure_done';
       pointerId: number;
+    }
+  | {
+      mode: 'marquee_select';
+      pointerId: number;
+      startX: number;
+      startY: number;
+      curX: number;
+      curY: number;
+      baseWalls: string[];
+      baseOpenings: string[];
+      baseRooms: string[];
     };
 
 export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
@@ -453,6 +464,8 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
   const [gridEnabled, setGridEnabled] = useState(true);
   const [selection, setSelection] = useState<AutoLayoutSelection>(null);
   const [multiWallKeys, setMultiWallKeys] = useState<string[]>([]);
+  const [multiOpeningIds, setMultiOpeningIds] = useState<string[]>([]);
+  const [multiRoomIds, setMultiRoomIds] = useState<string[]>([]);
   const [multiSelectWallsMode, setMultiSelectWallsMode] = useState(false);
   const [boqOpen, setBoqOpen] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
@@ -516,6 +529,10 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
   selectionRef.current = selection;
   const multiWallKeysRef = useRef(multiWallKeys);
   multiWallKeysRef.current = multiWallKeys;
+  const multiOpeningIdsRef = useRef(multiOpeningIds);
+  multiOpeningIdsRef.current = multiOpeningIds;
+  const multiRoomIdsRef = useRef(multiRoomIds);
+  multiRoomIdsRef.current = multiRoomIds;
   const multiSelectWallsModeRef = useRef(multiSelectWallsMode);
   multiSelectWallsModeRef.current = multiSelectWallsMode;
 
@@ -546,6 +563,11 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
   const lastMeasureSigRef = useRef<string>('');
   const activeGestureRef = useRef<ActiveCanvasGesture | null>(null);
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressAnimRef = useRef<number | null>(null);
+  const longPressStartRef = useRef<{ pointerId: number; x: number; y: number; t0: number } | null>(null);
+  const longPressHintRef = useRef<{ x: number; y: number; progress: number } | null>(null);
+  const marqueeBoxRef = useRef<{ x1: number; y1: number; x2: number; y2: number; isCrossing: boolean } | null>(null);
   const spacePanRef = useRef(false);
   const cursorScreenRef = useRef<{ x: number; y: number } | null>(null);
   const zoomHudRef = useRef<HTMLSpanElement | null>(null);
@@ -640,6 +662,10 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
         gridStep: gridStepRef.current,
         selection: selectionRef.current,
         selectedWallKeys: multiWallKeysRef.current,
+        selectedOpeningIds: multiOpeningIdsRef.current,
+        selectedRoomIds: multiRoomIdsRef.current,
+        marqueeBox: marqueeBoxRef.current,
+        longPressHint: longPressHintRef.current,
         activeTool: activeToolRef.current,
         wallColorStyle: (draftLayoutRef.current ?? layoutRef.current).wallColorStyle ?? 'by_thickness',
         customWallColor: (draftLayoutRef.current ?? layoutRef.current).customWallColor,
@@ -903,13 +929,28 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
     if (selection.kind === 'measurement' && !selectedMeasurement) setSelection(null);
   }, [selection, selectedRoom, selectedOpening, selectedWall, selectedMeasurement]);
 
-  // Keep multi-wall selection clean when switching selection type or when segments change
+  // Keep multi-wall selection clean when switching selection type (preserve during mixed marquee multi-select)
   useEffect(() => {
-    if (selection?.kind !== 'wall') {
+    const totalMulti = multiWallKeys.length + multiOpeningIds.length + multiRoomIds.length;
+    if (selection?.kind !== 'wall' && totalMulti <= 1) {
       setMultiWallKeys((prev) => (prev.length > 0 ? [] : prev));
+      setMultiOpeningIds((prev) => (prev.length > 0 ? [] : prev));
+      setMultiRoomIds((prev) => (prev.length > 0 ? [] : prev));
       setMultiSelectWallsMode(false);
     }
-  }, [selection?.kind]);
+  }, [selection?.kind, multiWallKeys.length, multiOpeningIds.length, multiRoomIds.length]);
+
+  // Cleanup any active long-press timer on unmount
+  useEffect(() => {
+    return () => {
+      if (longPressTimerRef.current !== null) {
+        window.clearTimeout(longPressTimerRef.current);
+      }
+      if (longPressAnimRef.current !== null) {
+        window.cancelAnimationFrame(longPressAnimRef.current);
+      }
+    };
+  }, []);
 
   // Re-render whenever solved state, selection, tool, wall style, or grid changes
   useEffect(() => {
@@ -918,6 +959,8 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
     solved,
     selection,
     multiWallKeys,
+    multiOpeningIds,
+    multiRoomIds,
     activeTool,
     gridEnabled,
     gridStep,
@@ -1426,6 +1469,157 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
     setSelection({ kind: 'measurement', measurementId: nextMeas.id });
   };
 
+  const cancelLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    if (longPressAnimRef.current !== null) {
+      window.cancelAnimationFrame(longPressAnimRef.current);
+      longPressAnimRef.current = null;
+    }
+    longPressStartRef.current = null;
+    if (longPressHintRef.current) {
+      longPressHintRef.current = null;
+      scheduleRender();
+    }
+  }, [scheduleRender]);
+
+  const computeMarqueeHits = useCallback(
+    (x1: number, y1: number, x2: number, y2: number, isCrossing: boolean) => {
+      const vp = viewportRef.current;
+      const curSolved = solvedRef.current;
+      const minX = Math.min(x1, x2);
+      const maxX = Math.max(x1, x2);
+      const minY = Math.min(y1, y2);
+      const maxY = Math.max(y1, y2);
+
+      const matchesRect = (ax1: number, ay1: number, ax2: number, ay2: number) => {
+        if (isCrossing) {
+          // AutoCAD Crossing (right-to-left, green dashed): touches or overlaps box
+          return ax2 >= minX && ax1 <= maxX && ay2 >= minY && ay1 <= maxY;
+        }
+        // AutoCAD Window (left-to-right, blue solid): fully enclosed inside box
+        return ax1 >= minX && ax2 <= maxX && ay1 >= minY && ay2 <= maxY;
+      };
+
+      const walls: string[] = [];
+      for (const w of curSolved.walls) {
+        if (w.isDeleted) continue;
+        const sx1 = vp.offsetX + w.rx * vp.zoom;
+        const sy1 = vp.offsetY + w.ry * vp.zoom;
+        const sx2 = sx1 + w.rw * vp.zoom;
+        const sy2 = sy1 + w.rh * vp.zoom;
+        if (matchesRect(sx1, sy1, sx2, sy2)) {
+          walls.push(w.segmentKey);
+        }
+      }
+
+      const openings: string[] = [];
+      for (const op of curSolved.openings) {
+        if (op.isPairedDuplicate || op.isOnDeletedWall) continue;
+        const sx1 = vp.offsetX + op.cutX * vp.zoom;
+        const sy1 = vp.offsetY + op.cutY * vp.zoom;
+        const sx2 = sx1 + op.cutW * vp.zoom;
+        const sy2 = sy1 + op.cutH * vp.zoom;
+        if (matchesRect(sx1, sy1, sx2, sy2)) {
+          openings.push(op.catalog.openingId);
+        }
+      }
+
+      const rooms: string[] = [];
+      for (const r of curSolved.rooms) {
+        const sx1 = vp.offsetX + r.x * vp.zoom;
+        const sy1 = vp.offsetY + r.y * vp.zoom;
+        const sx2 = sx1 + r.w * vp.zoom;
+        const sy2 = sy1 + r.h * vp.zoom;
+        if (matchesRect(sx1, sy1, sx2, sy2)) {
+          rooms.push(r.catalog.roomId);
+        }
+      }
+
+      return { walls, openings, rooms };
+    },
+    []
+  );
+
+  const startLongPressTimer = useCallback(
+    (pointerId: number, lx: number, ly: number) => {
+      cancelLongPress();
+      if (activeToolRef.current !== 'select') return;
+      const LONG_PRESS_MS = 380;
+      const t0 = performance.now();
+      longPressStartRef.current = { pointerId, x: lx, y: ly, t0 };
+
+      const tickRipple = () => {
+        const start = longPressStartRef.current;
+        if (!start || start.pointerId !== pointerId) return;
+        const elapsed = performance.now() - start.t0;
+        if (elapsed >= 90) {
+          longPressHintRef.current = {
+            x: start.x,
+            y: start.y,
+            progress: Math.min(1, (elapsed - 90) / (LONG_PRESS_MS - 90)),
+          };
+          scheduleRender();
+        }
+        if (elapsed < LONG_PRESS_MS) {
+          longPressAnimRef.current = window.requestAnimationFrame(tickRipple);
+        }
+      };
+      longPressAnimRef.current = window.requestAnimationFrame(tickRipple);
+
+      longPressTimerRef.current = window.setTimeout(() => {
+        const start = longPressStartRef.current;
+        if (!start || start.pointerId !== pointerId) return;
+        if (activePointersRef.current.size !== 1) {
+          cancelLongPress();
+          return;
+        }
+        cancelLongPress();
+        try {
+          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+            navigator.vibrate(25);
+          }
+        } catch {
+          // ignore vibration errors
+        }
+        // Snapshot current selection so long-press box adds cleanly (or starts fresh)
+        const baseWalls = [...multiWallKeysRef.current];
+        const baseOpenings = [...multiOpeningIdsRef.current];
+        const baseRooms = [...multiRoomIdsRef.current];
+        if (selectionRef.current?.kind === 'wall' && !baseWalls.includes(selectionRef.current.segmentKey)) {
+          baseWalls.push(selectionRef.current.segmentKey);
+        } else if (selectionRef.current?.kind === 'opening' && !baseOpenings.includes(selectionRef.current.openingId)) {
+          baseOpenings.push(selectionRef.current.openingId);
+        } else if (selectionRef.current?.kind === 'room' && !baseRooms.includes(selectionRef.current.roomId)) {
+          baseRooms.push(selectionRef.current.roomId);
+        }
+        // Start clean marquee box from this point
+        activeGestureRef.current = {
+          mode: 'marquee_select',
+          pointerId,
+          startX: start.x,
+          startY: start.y,
+          curX: start.x,
+          curY: start.y,
+          baseWalls,
+          baseOpenings,
+          baseRooms,
+        };
+        marqueeBoxRef.current = {
+          x1: start.x,
+          y1: start.y,
+          x2: start.x,
+          y2: start.y,
+          isCrossing: false,
+        };
+        scheduleRender();
+      }, LONG_PRESS_MS);
+    },
+    [cancelLongPress, scheduleRender]
+  );
+
   // Canvas pointer handlers
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -1440,6 +1634,8 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
 
     // 2-finger pinch-to-zoom immediately supersedes any single-pointer drag (works in both select & measure)
     if (activePointersRef.current.size >= 2) {
+      cancelLongPress();
+      marqueeBoxRef.current = null;
       draftSpacesRef.current = null;
       draftLayoutRef.current = null;
       draftSolvedRef.current = null;
@@ -1643,9 +1839,24 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
       return;
     }
 
-    // 2. Opening (generous touch hitbox)
+    // 2. Opening (generous touch hitbox; supports toggling out of multi-selection)
     const hitOp = hitTestOpening(lx, ly, curSolved, vp, isTouch ? 28 : 20);
     if (hitOp) {
+      const hasMixedMulti =
+        multiWallKeysRef.current.length + multiOpeningIdsRef.current.length + multiRoomIdsRef.current.length > 1;
+      if (hasMixedMulti && multiOpeningIdsRef.current.includes(hitOp.catalog.openingId)) {
+        const nextOps = multiOpeningIdsRef.current.filter((id) => id !== hitOp.catalog.openingId);
+        setMultiOpeningIds(nextOps);
+        if (selectionRef.current?.kind === 'opening' && selectionRef.current.openingId === hitOp.catalog.openingId) {
+          setSelection(null);
+        }
+        showToast('تمت إزالة الفتحة من التحديد', false);
+        scheduleRender();
+        return;
+      }
+      setMultiWallKeys([]);
+      setMultiOpeningIds([]);
+      setMultiRoomIds([]);
       setSelection({ kind: 'opening', openingId: hitOp.catalog.openingId });
       if (hitOp.room.locked) {
         activeGestureRef.current = {
@@ -1655,6 +1866,7 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
           startY: ly,
           notified: false,
         };
+        startLongPressTimer(e.pointerId, lx, ly);
         return;
       }
       activeGestureRef.current = {
@@ -1672,15 +1884,18 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
         moved: false,
         baseLayout: layoutRef.current,
       };
+      startLongPressTimer(e.pointerId, lx, ly);
       return;
     }
 
-    // 3. Wall segment (supports single-select, Shift/Ctrl multi-select, and mobile multi-select mode)
+    // 3. Wall segment (supports single-select, Shift/Ctrl multi-select, marquee multi-select, and mobile multi-select mode)
     const hitWall = hitTestWallSegment(lx, ly, curSolved, vp, isTouch ? 18 : 13);
     if (hitWall) {
       lastWallTapWorldRef.current = screenToWorld(lx, ly, vp);
+      const hasMixedMulti =
+        multiWallKeysRef.current.length + multiOpeningIdsRef.current.length + multiRoomIdsRef.current.length > 1;
       const wantsMulti =
-        multiSelectWallsModeRef.current || e.shiftKey || e.ctrlKey || e.metaKey;
+        hasMixedMulti || multiSelectWallsModeRef.current || e.shiftKey || e.ctrlKey || e.metaKey;
       if (wantsMulti) {
         const curKeys = new Set(multiWallKeysRef.current);
         if (selectionRef.current?.kind === 'wall') {
@@ -1688,23 +1903,28 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
         }
         if (curKeys.has(hitWall.segmentKey)) {
           curKeys.delete(hitWall.segmentKey);
+          showToast('تمت إزالة الجدار من التحديد', false);
         } else {
           curKeys.add(hitWall.segmentKey);
         }
         const nextArr = Array.from(curKeys);
         setMultiWallKeys(nextArr);
-        if (nextArr.length === 0) {
+        if (nextArr.length === 0 && multiOpeningIdsRef.current.length === 0 && multiRoomIdsRef.current.length === 0) {
           setSelection(null);
-        } else {
+        } else if (nextArr.length > 0 && multiOpeningIdsRef.current.length === 0 && multiRoomIdsRef.current.length === 0) {
           const anchorKey = curKeys.has(hitWall.segmentKey)
             ? hitWall.segmentKey
             : nextArr[nextArr.length - 1];
           setSelection({ kind: 'wall', segmentKey: anchorKey });
+        } else {
+          setSelection(null);
         }
         scheduleRender();
         return;
       }
 
+      setMultiOpeningIds([]);
+      setMultiRoomIds([]);
       setMultiWallKeys([hitWall.segmentKey]);
       setSelection({ kind: 'wall', segmentKey: hitWall.segmentKey });
       if (!hitWall.isDeleted && hitWall.isInternalPartition && hitWall.isDraggablePartition) {
@@ -1721,6 +1941,7 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
             startScreenY: ly,
             moved: false,
           };
+          startLongPressTimer(e.pointerId, lx, ly);
           return;
         }
         if (ownerRoom?.locked) {
@@ -1731,6 +1952,7 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
             startY: ly,
             notified: false,
           };
+          startLongPressTimer(e.pointerId, lx, ly);
           return;
         }
       }
@@ -1744,12 +1966,28 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
         originOffsetY: vp.offsetY,
         clearOnTap: false,
       };
+      startLongPressTimer(e.pointerId, lx, ly);
       return;
     }
 
-    // 4. Room
+    // 4. Room (supports toggling out of multi-selection)
     const hitRoom = hitTestRoom(lx, ly, curSolved, vp);
     if (hitRoom) {
+      const hasMixedMulti =
+        multiWallKeysRef.current.length + multiOpeningIdsRef.current.length + multiRoomIdsRef.current.length > 1;
+      if (hasMixedMulti && multiRoomIdsRef.current.includes(hitRoom.catalog.roomId)) {
+        const nextRooms = multiRoomIdsRef.current.filter((id) => id !== hitRoom.catalog.roomId);
+        setMultiRoomIds(nextRooms);
+        if (selectionRef.current?.kind === 'room' && selectionRef.current.roomId === hitRoom.catalog.roomId) {
+          setSelection(null);
+        }
+        showToast('تمت إزالة الغرفة من التحديد', false);
+        scheduleRender();
+        return;
+      }
+      setMultiWallKeys([]);
+      setMultiOpeningIds([]);
+      setMultiRoomIds([]);
       setSelection({ kind: 'room', roomId: hitRoom.catalog.roomId });
       if (hitRoom.locked) {
         activeGestureRef.current = {
@@ -1759,6 +1997,7 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
           startY: ly,
           notified: false,
         };
+        startLongPressTimer(e.pointerId, lx, ly);
         return;
       }
       const worldPt = screenToWorld(lx, ly, vp);
@@ -1773,10 +2012,11 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
         moved: false,
         baseLayout: layoutRef.current,
       };
+      startLongPressTimer(e.pointerId, lx, ly);
       return;
     }
 
-    // 5. Empty space -> pan (clears selection on clean tap)
+    // 5. Empty space -> pan on immediate drag, or AutoCAD marquee box select on long-press (clears selection on clean tap)
     activeGestureRef.current = {
       mode: 'pan',
       pointerId: e.pointerId,
@@ -1787,6 +2027,7 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
       originOffsetY: vp.offsetY,
       clearOnTap: true,
     };
+    startLongPressTimer(e.pointerId, lx, ly);
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -1888,6 +2129,32 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
 
     const gesture = activeGestureRef.current;
     if (!gesture || gesture.pointerId !== e.pointerId) return;
+
+    // Cancel pending long-press if user starts dragging normally before the hold completes
+    if (longPressStartRef.current && longPressStartRef.current.pointerId === e.pointerId) {
+      if (Math.hypot(lx - longPressStartRef.current.x, ly - longPressStartRef.current.y) > 8) {
+        cancelLongPress();
+      }
+    }
+
+    if (gesture.mode === 'marquee_select') {
+      gesture.curX = lx;
+      gesture.curY = ly;
+      const isCrossing = lx < gesture.startX;
+      marqueeBoxRef.current = {
+        x1: gesture.startX,
+        y1: gesture.startY,
+        x2: lx,
+        y2: ly,
+        isCrossing,
+      };
+      const hits = computeMarqueeHits(gesture.startX, gesture.startY, lx, ly, isCrossing);
+      multiWallKeysRef.current = hits.walls;
+      multiOpeningIdsRef.current = hits.openings;
+      multiRoomIdsRef.current = hits.rooms;
+      scheduleRender();
+      return;
+    }
 
     if (gesture.mode === 'measure_done') return;
 
@@ -2162,6 +2429,8 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
       pinchRef.current = null;
     }
 
+    cancelLongPress();
+
     const gesture = activeGestureRef.current;
     if (!gesture || gesture.pointerId !== e.pointerId) return;
     activeGestureRef.current = null;
@@ -2173,11 +2442,66 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
     }
 
     if (cancelled) {
+      marqueeBoxRef.current = null;
       draftSpacesRef.current = null;
       draftLayoutRef.current = null;
       draftSolvedRef.current = null;
       resizingRoomRef.current = null;
       snapGuidesRef.current = [];
+      scheduleRender();
+      return;
+    }
+
+    if (gesture.mode === 'marquee_select') {
+      const box = marqueeBoxRef.current;
+      marqueeBoxRef.current = null;
+      const dragDist = Math.hypot(gesture.curX - gesture.startX, gesture.curY - gesture.startY);
+      if (!box || dragDist < 6) {
+        // Pure long-press without drag -> keep previous selection
+        multiWallKeysRef.current = multiWallKeys;
+        multiOpeningIdsRef.current = multiOpeningIds;
+        multiRoomIdsRef.current = multiRoomIds;
+        showToast('اسحب بعد الضغط المطوّل لتحديد عدة عناصر (يمين←يسار تقاطع، يسار←يمين نافذة)', false);
+        scheduleRender();
+        return;
+      }
+      const hits = computeMarqueeHits(box.x1, box.y1, box.x2, box.y2, box.isCrossing);
+      const total = hits.walls.length + hits.openings.length + hits.rooms.length;
+      if (total === 0) {
+        setMultiWallKeys([]);
+        setMultiOpeningIds([]);
+        setMultiRoomIds([]);
+        setMultiSelectWallsMode(false);
+        setSelection(null);
+      } else if (total === 1) {
+        if (hits.walls.length === 1) {
+          setMultiWallKeys([hits.walls[0]]);
+          setMultiOpeningIds([]);
+          setMultiRoomIds([]);
+          setSelection({ kind: 'wall', segmentKey: hits.walls[0] });
+        } else if (hits.openings.length === 1) {
+          setMultiWallKeys([]);
+          setMultiOpeningIds([]);
+          setMultiRoomIds([]);
+          setSelection({ kind: 'opening', openingId: hits.openings[0] });
+        } else {
+          setMultiWallKeys([]);
+          setMultiOpeningIds([]);
+          setMultiRoomIds([]);
+          setSelection({ kind: 'room', roomId: hits.rooms[0] });
+        }
+      } else {
+        setMultiWallKeys(hits.walls);
+        setMultiOpeningIds(hits.openings);
+        setMultiRoomIds(hits.rooms);
+        if (hits.openings.length === 0 && hits.rooms.length === 0 && hits.walls.length > 0) {
+          setSelection({ kind: 'wall', segmentKey: hits.walls[0] });
+          setMultiSelectWallsMode(true);
+        } else {
+          setSelection(null);
+        }
+        showToast(`تم تحديد ${total} عناصر — يمكنك إزالة أي عنصر من التحديد بالأسفل`, false);
+      }
       scheduleRender();
       return;
     }
@@ -2214,6 +2538,10 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
     if (gesture.mode === 'pan') {
       if (!gesture.moved && gesture.clearOnTap) {
         setSelection(null);
+        setMultiWallKeys([]);
+        setMultiOpeningIds([]);
+        setMultiRoomIds([]);
+        setMultiSelectWallsMode(false);
       }
       return;
     }
@@ -2691,6 +3019,69 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
     commitLayout({ ...layout, wallOverrides: nextOverrides, updatedAt: new Date().toISOString() }, true);
   };
 
+  const clearAllSelections = () => {
+    setSelection(null);
+    setMultiWallKeys([]);
+    setMultiOpeningIds([]);
+    setMultiRoomIds([]);
+    setMultiSelectWallsMode(false);
+    setEditingDims(false);
+    setEditingOpeningDims(false);
+    setEditingSubRooms(false);
+  };
+
+  const handleRemoveFromSelection = (kind: 'wall' | 'opening' | 'room', id: string) => {
+    const nextWalls = kind === 'wall' ? multiWallKeys.filter((k) => k !== id) : multiWallKeys;
+    const nextOpenings = kind === 'opening' ? multiOpeningIds.filter((k) => k !== id) : multiOpeningIds;
+    const nextRooms = kind === 'room' ? multiRoomIds.filter((k) => k !== id) : multiRoomIds;
+    setMultiWallKeys(nextWalls);
+    setMultiOpeningIds(nextOpenings);
+    setMultiRoomIds(nextRooms);
+
+    const isRemovingActive =
+      (kind === 'wall' && selection?.kind === 'wall' && selection.segmentKey === id) ||
+      (kind === 'opening' && selection?.kind === 'opening' && selection.openingId === id) ||
+      (kind === 'room' && selection?.kind === 'room' && selection.roomId === id);
+
+    if (nextWalls.length === 0 && nextOpenings.length === 0 && nextRooms.length === 0) {
+      if (isRemovingActive) setSelection(null);
+      setMultiSelectWallsMode(false);
+    } else if (nextWalls.length === 1 && nextOpenings.length === 0 && nextRooms.length === 0) {
+      setSelection({ kind: 'wall', segmentKey: nextWalls[0] });
+    } else if (nextWalls.length === 0 && nextOpenings.length === 1 && nextRooms.length === 0) {
+      setSelection({ kind: 'opening', openingId: nextOpenings[0] });
+    } else if (nextWalls.length === 0 && nextOpenings.length === 0 && nextRooms.length === 1) {
+      setSelection({ kind: 'room', roomId: nextRooms[0] });
+    } else if (isRemovingActive) {
+      setSelection(null);
+    }
+  };
+
+  const handleBatchDeleteSelectedWalls = () => {
+    if (activeSelectedWallKeys.length === 0) return;
+    const segByKey = new Map(solved.walls.map((w) => [w.segmentKey, w]));
+    let nextLayout = layout;
+    let deletedCount = 0;
+    for (const key of activeSelectedWallKeys) {
+      const seg = segByKey.get(key);
+      if (seg && !seg.isDeleted) {
+        nextLayout = toggleWallSegmentDeleted(nextLayout, seg);
+        deletedCount++;
+      }
+    }
+    if (deletedCount === 0) return;
+    commitLayout(
+      nextLayout,
+      true,
+      layout,
+      deletedCount === 1
+        ? 'تم حذف الجدار في الرسم فقط دون تعديل بيانات المسح'
+        : `تم حذف ${deletedCount} جدران في الرسم فقط دون تعديل بيانات المسح`
+    );
+    setMultiWallKeys([]);
+    if (selection?.kind === 'wall') setSelection(null);
+  };
+
   const handleToggleDeleteWall = (segment: MergedWallSegment) => {
     const wasDeleted = Boolean(segment.isDeleted);
     const next = toggleWallSegmentDeleted(layout, segment);
@@ -2704,6 +3095,7 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
     );
     if (!wasDeleted) {
       setSelection(null);
+      setMultiWallKeys((prev) => prev.filter((k) => k !== segment.segmentKey));
     }
   };
 
@@ -3434,996 +3826,6 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
             </div>
           )}
 
-          {/* Floating Contextual Toolbar: Selected Room */}
-          {activeTool === 'select' && selectedRoom && (
-            <div className="pointer-events-none absolute top-2.5 inset-x-2.5 z-20 flex justify-center">
-              <div
-                className={`pointer-events-auto flex max-w-full flex-col gap-1.5 rounded-2xl border bg-[#0f1626]/95 px-3 py-2 shadow-xl backdrop-blur-md ${
-                  selectedRoom.locked ? 'border-amber-400/55' : 'border-emerald-500/45'
-                }`}
-              >
-                {/* Row 1: Identity, clickable dims & primary actions */}
-                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
-                  <div className="min-w-0 shrink-0">
-                    <div className="flex items-center gap-1 text-xs font-bold text-slate-100">
-                      <span className="truncate max-w-[140px]">{selectedRoom.catalog.displayName}</span>
-                      {selectedRoom.locked && <Lock className="h-3 w-3 shrink-0 text-amber-400" />}
-                    </div>
-                    <div className="flex items-center gap-1 text-[10.5px] text-slate-400 font-num tabular-nums whitespace-nowrap">
-                      {selectedRoom.catalog.isAreaPerimeter ? (
-                        <>
-                          <span className="text-emerald-300 font-semibold">
-                            {selectedRoom.netArea.toFixed(2)} م²
-                          </span>
-                          <span>
-                            · رئيسي {(selectedRoom.catalog.mainPerimeterM ?? 0).toFixed(2)} م.ط
-                            {(selectedRoom.catalog.subPerimeterM ?? 0) > 0
-                              ? ` · فرعي ${selectedRoom.catalog.subPerimeterM!.toFixed(2)} م.ط`
-                              : ''}{' '}
-                            · ع {selectedRoom.height.toFixed(2)}
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <span dir="ltr" className="text-slate-200">
-                            {selectedRoom.w.toFixed(2)} × {selectedRoom.h.toFixed(2)}
-                          </span>
-                          <span>
-                            م · {selectedRoom.netArea.toFixed(2)} م² · ع {selectedRoom.height.toFixed(2)}
-                          </span>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                  <div className="h-7 w-px bg-slate-800 shrink-0" />
-                  {selectedRoom.catalog.isAreaPerimeter ? (
-                    <button
-                      type="button"
-                      disabled
-                      title="الأبعاد مقفلة في نمط المساحة والمحيط — عدّلها من بطاقة المسح الميداني"
-                      className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 text-xs font-semibold text-amber-200 whitespace-nowrap cursor-not-allowed"
-                    >
-                      <Lock className="h-3.5 w-3.5 text-amber-400" />
-                      <span>مقفلة (مساحة ومحيط)</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={selectedRoom.locked}
-                      onClick={() => (editingDims ? setEditingDims(false) : openRoomDimsEditor('w'))}
-                      className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold whitespace-nowrap disabled:opacity-35 ${
-                        editingDims
-                          ? 'border-emerald-400 bg-emerald-600 text-white'
-                          : 'border-emerald-500/55 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
-                      }`}
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                      <span>تعديل الأبعاد</span>
-                    </button>
-                  )}
-                  {(() => {
-                    const selSpace = floor.spaces.find((s) => s.id === selectedRoom.catalog.sourceSpaceId);
-                    if (!selSpace) return null;
-                    if (!selSpace.preEditSnapshot) {
-                      return (
-                        <button
-                          type="button"
-                          onClick={() => handleCaptureSpaceSnapshot(selSpace.id)}
-                          title="حفظ الأبعاد الحالية كمرجع قبل التعديل"
-                          className="inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-xl border border-slate-700 bg-[#0b0f19] px-2.5 text-xs font-semibold text-slate-300 whitespace-nowrap hover:border-amber-400/60 hover:text-amber-200"
-                        >
-                          <History className="h-3.5 w-3.5" />
-                          <span>مرجع قبل</span>
-                        </button>
-                      );
-                    }
-                    const isBefore = selSpace.approvedVersion === 'before';
-                    const hasDiff = hasSpaceDimensionDiff(selSpace);
-                    const curCalc = calculateSpaceCurrent(selSpace);
-                    const befCalc = calculateSpaceBefore(selSpace);
-                    const areaDiff = befCalc ? round2(curCalc.singleFloorArea - befCalc.singleFloorArea) : 0;
-                    return (
-                      <div className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-slate-700 bg-[#0b0f19] p-0.5 text-[11px] font-bold">
-                        <button
-                          type="button"
-                          onClick={() => handleSetSpaceApprovedVersion(selSpace.id, 'before')}
-                          className={`min-h-[32px] rounded-lg px-2 whitespace-nowrap transition-colors ${
-                            isBefore ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:text-amber-200'
-                          }`}
-                        >
-                          قبل
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleSetSpaceApprovedVersion(selSpace.id, 'after')}
-                          className={`min-h-[32px] rounded-lg px-2 whitespace-nowrap transition-colors ${
-                            !isBefore ? 'bg-emerald-500 text-slate-950' : 'text-slate-300 hover:text-emerald-200'
-                          }`}
-                        >
-                          بعد
-                        </button>
-                        {hasDiff && (
-                          <span
-                            dir="ltr"
-                            className={`px-1.5 font-num text-[10.5px] ${
-                              areaDiff > 0 ? 'text-emerald-300' : areaDiff < 0 ? 'text-rose-300' : 'text-slate-400'
-                            }`}
-                          >
-                            {areaDiff > 0 ? '+' : ''}
-                            {areaDiff.toFixed(2)}m²
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })()}
-                  <button
-                    type="button"
-                    onClick={handleToggleLockSelectedRoom}
-                    className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-bold whitespace-nowrap ${
-                      selectedRoom.locked
-                        ? 'border-amber-400/60 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
-                        : 'border-slate-700 bg-[#0b0f19] text-slate-200 hover:border-slate-500'
-                    }`}
-                  >
-                    {selectedRoom.locked ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
-                    <span>{selectedRoom.locked ? 'فك القفل' : 'قفل'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleRotateSelectedRoom}
-                    disabled={selectedRoom.locked}
-                    className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-2.5 text-xs font-bold text-cyan-200 whitespace-nowrap hover:bg-cyan-500/25 disabled:opacity-35"
-                  >
-                    <RotateCw className="h-3.5 w-3.5" />
-                    <span>تدوير</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openBulkWallModal('room', selectedRoom.catalog.roomId)}
-                    className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-slate-700 bg-[#0b0f19] px-2.5 text-xs font-bold text-slate-200 whitespace-nowrap hover:border-emerald-400"
-                  >
-                    <Layers className="h-3.5 w-3.5 text-emerald-400" />
-                    <span>السماكة</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleRemoveSelectedRoom}
-                    title="يعيد الغرفة لقائمة الغرف دون حذفها من المسح الميداني"
-                    className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-2.5 text-xs font-bold text-rose-200 whitespace-nowrap hover:bg-rose-500/20"
-                  >
-                    <XCircle className="h-3.5 w-3.5" />
-                    <span>إزالة</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelection(null)}
-                    aria-label="إغلاق شريط الغرفة"
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-
-                {selectedRoom.catalog.isAreaPerimeter && selectedRoom.catalog.areaPerimeterBadge && (
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-cyan-300/95 border-t border-slate-800/80 pt-1">
-                    <span>{selectedRoom.catalog.areaPerimeterBadge}</span>
-                    <span className="text-slate-500">· التعديل من بطاقة المسح الميداني</span>
-                  </div>
-                )}
-
-                {/* Inline exact dimension editor with Arabic-friendly decimals & quick +/- steppers */}
-                {editingDims && !selectedRoom.locked && !selectedRoom.catalog.isAreaPerimeter && (
-                  <form
-                    noValidate
-                    onSubmit={handleSubmitRoomDims}
-                    className="flex flex-wrap items-center gap-2 border-t border-slate-800/90 pt-2 text-xs"
-                  >
-                    <DecimalStepperField
-                      label="أفقي"
-                      value={dimWDraft}
-                      onChange={setDimWDraft}
-                      onStep={(d) => handleStepRoomDim('w', d)}
-                      step={0.1}
-                      ariaLabel="البعد الأفقي بالمتر"
-                      inputRef={dimWInputRef}
-                    />
-                    <DecimalStepperField
-                      label="عمودي"
-                      value={dimHDraft}
-                      onChange={setDimHDraft}
-                      onStep={(d) => handleStepRoomDim('h', d)}
-                      step={0.1}
-                      ariaLabel="البعد العمودي بالمتر"
-                      inputRef={dimHInputRef}
-                    />
-                    <DecimalStepperField
-                      label="الارتفاع"
-                      value={dimHeightDraft}
-                      onChange={setDimHeightDraft}
-                      onStep={(d) => handleStepRoomDim('height', d)}
-                      step={0.1}
-                      ariaLabel="ارتفاع الغرفة بالمتر"
-                      widthClass="w-12"
-                    />
-                    <span className="text-[11px] text-slate-500">م</span>
-                    <button
-                      type="submit"
-                      className="h-9 rounded-lg bg-emerald-600 px-3.5 text-xs font-bold text-white hover:bg-emerald-500 whitespace-nowrap"
-                    >
-                      حفظ
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setEditingDims(false)}
-                      className="h-9 rounded-lg border border-slate-700 px-2.5 text-[11px] font-semibold text-slate-300 hover:border-slate-500 whitespace-nowrap"
-                    >
-                      إغلاق
-                    </button>
-                  </form>
-                )}
-
-                {/* Bathroom / sub-space internal partitioning controls (always accessible on bathrooms & sub-spaces) */}
-                {(selectedRoom.catalog.isBathroom ||
-                  selectedRoom.isSubSpace ||
-                  selectedRoom.catalog.subRooms.length > 0) && (
-                  <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-800/90 pt-1.5">
-                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-cyan-300 pe-0.5 whitespace-nowrap">
-                      <Bath className="h-3.5 w-3.5" />
-                      <span>الخلاءات:</span>
-                    </span>
-                    <div className="inline-flex h-[34px] items-center overflow-hidden rounded-lg border border-cyan-500/45 bg-[#0b0f19]">
-                      <button
-                        type="button"
-                        disabled={selectedRoom.locked || selectedRoom.catalog.subRooms.length <= 0}
-                        aria-label="إنقاص عدد الخلاءات"
-                        onClick={() => handleSetSubRoomsCount(selectedRoom.catalog.subRooms.length - 1)}
-                        className="flex h-full w-8 items-center justify-center text-cyan-200 hover:bg-cyan-500/20 disabled:opacity-30"
-                      >
-                        <Minus className="h-3.5 w-3.5" />
-                      </button>
-                      <span className="min-w-[26px] text-center font-num text-xs font-bold tabular-nums text-cyan-100">
-                        {selectedRoom.catalog.subRooms.length}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={selectedRoom.locked || selectedRoom.catalog.subRooms.length >= 12}
-                        aria-label="زيادة عدد الخلاءات"
-                        onClick={() => handleSetSubRoomsCount(selectedRoom.catalog.subRooms.length + 1)}
-                        className="flex h-full w-8 items-center justify-center text-cyan-200 hover:bg-cyan-500/20 disabled:opacity-30"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-
-                    {selectedRoom.catalog.subRooms.length === 0 ? (
-                      <>
-                        {selectedRoom.catalog.aluminumDoorCount > 0 && (
-                          <button
-                            type="button"
-                            disabled={selectedRoom.locked}
-                            onClick={() =>
-                              handleSetSubRoomsCount(Math.min(12, selectedRoom.catalog.aluminumDoorCount))
-                            }
-                            className="min-h-[34px] rounded-lg border border-cyan-400 bg-cyan-500/20 px-2.5 text-[11px] font-bold text-cyan-100 whitespace-nowrap hover:bg-cyan-500/30 disabled:opacity-35"
-                          >
-                            تقسيم إلى {selectedRoom.catalog.aluminumDoorCount} حسب الأبواب
-                          </button>
-                        )}
-                        {[2, 3, 4].map((cnt) => (
-                          <button
-                            key={cnt}
-                            type="button"
-                            disabled={selectedRoom.locked}
-                            onClick={() => handleSetSubRoomsCount(cnt)}
-                            className="min-h-[34px] min-w-[34px] rounded-lg border border-slate-700 bg-[#0b0f19] px-2 text-[11px] font-bold font-num text-slate-200 hover:border-cyan-400 disabled:opacity-35"
-                          >
-                            {cnt}
-                          </button>
-                        ))}
-                      </>
-                    ) : (
-                      selectedRoom.resolvedSubSpaceLayout && (
-                        <>
-                          {ARRANGEMENT_OPTIONS.map((opt) => {
-                            const active = selectedRoom.resolvedSubSpaceLayout!.arrangement === opt.value;
-                            const disabled =
-                              selectedRoom.locked ||
-                              (opt.value === 'double_corridor' && selectedRoom.catalog.subRooms.length < 2);
-                            return (
-                              <button
-                                key={opt.value}
-                                type="button"
-                                disabled={disabled}
-                                onClick={() => {
-                                  const next = updateRoomSubSpaceLayout(layout, selectedRoom, {
-                                    arrangement: opt.value,
-                                  });
-                                  commitLayout(next, true);
-                                }}
-                                className={`min-h-[34px] rounded-lg border px-2 text-[11px] font-bold whitespace-nowrap disabled:opacity-35 ${
-                                  active
-                                    ? 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
-                                    : 'border-slate-700 bg-[#0b0f19] text-slate-300 hover:border-slate-500'
-                                }`}
-                              >
-                                {opt.label}
-                              </button>
-                            );
-                          })}
-                          <button
-                            type="button"
-                            disabled={selectedRoom.locked}
-                            onClick={() => {
-                              const nextDir =
-                                selectedRoom.resolvedSubSpaceLayout!.direction === 'horizontal'
-                                  ? 'vertical'
-                                  : 'horizontal';
-                              const next = updateRoomSubSpaceLayout(layout, selectedRoom, {
-                                direction: nextDir,
-                              });
-                              commitLayout(next, true);
-                            }}
-                            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-2 text-[11px] font-bold text-slate-200 whitespace-nowrap hover:border-cyan-400 disabled:opacity-35"
-                          >
-                            <ArrowLeftRight className="h-3 w-3 text-cyan-400" />
-                            <span>
-                              {selectedRoom.resolvedSubSpaceLayout.direction === 'horizontal' ? 'أفقي' : 'عمودي'}
-                            </span>
-                          </button>
-                          {selectedRoom.resolvedSubSpaceLayout.arrangement !== 'single_full' && (
-                            <form
-                              noValidate
-                              className="inline-flex items-center gap-1 text-[11px] text-slate-300"
-                              onSubmit={(e) => {
-                                e.preventDefault();
-                                handleUpdateCorridorWidth(corridorWidthDraft);
-                              }}
-                            >
-                              <span className="text-slate-400 whitespace-nowrap">الممر</span>
-                              <div className="inline-flex h-[34px] items-center overflow-hidden rounded-lg border border-slate-700 bg-[#0b0f19] focus-within:border-cyan-400">
-                                <button
-                                  type="button"
-                                  disabled={selectedRoom.locked}
-                                  aria-label="إنقاص عرض الممر"
-                                  onClick={() => handleStepCorridorWidth(-0.1)}
-                                  className="flex h-full w-6 items-center justify-center text-slate-300 hover:bg-slate-800 disabled:opacity-35"
-                                >
-                                  <Minus className="h-3 w-3" />
-                                </button>
-                                <input
-                                  type="text"
-                                  inputMode="decimal"
-                                  dir="ltr"
-                                  disabled={selectedRoom.locked}
-                                  aria-label="عرض الممر بالمتر"
-                                  value={corridorWidthDraft}
-                                  onFocus={(e) => e.currentTarget.select()}
-                                  onChange={(e) => setCorridorWidthDraft(sanitizeDecimalDraft(e.target.value))}
-                                  onBlur={() => handleUpdateCorridorWidth(corridorWidthDraft)}
-                                  className="h-full w-12 bg-transparent px-1 text-center font-num text-[11px] font-bold tabular-nums text-slate-100 outline-none disabled:opacity-35"
-                                />
-                                <button
-                                  type="button"
-                                  disabled={selectedRoom.locked}
-                                  aria-label="زيادة عرض الممر"
-                                  onClick={() => handleStepCorridorWidth(0.1)}
-                                  className="flex h-full w-6 items-center justify-center text-slate-300 hover:bg-slate-800 disabled:opacity-35"
-                                >
-                                  <Plus className="h-3 w-3" />
-                                </button>
-                              </div>
-                            </form>
-                          )}
-                          {selectedRoom.resolvedSubSpaceLayout.arrangement === 'single_corridor' && (
-                            <button
-                              type="button"
-                              disabled={selectedRoom.locked}
-                              onClick={() => {
-                                const curSide = selectedRoom.resolvedSubSpaceLayout!.corridorSide ?? 'end';
-                                const next = updateRoomSubSpaceLayout(layout, selectedRoom, {
-                                  corridorSide: curSide === 'end' ? 'start' : 'end',
-                                });
-                                commitLayout(next, true);
-                              }}
-                              className="min-h-[34px] rounded-lg border border-slate-700 bg-[#0b0f19] px-2 text-[11px] font-bold text-slate-200 whitespace-nowrap hover:border-cyan-400 disabled:opacity-35"
-                            >
-                              قلب الجهة
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={selectedRoom.locked}
-                            onClick={() => setEditingSubRooms((v) => !v)}
-                            className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2 text-[11px] font-bold whitespace-nowrap disabled:opacity-35 ${
-                              editingSubRooms
-                                ? 'border-cyan-400 bg-cyan-600 text-white'
-                                : 'border-slate-700 bg-[#0b0f19] text-cyan-200 hover:border-cyan-400'
-                            }`}
-                          >
-                            <SlidersHorizontal className="h-3 w-3" />
-                            <span>أبعاد الخلاءات</span>
-                          </button>
-                          {(() => {
-                            const partWall = solved.walls.find(
-                              (w) => w.roomAId === selectedRoom.catalog.roomId && w.isInternalPartition
-                            );
-                            const currentPartCm = partWall
-                              ? Math.round(partWall.thicknessCm * 10) / 10
-                              : (layout.roomWallRules?.[selectedRoom.catalog.roomId]?.partitionCm ??
-                                layout.floorWallRule?.partitionCm ??
-                                10);
-                            return (
-                              <div className="inline-flex items-center gap-1 rounded-lg border border-slate-700/90 bg-[#0b0f19] px-1.5 py-0.5 text-[11px]">
-                                <span className="text-slate-400 font-semibold whitespace-nowrap">القواطع:</span>
-                                {[10, 15, 20].map((cm) => (
-                                  <button
-                                    key={cm}
-                                    type="button"
-                                    disabled={selectedRoom.locked}
-                                    onClick={() => handleApplyRoomPartitionThickness(selectedRoom.catalog.roomId, cm)}
-                                    className={`min-h-[26px] min-w-[28px] rounded-md px-1.5 font-num font-bold transition-colors disabled:opacity-35 ${
-                                      Math.abs(currentPartCm - cm) < 0.1
-                                        ? 'bg-cyan-500 text-slate-950'
-                                        : 'text-slate-300 hover:bg-slate-800 hover:text-cyan-200'
-                                    }`}
-                                  >
-                                    {cm}
-                                  </button>
-                                ))}
-                                <button
-                                  type="button"
-                                  disabled={selectedRoom.locked}
-                                  onClick={() =>
-                                    openBulkWallModal('room', selectedRoom.catalog.roomId, 'partitions_only')
-                                  }
-                                  className="min-h-[26px] rounded-md px-1.5 text-[10.5px] font-semibold text-cyan-300 hover:bg-slate-800 disabled:opacity-35 whitespace-nowrap"
-                                >
-                                  تخصيص
-                                </button>
-                              </div>
-                            );
-                          })()}
-                        </>
-                      )
-                    )}
-                  </div>
-                )}
-
-                {/* Per-stall exact dimensions editor */}
-                {editingSubRooms && !selectedRoom.locked && selectedRoom.catalog.subRooms.length > 0 && (
-                  <div className="max-h-40 overflow-y-auto border-t border-slate-800/90 pt-1.5 space-y-1.5">
-                    {selectedRoom.catalog.subRooms.length > 1 && (
-                      <p className="px-1 text-[10px] text-slate-400">
-                        الحقول الفارغة ترث من الأول وتُوزَّع تلقائياً
-                      </p>
-                    )}
-                    {selectedRoom.catalog.subRooms.map((sr) => {
-                      const d = subRoomDrafts[sr.id] ?? {
-                        width: sr.widthSource === 'entered' ? sr.width.toFixed(2) : '',
-                        length: sr.lengthSource === 'entered' ? sr.length.toFixed(2) : '',
-                        height: sr.height.toFixed(2),
-                      };
-                      const solvedStall = selectedRoom.subRooms.find((s) => s.id === sr.id);
-                      const isHorizRow = selectedRoom.resolvedSubSpaceLayout?.direction !== 'vertical';
-                      const solvedSpan = solvedStall
-                        ? isHorizRow
-                          ? solvedStall.w
-                          : solvedStall.h
-                        : undefined;
-                      const solvedDepth = solvedStall
-                        ? isHorizRow
-                          ? solvedStall.h
-                          : solvedStall.w
-                        : undefined;
-                      const patchDraft = (key: 'width' | 'length' | 'height', val: string) => {
-                        setSubRoomDrafts((prev) => ({
-                          ...prev,
-                          [sr.id]: { ...d, [key]: sanitizeDecimalDraft(val) },
-                        }));
-                      };
-                      return (
-                        <div
-                          key={sr.id}
-                          className="flex flex-wrap items-center gap-1.5 rounded-lg bg-[#0b0f19]/80 px-2 py-1 text-[11px]"
-                        >
-                          <span className="min-w-[68px] font-bold text-cyan-200 truncate">{sr.label}</span>
-                          <label className="inline-flex items-center gap-1 text-slate-400">
-                            <span>عرض</span>
-                            <input
-                              type="text"
-                              inputMode="decimal"
-                              dir="ltr"
-                              placeholder={solvedSpan !== undefined ? solvedSpan.toFixed(2) : 'تلقائي'}
-                              aria-label={`عرض ${sr.label}`}
-                              value={d.width}
-                              onChange={(e) => patchDraft('width', e.target.value)}
-                              onBlur={() => handleSaveSubRoomDims(sr.id)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  handleSaveSubRoomDims(sr.id);
-                                }
-                              }}
-                              className="h-7 w-12 rounded-md border border-slate-700 bg-[#0f1626] px-1 text-center font-num font-bold tabular-nums text-slate-100 outline-none focus:border-cyan-400"
-                            />
-                          </label>
-                          <label className="inline-flex items-center gap-1 text-slate-400">
-                            <span>عمق</span>
-                            <input
-                              type="text"
-                              inputMode="decimal"
-                              dir="ltr"
-                              placeholder={solvedDepth !== undefined ? solvedDepth.toFixed(2) : 'تلقائي'}
-                              aria-label={`عمق ${sr.label}`}
-                              value={d.length}
-                              onChange={(e) => patchDraft('length', e.target.value)}
-                              onBlur={() => handleSaveSubRoomDims(sr.id)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  handleSaveSubRoomDims(sr.id);
-                                }
-                              }}
-                              className="h-7 w-12 rounded-md border border-slate-700 bg-[#0f1626] px-1 text-center font-num font-bold tabular-nums text-slate-100 outline-none focus:border-cyan-400"
-                            />
-                          </label>
-                          <label className="inline-flex items-center gap-1 text-slate-400">
-                            <span>ع</span>
-                            <input
-                              type="text"
-                              inputMode="decimal"
-                              dir="ltr"
-                              aria-label={`ارتفاع ${sr.label}`}
-                              value={d.height}
-                              onChange={(e) => patchDraft('height', e.target.value)}
-                              onBlur={() => handleSaveSubRoomDims(sr.id)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  handleSaveSubRoomDims(sr.id);
-                                }
-                              }}
-                              className="h-7 w-11 rounded-md border border-slate-700 bg-[#0f1626] px-1 text-center font-num font-bold tabular-nums text-slate-100 outline-none focus:border-cyan-400"
-                            />
-                          </label>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {selectedRoomStallWarning && (
-                  <div className="flex items-center gap-1.5 rounded-lg bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200">
-                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-                    <span>{selectedRoomStallWarning}</span>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Floating Contextual Toolbar: Selected Opening */}
-          {activeTool === 'select' && selectedOpening && (
-            <div className="pointer-events-none absolute top-2.5 inset-x-2.5 z-20 flex justify-center">
-              <div className="pointer-events-auto flex max-w-full flex-col gap-1.5 rounded-2xl border border-cyan-500/45 bg-[#0f1626]/95 px-3 py-2 shadow-xl backdrop-blur-md">
-                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
-                  <div className="min-w-0 shrink-0">
-                    <div className="text-xs font-bold text-slate-100 whitespace-nowrap">
-                      {selectedOpening.catalog.label}
-                    </div>
-                    <div className="text-[10.5px] text-slate-400 font-num tabular-nums whitespace-nowrap">
-                      <span dir="ltr">
-                        {selectedOpening.catalog.width.toFixed(2)} × {selectedOpening.catalog.height.toFixed(2)}
-                      </span>{' '}
-                      م ·{' '}
-                      {selectedOpening.isStallDoor
-                        ? 'قاطع خلاء'
-                        : selectedOpening.isOnSharedWall
-                          ? 'جدار مشترك'
-                          : 'جدار خارجي'}
-                    </div>
-                  </div>
-                  <div className="h-7 w-px bg-slate-800 shrink-0" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpWDraft(selectedOpening.catalog.width.toFixed(2));
-                      setOpHDraft(selectedOpening.catalog.height.toFixed(2));
-                      setEditingOpeningDims((v) => !v);
-                    }}
-                    className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold whitespace-nowrap ${
-                      editingOpeningDims
-                        ? 'border-cyan-400 bg-cyan-600 text-white'
-                        : 'border-cyan-500/45 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
-                    }`}
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                    <span>تعديل الأبعاد</span>
-                  </button>
-                  {selectedOpening.catalog.kind === 'door' && (
-                    <button
-                      type="button"
-                      onClick={handleFlipSelectedDoor}
-                      className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-3 text-xs font-bold text-emerald-200 whitespace-nowrap hover:bg-emerald-500/25"
-                    >
-                      <FlipHorizontal2 className="h-3.5 w-3.5" />
-                      <span>عكس الفتحة</span>
-                      <span className="text-[10px] text-emerald-300/85">
-                        ({SWING_LABELS[selectedOpening.placement.swingState]})
-                      </span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDeleteOpening(selectedOpening)}
-                    className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/15 px-3 text-xs font-bold text-rose-200 whitespace-nowrap hover:bg-rose-500/25"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>حذف</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelection(null)}
-                    aria-label="إغلاق شريط الفتحة"
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-                {editingOpeningDims && (
-                  <form
-                    noValidate
-                    onSubmit={handleSubmitOpeningDims}
-                    className="flex flex-wrap items-center gap-2 border-t border-slate-800/90 pt-2 text-xs"
-                  >
-                    <DecimalStepperField
-                      label="العرض"
-                      value={opWDraft}
-                      onChange={setOpWDraft}
-                      onStep={(d) => handleStepOpeningDim('w', d)}
-                      step={0.05}
-                      accent="cyan"
-                      ariaLabel="عرض الفتحة بالمتر"
-                    />
-                    <DecimalStepperField
-                      label="الارتفاع"
-                      value={opHDraft}
-                      onChange={setOpHDraft}
-                      onStep={(d) => handleStepOpeningDim('h', d)}
-                      step={0.05}
-                      accent="cyan"
-                      ariaLabel="ارتفاع الفتحة بالمتر"
-                    />
-                    <span className="text-[11px] text-slate-500">م</span>
-                    <button
-                      type="submit"
-                      className="h-9 rounded-lg bg-cyan-600 px-3.5 text-xs font-bold text-white hover:bg-cyan-500 whitespace-nowrap"
-                    >
-                      حفظ
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setEditingOpeningDims(false)}
-                      className="h-9 rounded-lg border border-slate-700 px-2.5 text-[11px] font-semibold text-slate-300 hover:border-slate-500 whitespace-nowrap"
-                    >
-                      إغلاق
-                    </button>
-                  </form>
-                )}
-                {selectedOpening.hasWarning && selectedOpening.warningReason && (
-                  <div className="flex items-center gap-1.5 rounded-lg bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200">
-                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-                    <span>{selectedOpening.warningReason}</span>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Floating Contextual Toolbar: Selected Wall Segment */}
-          {activeTool === 'select' && selectedWall && (
-            <div className="pointer-events-none absolute top-2.5 inset-x-2.5 z-20 flex justify-center">
-              <div className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-slate-700 bg-[#0f1626]/95 px-3 py-2 shadow-xl backdrop-blur-md">
-                {selectedWall.isDeleted ? (
-                  <>
-                    <div className="flex flex-col pe-1 leading-tight">
-                      <div className="text-xs font-bold text-amber-200 whitespace-nowrap">
-                        جدار محذوف{' '}
-                        <span className="font-num tabular-nums text-slate-300">
-                          {selectedWall.length.toFixed(2)} م
-                        </span>
-                      </div>
-                      <span className="text-[10px] text-slate-400">
-                        مفتوح في الرسم فقط — بيانات المسح محفوظة
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleToggleDeleteWall(selectedWall)}
-                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-[11px] font-bold text-white whitespace-nowrap hover:bg-emerald-500"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      <span>استعادة الجدار</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSelection(null)}
-                      aria-label="إغلاق شريط الجدار"
-                      className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <div className="flex flex-col pe-1 leading-tight">
-                      <div className="text-xs font-bold text-slate-100 whitespace-nowrap">
-                        {activeSelectedWallKeys.length > 1 ? (
-                          <>
-                            <span className="text-sky-300">
-                              محدد: {activeSelectedWallKeys.length} جدران
-                            </span>{' '}
-                            <span className="font-num tabular-nums text-emerald-300">
-                              (
-                              {round2(
-                                solved.walls
-                                  .filter((w) => activeSelectedWallKeys.includes(w.segmentKey))
-                                  .reduce((acc, w) => acc + w.length, 0)
-                              ).toFixed(2)}{' '}
-                              م)
-                            </span>
-                          </>
-                        ) : (
-                          <>
-                            {selectedWall.isInternalPartition
-                              ? 'قاطع داخلي'
-                              : selectedWall.isShared
-                                ? 'جدار مشترك'
-                                : 'جدار خارجي'}{' '}
-                            <span className="font-num tabular-nums text-emerald-300">
-                              {selectedWall.length.toFixed(2)} م
-                            </span>
-                          </>
-                        )}
-                      </div>
-                      <span className="text-[10px] text-slate-400">
-                        {multiSelectWallsMode
-                          ? 'انقر جدراناً إضافية لإضافتها أو إزالتها'
-                          : selectedWall.isNewConstruction
-                            ? selectedWall.isAutoNewMasonry
-                              ? 'أعمال بناء (تلقائي من الكميات)'
-                              : 'أعمال بناء (مخصّص)'
-                            : THICKNESS_SOURCE_LABELS[selectedWall.thicknessSource]}
-                      </span>
-                    </div>
-
-                    {/* Multi-wall selection toggle */}
-                    <button
-                      type="button"
-                      onClick={() => setMultiSelectWallsMode((v) => !v)}
-                      title="فعّل هذا الوضع للنقر على أكثر من جدار وتلوينها أو تعديلها معاً"
-                      className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-bold whitespace-nowrap transition-colors ${
-                        multiSelectWallsMode || activeSelectedWallKeys.length > 1
-                          ? 'border-sky-400 bg-sky-500/20 text-sky-100'
-                          : 'border-slate-700 bg-[#0b0f19] text-slate-300 hover:border-sky-400/60'
-                      }`}
-                    >
-                      <Layers className="h-3.5 w-3.5" />
-                      <span>{multiSelectWallsMode ? 'تحديد متعدد ✓' : 'تحديد متعدد'}</span>
-                    </button>
-                    {multiSelectWallsMode && (
-                      <button
-                        type="button"
-                        onClick={handleSelectAllVisibleWalls}
-                        className="min-h-[34px] rounded-lg border border-slate-700 bg-[#0b0f19] px-2 text-[11px] font-semibold text-slate-300 hover:border-sky-400 whitespace-nowrap"
-                      >
-                        الكل
-                      </button>
-                    )}
-
-                    {/* Per-wall / multi-wall color picker */}
-                    <div className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-700/90 bg-[#0b0f19] px-2 py-1">
-                      <Palette className="h-3.5 w-3.5 text-cyan-300 shrink-0" />
-                      {['#22c55e', '#38bdf8', '#f59e0b', '#f43f5e', '#c084fc', '#e2e8f0'].map((hex) => {
-                        const isCur = activeSelectedWallKeys.every((k) => {
-                          const w = solved.walls.find((x) => x.segmentKey === k);
-                          return w?.color === hex;
-                        });
-                        return (
-                          <button
-                            key={hex}
-                            type="button"
-                            aria-label={`تلوين الجدار ${hex}`}
-                            onClick={() => handleSetSelectedWallsColor(hex)}
-                            className={`h-5 w-5 rounded-full transition-transform hover:scale-110 ${
-                              isCur ? 'ring-2 ring-white ring-offset-1 ring-offset-[#0b0f19]' : 'ring-1 ring-white/25'
-                            }`}
-                            style={{ backgroundColor: hex }}
-                          />
-                        );
-                      })}
-                      <label
-                        className="flex h-5 w-5 cursor-pointer items-center justify-center overflow-hidden rounded-full border border-slate-600"
-                        title="لون مخصّص للجدار/الجدران المحددة"
-                      >
-                        <input
-                          type="color"
-                          aria-label="لون مخصص للجدران المحددة"
-                          value={selectedWall.color ?? '#22c55e'}
-                          onChange={(e) => handleSetSelectedWallsColor(e.target.value)}
-                          className="h-7 w-7 cursor-pointer border-0 bg-transparent p-0"
-                        />
-                      </label>
-                      {activeSelectedWallKeys.some((k) => Boolean(layout.wallOverrides[k]?.color)) && (
-                        <button
-                          type="button"
-                          onClick={() => handleSetSelectedWallsColor(undefined)}
-                          title="استعادة اللون الافتراضي"
-                          className="ms-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-                        >
-                          إلغاء
-                        </button>
-                      )}
-                    </div>
-
-                    {/* Mark as New Masonry Construction (Green in Auto-Layout & AutoCAD A-WALL-NEW) */}
-                    {(() => {
-                      const allNew = activeSelectedWallKeys.every(
-                        (k) => solved.walls.find((w) => w.segmentKey === k)?.isNewConstruction === true
-                      );
-                      return (
-                        <button
-                          type="button"
-                          onClick={handleToggleSelectedWallsNewConstruction}
-                          title="تمييز كأعمال بناء (يظهر باللون الأخضر في المخطط وتصدير AutoCAD)"
-                          className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-bold whitespace-nowrap transition-colors ${
-                            allNew
-                              ? 'border-green-400 bg-green-600/30 text-green-100'
-                              : 'border-slate-700 bg-[#0b0f19] text-green-300 hover:border-green-400/70'
-                          }`}
-                        >
-                          <Hammer className="h-3.5 w-3.5" />
-                          <span>{allNew ? 'أعمال بناء ✓' : 'أعمال بناء'}</span>
-                        </button>
-                      );
-                    })()}
-
-                    <div className="flex items-center gap-1">
-                      {[10, 15, 20].map((cm) => {
-                        const active = Math.abs(selectedWall.thicknessCm - cm) < 0.15;
-                        return (
-                          <button
-                            key={cm}
-                            type="button"
-                            onClick={() => applyWallOverride(selectedWall.segmentKey, { thicknessCm: cm })}
-                            className={`min-h-[34px] rounded-lg border px-2.5 text-[11px] font-bold font-num whitespace-nowrap ${
-                              active
-                                ? cm === 10
-                                  ? 'border-cyan-400 bg-cyan-500/25 text-cyan-100'
-                                  : cm === 20
-                                    ? 'border-amber-400 bg-amber-500/25 text-amber-100'
-                                    : 'border-emerald-400 bg-emerald-500/25 text-emerald-100'
-                                : 'border-slate-700 bg-[#0b0f19] text-slate-300 hover:border-slate-500'
-                            }`}
-                          >
-                            {cm} سم
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <form
-                      noValidate
-                      className="inline-flex items-center gap-1"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        const parsed = parseDecimalInput(customCmDraft);
-                        if (Number.isFinite(parsed) && parsed >= 4 && parsed <= 80) {
-                          applyWallOverride(selectedWall.segmentKey, { thicknessCm: parsed });
-                        } else {
-                          showToast('أدخل سماكة بين 4 و 80 سم', false);
-                        }
-                      }}
-                    >
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        dir="ltr"
-                        aria-label="سماكة مخصصة بالسنتيمتر"
-                        value={customCmDraft}
-                        onFocus={(e) => e.currentTarget.select()}
-                        onChange={(e) => setCustomCmDraft(sanitizeDecimalDraft(e.target.value))}
-                        className="h-[34px] w-14 rounded-lg border border-slate-700 bg-[#0b0f19] px-1.5 text-center text-xs font-bold font-num tabular-nums text-slate-100 outline-none focus:border-emerald-400"
-                      />
-                      <button
-                        type="submit"
-                        className="h-[34px] rounded-lg border border-slate-700 bg-slate-800 px-2 text-[11px] font-bold text-slate-200 hover:border-emerald-400 whitespace-nowrap"
-                      >
-                        مخصص
-                      </button>
-                    </form>
-                    {activeSelectedWallKeys.length === 1 && !selectedWall.isInternalPartition && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => openAddOpeningModal(selectedWall, 'door')}
-                          title="إضافة باب على هذا الجدار ومزامنته مع المسح"
-                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-amber-400/50 bg-amber-500/15 px-2 text-[11px] font-bold text-amber-100 whitespace-nowrap hover:bg-amber-500/25"
-                        >
-                          <DoorOpen className="h-3.5 w-3.5" />
-                          <span>+ باب</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openAddOpeningModal(selectedWall, 'window')}
-                          title="إضافة شباك على هذا الجدار ومزامنته مع المسح"
-                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-sky-400/50 bg-sky-500/15 px-2 text-[11px] font-bold text-sky-100 whitespace-nowrap hover:bg-sky-500/25"
-                        >
-                          <Square className="h-3 w-3" />
-                          <span>+ شباك</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            applyWallOverride(selectedWall.segmentKey, { isExterior: !selectedWall.isExterior })
-                          }
-                          className={`min-h-[34px] rounded-lg border px-2.5 text-[11px] font-bold whitespace-nowrap ${
-                            selectedWall.isExterior
-                              ? 'border-sky-400/50 bg-sky-500/15 text-sky-200'
-                              : 'border-slate-700 bg-[#0b0f19] text-slate-300'
-                          }`}
-                        >
-                          {selectedWall.isExterior ? 'مصنف: خارجي' : 'مصنف: داخلي'}
-                        </button>
-                      </>
-                    )}
-                    {activeSelectedWallKeys.length === 1 && selectedWall.isManualOverride && (
-                      <button
-                        type="button"
-                        onClick={() => resetWallOverride(selectedWall.segmentKey)}
-                        className="min-h-[34px] rounded-lg border border-slate-700 px-2 text-[11px] font-semibold text-slate-400 hover:text-slate-100 whitespace-nowrap"
-                      >
-                        افتراضي
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        openBulkWallModal(selectedWall.isShared ? 'floor' : 'room', selectedWall.roomAId)
-                      }
-                      className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2 text-[11px] font-bold text-emerald-200 whitespace-nowrap hover:bg-emerald-500/20"
-                    >
-                      <Layers className="h-3 w-3" />
-                      <span>جماعي</span>
-                    </button>
-                    {activeSelectedWallKeys.length === 1 && (
-                      <button
-                        type="button"
-                        onClick={() => handleToggleDeleteWall(selectedWall)}
-                        title="حذف الجدار من الرسم فقط دون التأثير على بيانات المسح"
-                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-rose-500/45 bg-rose-500/15 px-2 text-[11px] font-bold text-rose-200 whitespace-nowrap hover:bg-rose-500/25"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                        <span>حذف الجدار</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelection(null);
-                        setMultiWallKeys([]);
-                        setMultiSelectWallsMode(false);
-                      }}
-                      aria-label="إغلاق شريط الجدار"
-                      className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-          )}
-
           {/* Floating Toast with instant Undo */}
           {toastBanner && (
             <div className="pointer-events-none absolute bottom-3 inset-x-14 z-30 flex justify-center">
@@ -4510,6 +3912,1218 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Docked Organized Bottom Command Sheet for Selected Elements (never covers canvas walls) */}
+      {activeTool === 'select' && (() => {
+        const totalMultiCount = multiWallKeys.length + multiOpeningIds.length + multiRoomIds.length;
+        const isMixedMulti =
+          totalMultiCount > 1 && (multiOpeningIds.length > 0 || multiRoomIds.length > 0);
+        const isMultiWallOnly =
+          multiWallKeys.length > 1 && multiOpeningIds.length === 0 && multiRoomIds.length === 0;
+        const showWallPanel = !isMixedMulti && (selectedWall || isMultiWallOnly);
+        const wallTarget = selectedWall ?? (isMultiWallOnly ? solved.walls.find((w) => w.segmentKey === multiWallKeys[0]) : undefined);
+        if (!isMixedMulti && !selectedRoom && !selectedOpening && !showWallPanel) return null;
+
+        return (
+          <div className="max-h-[42vh] overflow-y-auto shrink-0 border-t border-slate-700/90 bg-[#0f1626] px-3 py-2.5 shadow-2xl">
+            <div className="mx-auto flex w-full max-w-4xl flex-col gap-2">
+              {/* 1. Mixed Multi-Selection Panel (AutoCAD Window / Crossing Selection) */}
+              {isMixedMulti && (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-slate-100">
+                        <span className="inline-flex h-2 w-2 rounded-full bg-sky-400" />
+                        <span>
+                          محدد:{' '}
+                          {[
+                            multiWallKeys.length > 0 ? `${multiWallKeys.length} جدار` : null,
+                            multiOpeningIds.length > 0 ? `${multiOpeningIds.length} فتحة` : null,
+                            multiRoomIds.length > 0 ? `${multiRoomIds.length} غرفة` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </span>
+                      </div>
+                      <p className="text-[10.5px] text-slate-400">
+                        اضغط × على أي عنصر أو انقر عليه في المخطط لإزالة تحديده
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={clearAllSelections}
+                      className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-xl border border-slate-600 bg-[#0b0f19] px-3 text-[11px] font-bold text-slate-200 hover:border-rose-400/70 hover:text-rose-200 whitespace-nowrap"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      <span>إزالة التحديد</span>
+                    </button>
+                  </div>
+
+                  {/* Removable element chips */}
+                  <div className="flex max-h-20 flex-wrap gap-1.5 overflow-y-auto">
+                    {multiRoomIds.map((rid) => {
+                      const rm = solved.roomsById.get(rid);
+                      if (!rm) return null;
+                      return (
+                        <span
+                          key={`rm:${rid}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/12 px-2 py-1 text-[11px] font-semibold text-emerald-100"
+                        >
+                          <span className="truncate max-w-[130px]">{rm.catalog.displayName}</span>
+                          <button
+                            type="button"
+                            aria-label={`إزالة تحديد ${rm.catalog.displayName}`}
+                            onClick={() => handleRemoveFromSelection('room', rid)}
+                            className="rounded p-0.5 text-emerald-300 hover:bg-emerald-500/30 hover:text-white"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      );
+                    })}
+                    {multiOpeningIds.map((oid) => {
+                      const op = solved.openings.find((o) => o.catalog.openingId === oid);
+                      if (!op) return null;
+                      return (
+                        <span
+                          key={`op:${oid}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/12 px-2 py-1 text-[11px] font-semibold text-cyan-100"
+                        >
+                          <span className="truncate max-w-[130px]">{op.catalog.label}</span>
+                          <button
+                            type="button"
+                            aria-label={`إزالة تحديد ${op.catalog.label}`}
+                            onClick={() => handleRemoveFromSelection('opening', oid)}
+                            className="rounded p-0.5 text-cyan-300 hover:bg-cyan-500/30 hover:text-white"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      );
+                    })}
+                    {multiWallKeys.map((wk) => {
+                      const wl = solved.walls.find((w) => w.segmentKey === wk);
+                      if (!wl) return null;
+                      const wallName = `${wl.isInternalPartition ? 'قاطع' : wl.isShared ? 'مشترك' : 'خارجي'} ${wl.length.toFixed(2)}م`;
+                      return (
+                        <span
+                          key={`wl:${wk}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/12 px-2 py-1 text-[11px] font-semibold font-num text-sky-100"
+                        >
+                          <span>{wallName}</span>
+                          <button
+                            type="button"
+                            aria-label={`إزالة تحديد ${wallName}`}
+                            onClick={() => handleRemoveFromSelection('wall', wk)}
+                            className="rounded p-0.5 text-sky-300 hover:bg-sky-500/30 hover:text-white"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </div>
+
+                  {/* Quick batch controls for walls inside the selection */}
+                  {multiWallKeys.length > 0 && (() => {
+                    const allNew = activeSelectedWallKeys.every(
+                      (k) => solved.walls.find((w) => w.segmentKey === k)?.isNewConstruction === true
+                    );
+                    const firstWallKey = multiWallKeys[0];
+                    return (
+                      <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-800/90 pt-2">
+                        <div className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-slate-700/90 bg-[#0b0f19] px-2 py-1">
+                          <Palette className="h-3.5 w-3.5 text-cyan-300 shrink-0" />
+                          {['#22c55e', '#38bdf8', '#f59e0b', '#f43f5e', '#c084fc', '#e2e8f0'].map((hex) => (
+                            <button
+                              key={hex}
+                              type="button"
+                              aria-label={`تلوين الجدران المحددة ${hex}`}
+                              onClick={() => handleSetSelectedWallsColor(hex)}
+                              className="h-5 w-5 rounded-full ring-1 ring-white/25 transition-transform hover:scale-110"
+                              style={{ backgroundColor: hex }}
+                            />
+                          ))}
+                          {activeSelectedWallKeys.some((k) => Boolean(layout.wallOverrides[k]?.color)) && (
+                            <button
+                              type="button"
+                              onClick={() => handleSetSelectedWallsColor(undefined)}
+                              className="ms-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                            >
+                              افتراضي
+                            </button>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleToggleSelectedWallsNewConstruction}
+                          className={`inline-flex min-h-[34px] items-center gap-1 rounded-xl border px-2.5 text-[11px] font-bold whitespace-nowrap ${
+                            allNew
+                              ? 'border-green-400 bg-green-600/30 text-green-100'
+                              : 'border-slate-700 bg-[#0b0f19] text-green-300 hover:border-green-400/70'
+                          }`}
+                        >
+                          <Hammer className="h-3.5 w-3.5" />
+                          <span>{allNew ? 'أعمال بناء ✓' : 'أعمال بناء'}</span>
+                        </button>
+                        <div className="inline-flex items-center gap-1">
+                          {[10, 15, 20].map((cm) => (
+                            <button
+                              key={cm}
+                              type="button"
+                              onClick={() => applyWallOverride(firstWallKey, { thicknessCm: cm })}
+                              className="min-h-[34px] rounded-xl border border-slate-700 bg-[#0b0f19] px-2.5 text-[11px] font-bold font-num text-slate-200 hover:border-emerald-400 whitespace-nowrap"
+                            >
+                              {cm} سم
+                            </button>
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleBatchDeleteSelectedWalls}
+                          className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-rose-500/45 bg-rose-500/15 px-3 text-[11px] font-bold text-rose-200 hover:bg-rose-500/25 whitespace-nowrap"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>حذف الجدران ({multiWallKeys.length})</span>
+                        </button>
+                      </div>
+                    );
+                  })()}
+                </>
+              )}
+
+              {/* 2. Single Room Panel */}
+              {!isMixedMulti && selectedRoom && (
+                <>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-sm font-bold text-slate-100">
+                        <span className="truncate">{selectedRoom.catalog.displayName}</span>
+                        {selectedRoom.locked && <Lock className="h-3.5 w-3.5 shrink-0 text-amber-400" />}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-400 font-num tabular-nums">
+                        {selectedRoom.catalog.isAreaPerimeter ? (
+                          <>
+                            <span className="text-emerald-300 font-semibold">
+                              {selectedRoom.netArea.toFixed(2)} م²
+                            </span>
+                            <span>
+                              · رئيسي {(selectedRoom.catalog.mainPerimeterM ?? 0).toFixed(2)} م.ط
+                              {(selectedRoom.catalog.subPerimeterM ?? 0) > 0
+                                ? ` · فرعي ${selectedRoom.catalog.subPerimeterM!.toFixed(2)} م.ط`
+                                : ''}{' '}
+                              · ع {selectedRoom.height.toFixed(2)}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <span dir="ltr" className="text-slate-200">
+                              {selectedRoom.w.toFixed(2)} × {selectedRoom.h.toFixed(2)}
+                            </span>
+                            <span>
+                              م · {selectedRoom.netArea.toFixed(2)} م² · ع {selectedRoom.height.toFixed(2)}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={clearAllSelections}
+                      className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-xl border border-slate-700 bg-[#0b0f19] px-2.5 text-[11px] font-bold text-slate-300 hover:border-slate-500 hover:text-white whitespace-nowrap"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      <span>إزالة التحديد</span>
+                    </button>
+                  </div>
+
+                  {/* Organized wrapped action grid */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {selectedRoom.catalog.isAreaPerimeter ? (
+                      <button
+                        type="button"
+                        disabled
+                        title="الأبعاد مقفلة في نمط المساحة والمحيط — عدّلها من بطاقة المسح الميداني"
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 text-xs font-semibold text-amber-200 whitespace-nowrap cursor-not-allowed"
+                      >
+                        <Lock className="h-3.5 w-3.5 text-amber-400" />
+                        <span>مقفلة (مساحة ومحيط)</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={selectedRoom.locked}
+                        onClick={() => (editingDims ? setEditingDims(false) : openRoomDimsEditor('w'))}
+                        className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 text-xs font-bold whitespace-nowrap disabled:opacity-35 ${
+                          editingDims
+                            ? 'border-emerald-400 bg-emerald-600 text-white'
+                            : 'border-emerald-500/55 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                        }`}
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        <span>تعديل الأبعاد</span>
+                      </button>
+                    )}
+
+                    {(() => {
+                      const selSpace = floor.spaces.find((s) => s.id === selectedRoom.catalog.sourceSpaceId);
+                      if (!selSpace) return null;
+                      if (!selSpace.preEditSnapshot) {
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => handleCaptureSpaceSnapshot(selSpace.id)}
+                            title="حفظ الأبعاد الحالية كمرجع قبل التعديل"
+                            className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-slate-700 bg-[#0b0f19] px-2.5 text-xs font-semibold text-slate-300 whitespace-nowrap hover:border-amber-400/60 hover:text-amber-200"
+                          >
+                            <History className="h-3.5 w-3.5" />
+                            <span>مرجع قبل</span>
+                          </button>
+                        );
+                      }
+                      const isBefore = selSpace.approvedVersion === 'before';
+                      const hasDiff = hasSpaceDimensionDiff(selSpace);
+                      const curCalc = calculateSpaceCurrent(selSpace);
+                      const befCalc = calculateSpaceBefore(selSpace);
+                      const areaDiff = befCalc ? round2(curCalc.singleFloorArea - befCalc.singleFloorArea) : 0;
+                      return (
+                        <div className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-[#0b0f19] p-0.5 text-[11px] font-bold">
+                          <button
+                            type="button"
+                            onClick={() => handleSetSpaceApprovedVersion(selSpace.id, 'before')}
+                            className={`min-h-[30px] rounded-lg px-2 whitespace-nowrap transition-colors ${
+                              isBefore ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:text-amber-200'
+                            }`}
+                          >
+                            قبل
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSetSpaceApprovedVersion(selSpace.id, 'after')}
+                            className={`min-h-[30px] rounded-lg px-2 whitespace-nowrap transition-colors ${
+                              !isBefore ? 'bg-emerald-500 text-slate-950' : 'text-slate-300 hover:text-emerald-200'
+                            }`}
+                          >
+                            بعد
+                          </button>
+                          {hasDiff && (
+                            <span
+                              dir="ltr"
+                              className={`px-1.5 font-num text-[10.5px] ${
+                                areaDiff > 0 ? 'text-emerald-300' : areaDiff < 0 ? 'text-rose-300' : 'text-slate-400'
+                              }`}
+                            >
+                              {areaDiff > 0 ? '+' : ''}
+                              {areaDiff.toFixed(2)}m²
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    <button
+                      type="button"
+                      onClick={handleToggleLockSelectedRoom}
+                      className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-2.5 text-xs font-bold whitespace-nowrap ${
+                        selectedRoom.locked
+                          ? 'border-amber-400/60 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                          : 'border-slate-700 bg-[#0b0f19] text-slate-200 hover:border-slate-500'
+                      }`}
+                    >
+                      {selectedRoom.locked ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+                      <span>{selectedRoom.locked ? 'فك القفل' : 'قفل'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleRotateSelectedRoom}
+                      disabled={selectedRoom.locked}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-2.5 text-xs font-bold text-cyan-200 whitespace-nowrap hover:bg-cyan-500/25 disabled:opacity-35"
+                    >
+                      <RotateCw className="h-3.5 w-3.5" />
+                      <span>تدوير</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => openBulkWallModal('room', selectedRoom.catalog.roomId)}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-700 bg-[#0b0f19] px-2.5 text-xs font-bold text-slate-200 whitespace-nowrap hover:border-emerald-400"
+                    >
+                      <Layers className="h-3.5 w-3.5 text-emerald-400" />
+                      <span>السماكة</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleRemoveSelectedRoom}
+                      title="يعيد الغرفة لقائمة الغرف دون حذفها من المسح الميداني"
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-2.5 text-xs font-bold text-rose-200 whitespace-nowrap hover:bg-rose-500/20"
+                    >
+                      <XCircle className="h-3.5 w-3.5" />
+                      <span>إزالة</span>
+                    </button>
+                  </div>
+
+                  {selectedRoom.catalog.isAreaPerimeter && selectedRoom.catalog.areaPerimeterBadge && (
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 border-t border-slate-800/80 pt-1 text-[10.5px] text-cyan-300/95">
+                      <span>{selectedRoom.catalog.areaPerimeterBadge}</span>
+                      <span className="text-slate-500">· التعديل من بطاقة المسح الميداني</span>
+                    </div>
+                  )}
+
+                  {editingDims && !selectedRoom.locked && !selectedRoom.catalog.isAreaPerimeter && (
+                    <form
+                      noValidate
+                      onSubmit={handleSubmitRoomDims}
+                      className="flex flex-wrap items-center gap-2 border-t border-slate-800/90 pt-2 text-xs"
+                    >
+                      <DecimalStepperField
+                        label="أفقي"
+                        value={dimWDraft}
+                        onChange={setDimWDraft}
+                        onStep={(d) => handleStepRoomDim('w', d)}
+                        step={0.1}
+                        ariaLabel="البعد الأفقي بالمتر"
+                        inputRef={dimWInputRef}
+                      />
+                      <DecimalStepperField
+                        label="عمودي"
+                        value={dimHDraft}
+                        onChange={setDimHDraft}
+                        onStep={(d) => handleStepRoomDim('h', d)}
+                        step={0.1}
+                        ariaLabel="البعد العمودي بالمتر"
+                        inputRef={dimHInputRef}
+                      />
+                      <DecimalStepperField
+                        label="الارتفاع"
+                        value={dimHeightDraft}
+                        onChange={setDimHeightDraft}
+                        onStep={(d) => handleStepRoomDim('height', d)}
+                        step={0.1}
+                        ariaLabel="ارتفاع الغرفة بالمتر"
+                        widthClass="w-12"
+                      />
+                      <span className="text-[11px] text-slate-500">م</span>
+                      <button
+                        type="submit"
+                        className="h-9 rounded-lg bg-emerald-600 px-3.5 text-xs font-bold text-white hover:bg-emerald-500 whitespace-nowrap"
+                      >
+                        حفظ
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingDims(false)}
+                        className="h-9 rounded-lg border border-slate-700 px-2.5 text-[11px] font-semibold text-slate-300 hover:border-slate-500 whitespace-nowrap"
+                      >
+                        إغلاق
+                      </button>
+                    </form>
+                  )}
+
+                  {(selectedRoom.catalog.isBathroom ||
+                    selectedRoom.isSubSpace ||
+                    selectedRoom.catalog.subRooms.length > 0) && (
+                    <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-800/90 pt-1.5">
+                      <span className="inline-flex items-center gap-1 pe-0.5 text-[11px] font-bold text-cyan-300 whitespace-nowrap">
+                        <Bath className="h-3.5 w-3.5" />
+                        <span>الخلاءات:</span>
+                      </span>
+                      <div className="inline-flex h-[34px] items-center overflow-hidden rounded-lg border border-cyan-500/45 bg-[#0b0f19]">
+                        <button
+                          type="button"
+                          disabled={selectedRoom.locked || selectedRoom.catalog.subRooms.length <= 0}
+                          aria-label="إنقاص عدد الخلاءات"
+                          onClick={() => handleSetSubRoomsCount(selectedRoom.catalog.subRooms.length - 1)}
+                          className="flex h-full w-8 items-center justify-center text-cyan-200 hover:bg-cyan-500/20 disabled:opacity-30"
+                        >
+                          <Minus className="h-3.5 w-3.5" />
+                        </button>
+                        <span className="min-w-[26px] text-center font-num text-xs font-bold tabular-nums text-cyan-100">
+                          {selectedRoom.catalog.subRooms.length}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={selectedRoom.locked || selectedRoom.catalog.subRooms.length >= 12}
+                          aria-label="زيادة عدد الخلاءات"
+                          onClick={() => handleSetSubRoomsCount(selectedRoom.catalog.subRooms.length + 1)}
+                          className="flex h-full w-8 items-center justify-center text-cyan-200 hover:bg-cyan-500/20 disabled:opacity-30"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+
+                      {selectedRoom.catalog.subRooms.length === 0 ? (
+                        <>
+                          {selectedRoom.catalog.aluminumDoorCount > 0 && (
+                            <button
+                              type="button"
+                              disabled={selectedRoom.locked}
+                              onClick={() =>
+                                handleSetSubRoomsCount(Math.min(12, selectedRoom.catalog.aluminumDoorCount))
+                              }
+                              className="min-h-[34px] rounded-lg border border-cyan-400 bg-cyan-500/20 px-2.5 text-[11px] font-bold text-cyan-100 whitespace-nowrap hover:bg-cyan-500/30 disabled:opacity-35"
+                            >
+                              تقسيم إلى {selectedRoom.catalog.aluminumDoorCount} حسب الأبواب
+                            </button>
+                          )}
+                          {[2, 3, 4].map((cnt) => (
+                            <button
+                              key={cnt}
+                              type="button"
+                              disabled={selectedRoom.locked}
+                              onClick={() => handleSetSubRoomsCount(cnt)}
+                              className="min-h-[34px] min-w-[34px] rounded-lg border border-slate-700 bg-[#0b0f19] px-2 text-[11px] font-bold font-num text-slate-200 hover:border-cyan-400 disabled:opacity-35"
+                            >
+                              {cnt}
+                            </button>
+                          ))}
+                        </>
+                      ) : (
+                        selectedRoom.resolvedSubSpaceLayout && (
+                          <>
+                            {ARRANGEMENT_OPTIONS.map((opt) => {
+                              const active = selectedRoom.resolvedSubSpaceLayout!.arrangement === opt.value;
+                              const disabled =
+                                selectedRoom.locked ||
+                                (opt.value === 'double_corridor' && selectedRoom.catalog.subRooms.length < 2);
+                              return (
+                                <button
+                                  key={opt.value}
+                                  type="button"
+                                  disabled={disabled}
+                                  onClick={() => {
+                                    const next = updateRoomSubSpaceLayout(layout, selectedRoom, {
+                                      arrangement: opt.value,
+                                    });
+                                    commitLayout(next, true);
+                                  }}
+                                  className={`min-h-[34px] rounded-lg border px-2 text-[11px] font-bold whitespace-nowrap disabled:opacity-35 ${
+                                    active
+                                      ? 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
+                                      : 'border-slate-700 bg-[#0b0f19] text-slate-300 hover:border-slate-500'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                            <button
+                              type="button"
+                              disabled={selectedRoom.locked}
+                              onClick={() => {
+                                const nextDir =
+                                  selectedRoom.resolvedSubSpaceLayout!.direction === 'horizontal'
+                                    ? 'vertical'
+                                    : 'horizontal';
+                                const next = updateRoomSubSpaceLayout(layout, selectedRoom, {
+                                  direction: nextDir,
+                                });
+                                commitLayout(next, true);
+                              }}
+                              className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-2 text-[11px] font-bold text-slate-200 whitespace-nowrap hover:border-cyan-400 disabled:opacity-35"
+                            >
+                              <ArrowLeftRight className="h-3 w-3 text-cyan-400" />
+                              <span>
+                                {selectedRoom.resolvedSubSpaceLayout.direction === 'horizontal' ? 'أفقي' : 'عمودي'}
+                              </span>
+                            </button>
+                            {selectedRoom.resolvedSubSpaceLayout.arrangement !== 'single_full' && (
+                              <form
+                                noValidate
+                                className="inline-flex items-center gap-1 text-[11px] text-slate-300"
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  handleUpdateCorridorWidth(corridorWidthDraft);
+                                }}
+                              >
+                                <span className="text-slate-400 whitespace-nowrap">الممر</span>
+                                <div className="inline-flex h-[34px] items-center overflow-hidden rounded-lg border border-slate-700 bg-[#0b0f19] focus-within:border-cyan-400">
+                                  <button
+                                    type="button"
+                                    disabled={selectedRoom.locked}
+                                    aria-label="إنقاص عرض الممر"
+                                    onClick={() => handleStepCorridorWidth(-0.1)}
+                                    className="flex h-full w-6 items-center justify-center text-slate-300 hover:bg-slate-800 disabled:opacity-35"
+                                  >
+                                    <Minus className="h-3 w-3" />
+                                  </button>
+                                  <input
+                                    type="text"
+                                    inputMode="decimal"
+                                    dir="ltr"
+                                    disabled={selectedRoom.locked}
+                                    aria-label="عرض الممر بالمتر"
+                                    value={corridorWidthDraft}
+                                    onFocus={(e) => e.currentTarget.select()}
+                                    onChange={(e) => setCorridorWidthDraft(sanitizeDecimalDraft(e.target.value))}
+                                    onBlur={() => handleUpdateCorridorWidth(corridorWidthDraft)}
+                                    className="h-full w-12 bg-transparent px-1 text-center font-num text-[11px] font-bold tabular-nums text-slate-100 outline-none disabled:opacity-35"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={selectedRoom.locked}
+                                    aria-label="زيادة عرض الممر"
+                                    onClick={() => handleStepCorridorWidth(0.1)}
+                                    className="flex h-full w-6 items-center justify-center text-slate-300 hover:bg-slate-800 disabled:opacity-35"
+                                  >
+                                    <Plus className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              </form>
+                            )}
+                            {selectedRoom.resolvedSubSpaceLayout.arrangement === 'single_corridor' && (
+                              <button
+                                type="button"
+                                disabled={selectedRoom.locked}
+                                onClick={() => {
+                                  const curSide = selectedRoom.resolvedSubSpaceLayout!.corridorSide ?? 'end';
+                                  const next = updateRoomSubSpaceLayout(layout, selectedRoom, {
+                                    corridorSide: curSide === 'end' ? 'start' : 'end',
+                                  });
+                                  commitLayout(next, true);
+                                }}
+                                className="min-h-[34px] rounded-lg border border-slate-700 bg-[#0b0f19] px-2 text-[11px] font-bold text-slate-200 whitespace-nowrap hover:border-cyan-400 disabled:opacity-35"
+                              >
+                                قلب الجهة
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={selectedRoom.locked}
+                              onClick={() => setEditingSubRooms((v) => !v)}
+                              className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2 text-[11px] font-bold whitespace-nowrap disabled:opacity-35 ${
+                                editingSubRooms
+                                  ? 'border-cyan-400 bg-cyan-600 text-white'
+                                  : 'border-slate-700 bg-[#0b0f19] text-cyan-200 hover:border-cyan-400'
+                              }`}
+                            >
+                              <SlidersHorizontal className="h-3 w-3" />
+                              <span>أبعاد الخلاءات</span>
+                            </button>
+                            {(() => {
+                              const partWall = solved.walls.find(
+                                (w) => w.roomAId === selectedRoom.catalog.roomId && w.isInternalPartition
+                              );
+                              const currentPartCm = partWall
+                                ? Math.round(partWall.thicknessCm * 10) / 10
+                                : (layout.roomWallRules?.[selectedRoom.catalog.roomId]?.partitionCm ??
+                                  layout.floorWallRule?.partitionCm ??
+                                  10);
+                              return (
+                                <div className="inline-flex items-center gap-1 rounded-lg border border-slate-700/90 bg-[#0b0f19] px-1.5 py-0.5 text-[11px]">
+                                  <span className="text-slate-400 font-semibold whitespace-nowrap">القواطع:</span>
+                                  {[10, 15, 20].map((cm) => (
+                                    <button
+                                      key={cm}
+                                      type="button"
+                                      disabled={selectedRoom.locked}
+                                      onClick={() => handleApplyRoomPartitionThickness(selectedRoom.catalog.roomId, cm)}
+                                      className={`min-h-[26px] min-w-[28px] rounded-md px-1.5 font-num font-bold transition-colors disabled:opacity-35 ${
+                                        Math.abs(currentPartCm - cm) < 0.1
+                                          ? 'bg-cyan-500 text-slate-950'
+                                          : 'text-slate-300 hover:bg-slate-800 hover:text-cyan-200'
+                                      }`}
+                                    >
+                                      {cm}
+                                    </button>
+                                  ))}
+                                  <button
+                                    type="button"
+                                    disabled={selectedRoom.locked}
+                                    onClick={() =>
+                                      openBulkWallModal('room', selectedRoom.catalog.roomId, 'partitions_only')
+                                    }
+                                    className="min-h-[26px] rounded-md px-1.5 text-[10.5px] font-semibold text-cyan-300 hover:bg-slate-800 disabled:opacity-35 whitespace-nowrap"
+                                  >
+                                    تخصيص
+                                  </button>
+                                </div>
+                              );
+                            })()}
+                          </>
+                        )
+                      )}
+                    </div>
+                  )}
+
+                  {editingSubRooms && !selectedRoom.locked && selectedRoom.catalog.subRooms.length > 0 && (
+                    <div className="max-h-36 overflow-y-auto border-t border-slate-800/90 pt-1.5 space-y-1.5">
+                      {selectedRoom.catalog.subRooms.length > 1 && (
+                        <p className="px-1 text-[10px] text-slate-400">
+                          الحقول الفارغة ترث من الأول وتُوزَّع تلقائياً
+                        </p>
+                      )}
+                      {selectedRoom.catalog.subRooms.map((sr) => {
+                        const d = subRoomDrafts[sr.id] ?? {
+                          width: sr.widthSource === 'entered' ? sr.width.toFixed(2) : '',
+                          length: sr.lengthSource === 'entered' ? sr.length.toFixed(2) : '',
+                          height: sr.height.toFixed(2),
+                        };
+                        const solvedStall = selectedRoom.subRooms.find((s) => s.id === sr.id);
+                        const isHorizRow = selectedRoom.resolvedSubSpaceLayout?.direction !== 'vertical';
+                        const solvedSpan = solvedStall ? (isHorizRow ? solvedStall.w : solvedStall.h) : undefined;
+                        const solvedDepth = solvedStall ? (isHorizRow ? solvedStall.h : solvedStall.w) : undefined;
+                        const patchDraft = (key: 'width' | 'length' | 'height', val: string) => {
+                          setSubRoomDrafts((prev) => ({
+                            ...prev,
+                            [sr.id]: { ...d, [key]: sanitizeDecimalDraft(val) },
+                          }));
+                        };
+                        return (
+                          <div
+                            key={sr.id}
+                            className="flex flex-wrap items-center gap-1.5 rounded-lg bg-[#0b0f19]/80 px-2 py-1 text-[11px]"
+                          >
+                            <span className="min-w-[68px] truncate font-bold text-cyan-200">{sr.label}</span>
+                            <label className="inline-flex items-center gap-1 text-slate-400">
+                              <span>عرض</span>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                dir="ltr"
+                                placeholder={solvedSpan !== undefined ? solvedSpan.toFixed(2) : 'تلقائي'}
+                                aria-label={`عرض ${sr.label}`}
+                                value={d.width}
+                                onChange={(e) => patchDraft('width', e.target.value)}
+                                onBlur={() => handleSaveSubRoomDims(sr.id)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    handleSaveSubRoomDims(sr.id);
+                                  }
+                                }}
+                                className="h-7 w-12 rounded-md border border-slate-700 bg-[#0f1626] px-1 text-center font-num font-bold tabular-nums text-slate-100 outline-none focus:border-cyan-400"
+                              />
+                            </label>
+                            <label className="inline-flex items-center gap-1 text-slate-400">
+                              <span>عمق</span>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                dir="ltr"
+                                placeholder={solvedDepth !== undefined ? solvedDepth.toFixed(2) : 'تلقائي'}
+                                aria-label={`عمق ${sr.label}`}
+                                value={d.length}
+                                onChange={(e) => patchDraft('length', e.target.value)}
+                                onBlur={() => handleSaveSubRoomDims(sr.id)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    handleSaveSubRoomDims(sr.id);
+                                  }
+                                }}
+                                className="h-7 w-12 rounded-md border border-slate-700 bg-[#0f1626] px-1 text-center font-num font-bold tabular-nums text-slate-100 outline-none focus:border-cyan-400"
+                              />
+                            </label>
+                            <label className="inline-flex items-center gap-1 text-slate-400">
+                              <span>ع</span>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                dir="ltr"
+                                aria-label={`ارتفاع ${sr.label}`}
+                                value={d.height}
+                                onChange={(e) => patchDraft('height', e.target.value)}
+                                onBlur={() => handleSaveSubRoomDims(sr.id)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    handleSaveSubRoomDims(sr.id);
+                                  }
+                                }}
+                                className="h-7 w-11 rounded-md border border-slate-700 bg-[#0f1626] px-1 text-center font-num font-bold tabular-nums text-slate-100 outline-none focus:border-cyan-400"
+                              />
+                            </label>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {selectedRoomStallWarning && (
+                    <div className="flex items-center gap-1.5 rounded-lg bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                      <span>{selectedRoomStallWarning}</span>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* 3. Single Opening Panel */}
+              {!isMixedMulti && selectedOpening && (
+                <>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-bold text-slate-100">
+                        {selectedOpening.catalog.label}
+                      </div>
+                      <div className="text-[11px] text-slate-400 font-num tabular-nums">
+                        <span dir="ltr">
+                          {selectedOpening.catalog.width.toFixed(2)} × {selectedOpening.catalog.height.toFixed(2)}
+                        </span>{' '}
+                        م ·{' '}
+                        {selectedOpening.isStallDoor
+                          ? 'قاطع خلاء'
+                          : selectedOpening.isOnSharedWall
+                            ? 'جدار مشترك'
+                            : 'جدار خارجي'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={clearAllSelections}
+                      className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-xl border border-slate-700 bg-[#0b0f19] px-2.5 text-[11px] font-bold text-slate-300 hover:border-slate-500 hover:text-white whitespace-nowrap"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      <span>إزالة التحديد</span>
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpWDraft(selectedOpening.catalog.width.toFixed(2));
+                        setOpHDraft(selectedOpening.catalog.height.toFixed(2));
+                        setEditingOpeningDims((v) => !v);
+                      }}
+                      className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 text-xs font-bold whitespace-nowrap ${
+                        editingOpeningDims
+                          ? 'border-cyan-400 bg-cyan-600 text-white'
+                          : 'border-cyan-500/45 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
+                      }`}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      <span>تعديل الأبعاد</span>
+                    </button>
+                    {selectedOpening.catalog.kind === 'door' && (
+                      <button
+                        type="button"
+                        onClick={handleFlipSelectedDoor}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-3 text-xs font-bold text-emerald-200 whitespace-nowrap hover:bg-emerald-500/25"
+                      >
+                        <FlipHorizontal2 className="h-3.5 w-3.5" />
+                        <span>عكس الفتحة</span>
+                        <span className="text-[10px] text-emerald-300/85">
+                          ({SWING_LABELS[selectedOpening.placement.swingState]})
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteOpening(selectedOpening)}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/15 px-3 text-xs font-bold text-rose-200 whitespace-nowrap hover:bg-rose-500/25"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>حذف</span>
+                    </button>
+                  </div>
+
+                  {editingOpeningDims && (
+                    <form
+                      noValidate
+                      onSubmit={handleSubmitOpeningDims}
+                      className="flex flex-wrap items-center gap-2 border-t border-slate-800/90 pt-2 text-xs"
+                    >
+                      <DecimalStepperField
+                        label="العرض"
+                        value={opWDraft}
+                        onChange={setOpWDraft}
+                        onStep={(d) => handleStepOpeningDim('w', d)}
+                        step={0.05}
+                        accent="cyan"
+                        ariaLabel="عرض الفتحة بالمتر"
+                      />
+                      <DecimalStepperField
+                        label="الارتفاع"
+                        value={opHDraft}
+                        onChange={setOpHDraft}
+                        onStep={(d) => handleStepOpeningDim('h', d)}
+                        step={0.05}
+                        accent="cyan"
+                        ariaLabel="ارتفاع الفتحة بالمتر"
+                      />
+                      <span className="text-[11px] text-slate-500">م</span>
+                      <button
+                        type="submit"
+                        className="h-9 rounded-lg bg-cyan-600 px-3.5 text-xs font-bold text-white hover:bg-cyan-500 whitespace-nowrap"
+                      >
+                        حفظ
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingOpeningDims(false)}
+                        className="h-9 rounded-lg border border-slate-700 px-2.5 text-[11px] font-semibold text-slate-300 hover:border-slate-500 whitespace-nowrap"
+                      >
+                        إغلاق
+                      </button>
+                    </form>
+                  )}
+
+                  {selectedOpening.catalog.kind === 'window' && selectedOpening.isOverlappingDoor && (
+                    <div className="flex items-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-500/12 px-2.5 py-1.5 text-[11px] font-semibold text-sky-200">
+                      <Square className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                      <span>نافذة عالية فوق باب — تُعرض منقطة بدون خطأ هندسي</span>
+                    </div>
+                  )}
+
+                  {selectedOpening.hasWarning && selectedOpening.warningReason && (
+                    <div className="flex items-center gap-1.5 rounded-lg bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-amber-200">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                      <span>{selectedOpening.warningReason}</span>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* 4. Wall Panel (Single or Multiple Walls) */}
+              {showWallPanel && wallTarget && (
+                wallTarget.isDeleted && activeSelectedWallKeys.length <= 1 ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0 leading-tight">
+                      <div className="text-sm font-bold text-amber-200">
+                        جدار محذوف{' '}
+                        <span className="font-num tabular-nums text-slate-300">
+                          {wallTarget.length.toFixed(2)} م
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-slate-400">
+                        مفتوح في الرسم بدون فراغ — بيانات المسح محفوظة
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleDeleteWall(wallTarget)}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white whitespace-nowrap hover:bg-emerald-500"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span>استعادة الجدار</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={clearAllSelections}
+                        className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-slate-700 bg-[#0b0f19] px-2.5 text-[11px] font-bold text-slate-300 hover:text-white whitespace-nowrap"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        <span>إزالة التحديد</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 leading-tight">
+                        <div className="text-sm font-bold text-slate-100">
+                          {activeSelectedWallKeys.length > 1 ? (
+                            <>
+                              <span className="text-sky-300">
+                                محدد: {activeSelectedWallKeys.length} جدران
+                              </span>{' '}
+                              <span className="font-num tabular-nums text-emerald-300">
+                                (
+                                {round2(
+                                  solved.walls
+                                    .filter((w) => activeSelectedWallKeys.includes(w.segmentKey))
+                                    .reduce((acc, w) => acc + w.length, 0)
+                                ).toFixed(2)}{' '}
+                                م)
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              {wallTarget.isInternalPartition
+                                ? 'قاطع داخلي'
+                                : wallTarget.isShared
+                                  ? 'جدار مشترك'
+                                  : 'جدار خارجي'}{' '}
+                              <span className="font-num tabular-nums text-emerald-300">
+                                {wallTarget.length.toFixed(2)} م
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        <span className="text-[11px] text-slate-400">
+                          {multiSelectWallsMode
+                            ? 'انقر جدراناً إضافية لإضافتها أو إزالتها'
+                            : wallTarget.isNewConstruction
+                              ? wallTarget.isAutoNewMasonry
+                                ? 'أعمال بناء (تلقائي من الكميات)'
+                                : 'أعمال بناء (مخصّص)'
+                              : THICKNESS_SOURCE_LABELS[wallTarget.thicknessSource]}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={clearAllSelections}
+                        className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-xl border border-slate-700 bg-[#0b0f19] px-2.5 text-[11px] font-bold text-slate-300 hover:border-slate-500 hover:text-white whitespace-nowrap"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        <span>إزالة التحديد</span>
+                      </button>
+                    </div>
+
+                    {/* Row 1: Thickness & custom input */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[10, 15, 20].map((cm) => {
+                        const active = Math.abs(wallTarget.thicknessCm - cm) < 0.15;
+                        return (
+                          <button
+                            key={cm}
+                            type="button"
+                            onClick={() => applyWallOverride(wallTarget.segmentKey, { thicknessCm: cm })}
+                            className={`min-h-[34px] rounded-xl border px-3 text-xs font-bold font-num whitespace-nowrap ${
+                              active
+                                ? cm === 10
+                                  ? 'border-cyan-400 bg-cyan-500/25 text-cyan-100'
+                                  : cm === 20
+                                    ? 'border-amber-400 bg-amber-500/25 text-amber-100'
+                                    : 'border-emerald-400 bg-emerald-500/25 text-emerald-100'
+                                : 'border-slate-700 bg-[#0b0f19] text-slate-300 hover:border-slate-500'
+                            }`}
+                          >
+                            {cm} سم
+                          </button>
+                        );
+                      })}
+                      <form
+                        noValidate
+                        className="inline-flex items-center gap-1"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const parsed = parseDecimalInput(customCmDraft);
+                          if (Number.isFinite(parsed) && parsed >= 4 && parsed <= 80) {
+                            applyWallOverride(wallTarget.segmentKey, { thicknessCm: parsed });
+                          } else {
+                            showToast('أدخل سماكة بين 4 و 80 سم', false);
+                          }
+                        }}
+                      >
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          dir="ltr"
+                          aria-label="سماكة مخصصة بالسنتيمتر"
+                          value={customCmDraft}
+                          onFocus={(e) => e.currentTarget.select()}
+                          onChange={(e) => setCustomCmDraft(sanitizeDecimalDraft(e.target.value))}
+                          className="h-[34px] w-14 rounded-xl border border-slate-700 bg-[#0b0f19] px-1.5 text-center text-xs font-bold font-num tabular-nums text-slate-100 outline-none focus:border-emerald-400"
+                        />
+                        <button
+                          type="submit"
+                          className="h-[34px] rounded-xl border border-slate-700 bg-slate-800 px-2.5 text-[11px] font-bold text-slate-200 hover:border-emerald-400 whitespace-nowrap"
+                        >
+                          مخصص
+                        </button>
+                      </form>
+
+                      {activeSelectedWallKeys.length === 1 && !wallTarget.isInternalPartition && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openAddOpeningModal(wallTarget, 'door')}
+                            title="إضافة باب على هذا الجدار ومزامنته مع المسح"
+                            className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-amber-400/50 bg-amber-500/15 px-2.5 text-[11px] font-bold text-amber-100 whitespace-nowrap hover:bg-amber-500/25"
+                          >
+                            <DoorOpen className="h-3.5 w-3.5" />
+                            <span>+ باب</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openAddOpeningModal(wallTarget, 'window')}
+                            title="إضافة شباك على هذا الجدار ومزامنته مع المسح"
+                            className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-sky-400/50 bg-sky-500/15 px-2.5 text-[11px] font-bold text-sky-100 whitespace-nowrap hover:bg-sky-500/25"
+                          >
+                            <Square className="h-3 w-3" />
+                            <span>+ شباك</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+
+                    {/* Row 2: Actions, color picker & multi-select */}
+                    <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-800/90 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setMultiSelectWallsMode((v) => !v)}
+                        title="فعّل هذا الوضع للنقر على أكثر من جدار وتلوينها أو تعديلها معاً"
+                        className={`inline-flex min-h-[34px] items-center gap-1 rounded-xl border px-2.5 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                          multiSelectWallsMode || activeSelectedWallKeys.length > 1
+                            ? 'border-sky-400 bg-sky-500/20 text-sky-100'
+                            : 'border-slate-700 bg-[#0b0f19] text-slate-300 hover:border-sky-400/60'
+                        }`}
+                      >
+                        <Layers className="h-3.5 w-3.5" />
+                        <span>{multiSelectWallsMode ? 'تحديد متعدد ✓' : 'تحديد متعدد'}</span>
+                      </button>
+                      {multiSelectWallsMode && (
+                        <button
+                          type="button"
+                          onClick={handleSelectAllVisibleWalls}
+                          className="min-h-[34px] rounded-xl border border-slate-700 bg-[#0b0f19] px-2.5 text-[11px] font-semibold text-slate-300 hover:border-sky-400 whitespace-nowrap"
+                        >
+                          الكل
+                        </button>
+                      )}
+
+                      <div className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-slate-700/90 bg-[#0b0f19] px-2 py-1">
+                        <Palette className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
+                        {['#22c55e', '#38bdf8', '#f59e0b', '#f43f5e', '#c084fc', '#e2e8f0'].map((hex) => {
+                          const isCur = activeSelectedWallKeys.every((k) => {
+                            const w = solved.walls.find((x) => x.segmentKey === k);
+                            return w?.color === hex;
+                          });
+                          return (
+                            <button
+                              key={hex}
+                              type="button"
+                              aria-label={`تلوين الجدار ${hex}`}
+                              onClick={() => handleSetSelectedWallsColor(hex)}
+                              className={`h-5 w-5 rounded-full transition-transform hover:scale-110 ${
+                                isCur ? 'ring-2 ring-white ring-offset-1 ring-offset-[#0b0f19]' : 'ring-1 ring-white/25'
+                              }`}
+                              style={{ backgroundColor: hex }}
+                            />
+                          );
+                        })}
+                        <label
+                          className="flex h-5 w-5 cursor-pointer items-center justify-center overflow-hidden rounded-full border border-slate-600"
+                          title="لون مخصّص للجدار/الجدران المحددة"
+                        >
+                          <input
+                            type="color"
+                            aria-label="لون مخصص للجدران المحددة"
+                            value={wallTarget.color ?? '#22c55e'}
+                            onChange={(e) => handleSetSelectedWallsColor(e.target.value)}
+                            className="h-7 w-7 cursor-pointer border-0 bg-transparent p-0"
+                          />
+                        </label>
+                        {activeSelectedWallKeys.some((k) => Boolean(layout.wallOverrides[k]?.color)) && (
+                          <button
+                            type="button"
+                            onClick={() => handleSetSelectedWallsColor(undefined)}
+                            title="استعادة اللون الافتراضي"
+                            className="ms-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                          >
+                            افتراضي
+                          </button>
+                        )}
+                      </div>
+
+                      {(() => {
+                        const allNew = activeSelectedWallKeys.every(
+                          (k) => solved.walls.find((w) => w.segmentKey === k)?.isNewConstruction === true
+                        );
+                        return (
+                          <button
+                            type="button"
+                            onClick={handleToggleSelectedWallsNewConstruction}
+                            title="تمييز كأعمال بناء (يظهر باللون الأخضر في المخطط وتصدير AutoCAD)"
+                            className={`inline-flex min-h-[34px] items-center gap-1 rounded-xl border px-2.5 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                              allNew
+                                ? 'border-green-400 bg-green-600/30 text-green-100'
+                                : 'border-slate-700 bg-[#0b0f19] text-green-300 hover:border-green-400/70'
+                            }`}
+                          >
+                            <Hammer className="h-3.5 w-3.5" />
+                            <span>{allNew ? 'أعمال بناء ✓' : 'أعمال بناء'}</span>
+                          </button>
+                        );
+                      })()}
+
+                      {activeSelectedWallKeys.length === 1 && !wallTarget.isInternalPartition && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            applyWallOverride(wallTarget.segmentKey, { isExterior: !wallTarget.isExterior })
+                          }
+                          className={`min-h-[34px] rounded-xl border px-2.5 text-[11px] font-bold whitespace-nowrap ${
+                            wallTarget.isExterior
+                              ? 'border-sky-400/50 bg-sky-500/15 text-sky-200'
+                              : 'border-slate-700 bg-[#0b0f19] text-slate-300'
+                          }`}
+                        >
+                          {wallTarget.isExterior ? 'مصنف: خارجي' : 'مصنف: داخلي'}
+                        </button>
+                      )}
+
+                      {activeSelectedWallKeys.length === 1 && wallTarget.isManualOverride && (
+                        <button
+                          type="button"
+                          onClick={() => resetWallOverride(wallTarget.segmentKey)}
+                          className="min-h-[34px] rounded-xl border border-slate-700 px-2.5 text-[11px] font-semibold text-slate-400 hover:text-slate-100 whitespace-nowrap"
+                        >
+                          إعادة افتراضي
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openBulkWallModal(wallTarget.isShared ? 'floor' : 'room', wallTarget.roomAId)
+                        }
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-2.5 text-[11px] font-bold text-emerald-200 whitespace-nowrap hover:bg-emerald-500/20"
+                      >
+                        <Layers className="h-3 w-3" />
+                        <span>جماعي</span>
+                      </button>
+
+                      {activeSelectedWallKeys.length > 1 ? (
+                        <button
+                          type="button"
+                          onClick={handleBatchDeleteSelectedWalls}
+                          className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-rose-500/45 bg-rose-500/15 px-3 text-[11px] font-bold text-rose-200 whitespace-nowrap hover:bg-rose-500/25"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          <span>حذف الجدران ({activeSelectedWallKeys.length})</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleDeleteWall(wallTarget)}
+                          title="حذف الجدار من الرسم فقط دون التأثير على بيانات المسح"
+                          className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-rose-500/45 bg-rose-500/15 px-3 text-[11px] font-bold text-rose-200 whitespace-nowrap hover:bg-rose-500/25"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          <span>حذف الجدار</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Removable chips when multiple walls selected */}
+                    {activeSelectedWallKeys.length > 1 && (
+                      <div className="flex max-h-16 flex-wrap gap-1 overflow-y-auto border-t border-slate-800/80 pt-1.5">
+                        {activeSelectedWallKeys.map((wk) => {
+                          const wl = solved.walls.find((w) => w.segmentKey === wk);
+                          if (!wl) return null;
+                          const wallName = `${wl.isInternalPartition ? 'قاطع' : wl.isShared ? 'مشترك' : 'خارجي'} ${wl.length.toFixed(2)}م`;
+                          return (
+                            <span
+                              key={`chip:${wk}`}
+                              className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-[10.5px] font-semibold font-num text-sky-100"
+                            >
+                              <span>{wallName}</span>
+                              <button
+                                type="button"
+                                aria-label={`إزالة تحديد ${wallName}`}
+                                onClick={() => handleRemoveFromSelection('wall', wk)}
+                                className="rounded p-0.5 text-sky-300 hover:bg-sky-500/30 hover:text-white"
+                              >
+                                <X className="h-2.5 w-2.5" />
+                              </button>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                )
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Ergonomic Bottom Thumb-Zone Control Bar */}
       <div className="relative shrink-0 border-t border-slate-800 bg-[#111827] px-2 py-1.5 pb-safe">
