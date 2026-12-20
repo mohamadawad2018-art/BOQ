@@ -19,13 +19,13 @@ jobs:
           node-version: 22
 
       - name: Install dependencies
-        run: npm install
+        run: npm install --legacy-peer-deps
+
+      - name: Install Electron & Builder
+        run: npm install --save-dev electron electron-builder --legacy-peer-deps
 
       - name: Build web app
         run: npm run build
-
-      - name: Install Electron & Builder
-        run: npm install --save-dev electron electron-builder
 
       - name: Configure package.json for Electron
         shell: pwsh
