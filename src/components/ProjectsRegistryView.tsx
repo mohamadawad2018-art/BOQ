@@ -1,12 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   Copy,
   Download,
   Edit3,
-  FileSpreadsheet,
   FileUp,
   FolderOpen,
+  MoreVertical,
   RotateCcw,
   Search,
   Share2,
@@ -53,6 +53,31 @@ export const ProjectsRegistryView: React.FC<ProjectsRegistryViewProps> = ({
 }) => {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<StatusFilter>('all');
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const openMenuContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const handleClickOutside = (e: MouseEvent | TouchEvent) => {
+      if (
+        openMenuContainerRef.current &&
+        !openMenuContainerRef.current.contains(e.target as Node)
+      ) {
+        setOpenMenuId(null);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenuId(null);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('touchstart', handleClickOutside);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('touchstart', handleClickOutside);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openMenuId]);
 
   const enriched = useMemo(() => {
     return projects.map((project) => {
@@ -227,25 +252,148 @@ export const ProjectsRegistryView: React.FC<ProjectsRegistryViewProps> = ({
                   }`}
                 >
                   <div className="space-y-2.5">
-                    <div className="flex flex-wrap items-baseline justify-between gap-2">
-                      <h3 className="text-base font-bold text-slate-100">
-                        {project.name || 'مشروع بدون اسم'}
-                      </h3>
-                      <span
-                        className={`text-xs font-semibold ${
-                          isCurrent
-                            ? 'text-emerald-400'
-                            : isArchived
-                            ? 'text-cyan-400'
-                            : 'text-slate-400'
-                        }`}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <button
+                          type="button"
+                          onClick={() => onOpenProject(project.id)}
+                          className="text-right text-base font-bold text-slate-100 hover:text-emerald-300 transition-colors leading-snug break-words"
+                        >
+                          {project.name || 'مشروع بدون اسم'}
+                        </button>
+                        <div>
+                          <span
+                            className={`text-xs font-semibold ${
+                              isCurrent
+                                ? 'text-emerald-400'
+                                : isArchived
+                                ? 'text-cyan-400'
+                                : 'text-slate-400'
+                            }`}
+                          >
+                            {isCurrent
+                              ? 'مفتوح حالياً'
+                              : isArchived
+                              ? 'محفوظ في السجل'
+                              : 'مسودة قيد العمل'}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Three-dots actions menu on the left side of the project name */}
+                      <div
+                        ref={openMenuId === project.id ? openMenuContainerRef : undefined}
+                        className="relative shrink-0"
                       >
-                        {isCurrent
-                          ? 'مفتوح حالياً'
-                          : isArchived
-                          ? 'محفوظ في السجل'
-                          : 'مسودة قيد العمل'}
-                      </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOpenMenuId((prev) => (prev === project.id ? null : project.id))
+                          }
+                          aria-expanded={openMenuId === project.id}
+                          aria-haspopup="menu"
+                          aria-label={`خيارات المشروع ${project.name || 'بدون اسم'}`}
+                          title="خيارات المشروع"
+                          className={`inline-flex h-10 w-10 items-center justify-center rounded-xl border transition-colors ${
+                            openMenuId === project.id
+                              ? 'border-emerald-400/70 bg-emerald-500/15 text-emerald-300'
+                              : 'border-slate-700/80 bg-[#0b0f19] text-slate-300 hover:border-slate-500 hover:text-white'
+                          }`}
+                        >
+                          <MoreVertical className="h-5 w-5" />
+                        </button>
+
+                        {openMenuId === project.id && (
+                          <div
+                            role="menu"
+                            className="absolute left-0 top-full mt-1.5 z-40 w-52 rounded-2xl border border-slate-700/90 bg-[#0b0f19] p-1.5 shadow-[0_18px_40px_-10px_rgba(0,0,0,0.85)] space-y-0.5"
+                          >
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                onOpenProject(project.id);
+                              }}
+                              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-bold text-emerald-300 hover:bg-emerald-500/15 transition-colors whitespace-nowrap"
+                            >
+                              <Edit3 className="h-4 w-4 shrink-0" />
+                              <span>{isCurrent ? 'متابعة التعديل' : 'فتح وتعديل المشروع'}</span>
+                            </button>
+
+                            <div className="my-1 border-t border-slate-800/80" />
+
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                onShareProject(project);
+                              }}
+                              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/12 transition-colors whitespace-nowrap"
+                            >
+                              <Share2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                              <span>مشاركة المشروع</span>
+                            </button>
+
+                            {onDownloadProjectFile && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  onDownloadProjectFile(project);
+                                }}
+                                className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/12 transition-colors whitespace-nowrap"
+                              >
+                                <Download className="h-4 w-4 shrink-0 text-cyan-400" />
+                                <span>حفظ ملف BOQ</span>
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                onExportProjectExcel(project);
+                              }}
+                              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/12 transition-colors whitespace-nowrap"
+                            >
+                              <img src="./excel-logo.png" alt="تصدير Excel" className="h-4 w-4 shrink-0 object-contain" />
+                              <span>تصدير ملف Excel</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                onCloneProject(project);
+                              }}
+                              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-800/80 transition-colors whitespace-nowrap"
+                            >
+                              <Copy className="h-4 w-4 shrink-0 text-slate-400" />
+                              <span>نسخ كمشروع جديد</span>
+                            </button>
+
+                            <div className="my-1 border-t border-slate-800/80" />
+
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                onDeleteProject(project);
+                              }}
+                              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold text-rose-300 hover:bg-rose-500/15 transition-colors whitespace-nowrap"
+                            >
+                              <Trash2 className="h-4 w-4 shrink-0" />
+                              <span>حذف المشروع</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-400">
@@ -300,76 +448,6 @@ export const ProjectsRegistryView: React.FC<ProjectsRegistryViewProps> = ({
                         {project.generalNotes}
                       </p>
                     )}
-                  </div>
-
-                  {/* Mobile-Friendly Action Row */}
-                  <div className="space-y-2 pt-3 border-t border-slate-800/80">
-                    <button
-                      type="button"
-                      onClick={() => onOpenProject(project.id)}
-                      className={`w-full inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap ${
-                        isCurrent
-                          ? 'bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25'
-                          : 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                      }`}
-                    >
-                      <Edit3 className="h-4 w-4" />
-                      <span>{isCurrent ? 'متابعة التعديل' : 'فتح وتعديل المشروع'}</span>
-                    </button>
-
-                    <div className={`grid grid-cols-2 ${onDownloadProjectFile ? 'sm:grid-cols-5' : 'sm:grid-cols-4'} gap-2`}>
-                      <button
-                        type="button"
-                        onClick={() => onShareProject(project)}
-                        title="مشاركة المشروع عبر واتساب أو تليغرام"
-                        className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-2.5 rounded-xl border border-emerald-500/40 bg-emerald-500/12 text-xs font-semibold text-emerald-300 hover:border-emerald-400/65 hover:bg-emerald-500/20 transition-colors whitespace-nowrap"
-                      >
-                        <Share2 className="h-4 w-4 shrink-0" />
-                        <span>مشاركة</span>
-                      </button>
-
-                      {onDownloadProjectFile && (
-                        <button
-                          type="button"
-                          onClick={() => onDownloadProjectFile(project)}
-                          title="حفظ وتصدير ملف المشروع (.boq.json) للكمبيوتر أو تليغرام"
-                          className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-2.5 rounded-xl border border-cyan-500/40 bg-cyan-500/12 text-xs font-semibold text-cyan-200 hover:border-cyan-400/65 hover:bg-cyan-500/20 transition-colors whitespace-nowrap"
-                        >
-                          <Download className="h-4 w-4 shrink-0" />
-                          <span>ملف BOQ</span>
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => onExportProjectExcel(project)}
-                        title="تصدير ملف Excel لهذا المشروع"
-                        className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-2.5 rounded-xl border border-slate-800 bg-[#0b0f19] text-xs font-semibold text-cyan-300 hover:border-cyan-500/40 hover:bg-cyan-500/10 transition-colors whitespace-nowrap"
-                      >
-                        <FileSpreadsheet className="h-4 w-4 shrink-0" />
-                        <span>Excel</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => onCloneProject(project)}
-                        title="نسخ كمشروع جديد"
-                        className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-2.5 rounded-xl border border-slate-800 bg-[#0b0f19] text-xs font-semibold text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300 transition-colors whitespace-nowrap"
-                      >
-                        <Copy className="h-4 w-4 shrink-0" />
-                        <span>نسخ</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => onDeleteProject(project)}
-                        title="حذف المشروع من السجل"
-                        className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-2.5 rounded-xl border border-rose-500/35 bg-rose-500/10 text-xs font-semibold text-rose-300 hover:border-rose-400/60 hover:bg-rose-500/20 hover:text-rose-200 transition-colors whitespace-nowrap"
-                      >
-                        <Trash2 className="h-4 w-4 shrink-0" />
-                        <span>حذف</span>
-                      </button>
-                    </div>
                   </div>
                 </article>
               );

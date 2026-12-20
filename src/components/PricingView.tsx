@@ -4,7 +4,6 @@ import {
   BookmarkCheck,
   Calculator,
   CheckCircle2,
-  FileSpreadsheet,
   History,
   Pin,
   RefreshCw,
@@ -388,7 +387,7 @@ export const PricingView: React.FC<PricingViewProps> = ({
                   onClick={onExportExcel}
                   className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white transition-colors whitespace-nowrap"
                 >
-                  <FileSpreadsheet className="h-4 w-4" />
+                  <img src="./excel-logo.png" alt="تصدير Excel" className="h-5 w-5 shrink-0 object-contain" />
                   <span>تصدير ملف Excel</span>
                 </button>
               </div>

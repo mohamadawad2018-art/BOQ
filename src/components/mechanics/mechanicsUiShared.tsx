@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, FileSpreadsheet } from 'lucide-react';
+import { AlertTriangle } from 'lucide-react';
 
 export function fmtNum(val: number | null | undefined): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return '—';
@@ -63,7 +63,7 @@ export const MechanicsExportFooter: React.FC<{
         disabled={exportStatus === 'generating'}
         className="inline-flex items-center gap-2 min-h-[42px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 px-4 py-2 text-xs sm:text-sm font-bold text-white shadow-[0_0_20px_-6px_rgba(16,185,129,0.55)] transition-colors whitespace-nowrap"
       >
-        <FileSpreadsheet className="h-4 w-4" />
+        <img src="./excel-logo.png" alt="تصدير Excel" className="h-5 w-5 shrink-0 object-contain" />
         <span>
           {exportStatus === 'generating'
             ? 'جاري إنشاء التقرير…'

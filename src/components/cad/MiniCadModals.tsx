@@ -7,7 +7,6 @@ import {
   Download,
   Eye,
   FileCode2,
-  FileSpreadsheet,
   FileText,
   Image as ImageIcon,
   Layers,
@@ -1152,7 +1151,7 @@ export const CadExportModal: React.FC<CadExportModalProps> = ({
           }}
           className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/15 text-xs sm:text-sm font-bold text-amber-200 whitespace-nowrap hover:bg-amber-500/20"
         >
-          <FileSpreadsheet className="h-4 w-4" />
+          <img src="./excel-logo.png" alt="تصدير Excel" className="h-5 w-5 shrink-0 object-contain" />
           <span>تصدير كشف الكميات Excel بالأسعار</span>
         </button>
       </div>
@@ -1693,7 +1692,7 @@ export const CadQuantitiesDrawer: React.FC<CadQuantitiesDrawerProps> = ({
             }}
             className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 text-xs sm:text-sm font-bold text-white hover:bg-emerald-500"
           >
-            <FileSpreadsheet className="h-4 w-4" />
+            <img src="./excel-logo.png" alt="تصدير Excel" className="h-5 w-5 shrink-0 object-contain" />
             <span>تصدير الكشف الكامل إلى Excel</span>
           </button>
         </div>

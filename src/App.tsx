@@ -182,6 +182,7 @@ export default function App() {
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
   const [themesMenuOpen, setThemesMenuOpen] = useState(false);
   const [calculatorOpen, setCalculatorOpen] = useState(false);
+  const [selectedSummaryProjectId, setSelectedSummaryProjectId] = useState<string | null>(null);
   const [mobileDownloadPayload, setMobileDownloadPayload] =
     useState<MobileDownloadFallbackPayload | null>(null);
   // Persisted locally so refresh/crash/offline reopen resumes seamlessly
@@ -317,6 +318,13 @@ export default function App() {
   const navigateToTab = (nextTab: ActiveTab) => {
     lastBackPressAtRef.current = 0;
     const current = activeTabRef.current;
+    if (nextTab === 'summary') {
+      if (workspace.projects.length > 1) {
+        setSelectedSummaryProjectId(null);
+      } else {
+        setSelectedSummaryProjectId(activeProject.id);
+      }
+    }
     if (nextTab === current) {
       scrollMainToTop('smooth');
       return;
@@ -1016,6 +1024,7 @@ export default function App() {
       ...proj,
       blocks: proj.blocks.map((b) => ({ ...b, isClosed: true })),
     }));
+    setSelectedSummaryProjectId(activeProject.id);
     setActiveTab('summary');
     scrollMainToTop('smooth');
     showToast(
@@ -1587,11 +1596,12 @@ export default function App() {
     }
   };
 
-  const handleExportBlockExcel = async (blockToExport: Block) => {
+  const handleExportBlockExcel = async (blockToExport: Block, projectOverride?: Project) => {
     try {
-      const resolvedPrices = getEffectiveUnitPrices(activeProject, priceRegistry);
+      const targetProject = projectOverride || activeProject;
+      const resolvedPrices = getEffectiveUnitPrices(targetProject, priceRegistry);
       const res = await exportBlockToExcel(
-        activeProject,
+        targetProject,
         blockToExport,
         resolvedPrices,
         accessState.ownerSignature
@@ -2016,24 +2026,8 @@ export default function App() {
                 />
               </button>
 
-              {/* Left side (RTL end): Projects Registry shortcut + Three-Dots Menu */}
-              <div ref={headerMenuRef} className="relative justify-self-end shrink-0 flex items-center gap-1.5">
-                {activeTab !== 'registry' && (
-                  <button
-                    type="button"
-                    onClick={() => navigateToTab('registry')}
-                    aria-label="سجل المشاريع"
-                    title="سجل المشاريع"
-                    className="inline-flex h-11 items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/12 px-2.5 text-xs font-bold text-cyan-200 hover:bg-cyan-500/20 transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <img
-                      src="./registry-logo.png"
-                      alt="سجل المشاريع"
-                      className="h-4 w-4 object-contain"
-                    />
-                    <span className="hidden sm:inline">سجل المشاريع</span>
-                  </button>
-                )}
+              {/* Left side (RTL end): Three-Dots Menu */}
+              <div ref={headerMenuRef} className="relative justify-self-end shrink-0 flex items-center">
                 <button
                   type="button"
                   onClick={() => {
@@ -2747,7 +2741,6 @@ export default function App() {
             onSelectTab={(tab) => navigateToTab(tab)}
             onOpenCalculator={() => setCalculatorOpen(true)}
             onOpenTrash={() => setTrashOpen(true)}
-            onExportExcel={() => void handleExportProjectExcel(activeProject)}
             onCreateNewProject={() => setResetModalOpen(true)}
             onImportProject={() => projectImportInputRef.current?.click()}
           />
@@ -2872,13 +2865,33 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'summary' && (
-          <BOQSummaryView
-            project={activeProject}
-            onExportExcel={() => handleExportProjectExcel(activeProject)}
-            onExportBlockExcel={handleExportBlockExcel}
-          />
-        )}
+        {activeTab === 'summary' && (() => {
+          const resolvedSummaryProjectId =
+            selectedSummaryProjectId &&
+            workspace.projects.some((p) => p.id === selectedSummaryProjectId)
+              ? selectedSummaryProjectId
+              : workspace.projects.length <= 1
+              ? activeProject.id
+              : null;
+          const summaryTargetProject =
+            (resolvedSummaryProjectId
+              ? workspace.projects.find((p) => p.id === resolvedSummaryProjectId)
+              : undefined) || activeProject;
+          return (
+            <BOQSummaryView
+              project={summaryTargetProject}
+              projects={workspace.projects}
+              activeProjectId={activeProject.id}
+              selectedProjectId={resolvedSummaryProjectId}
+              onSelectProject={(projectId) => {
+                setSelectedSummaryProjectId(projectId);
+                scrollMainToTop('smooth');
+              }}
+              onExportExcel={() => handleExportProjectExcel(summaryTargetProject)}
+              onExportBlockExcel={(block) => handleExportBlockExcel(block, summaryTargetProject)}
+            />
+          );
+        })()}
 
         {activeTab === 'pricing' && (
           <PricingView
@@ -2971,24 +2984,24 @@ export default function App() {
       {/* Mobile Bottom Navigation Bar (fixed flex child below scroll area, hidden in Mini-CAD mode) */}
       {activeTab !== 'cad' && (
         <nav className="md:hidden app-bottom-safe z-30 border-t border-slate-800/90 bg-[#0B1622]/95 backdrop-blur-md px-safe">
-          <div className="grid grid-cols-5 h-16 px-1.5 gap-1 items-center">
+          <div className="grid grid-cols-6 h-16 px-1 gap-0.5 items-center">
             <button
               type="button"
               onClick={() => navigateToTab('home')}
-              className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-1 transition-colors ${
+              className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-0.5 transition-colors ${
                 activeTab === 'home'
                   ? 'bg-emerald-500/15 text-emerald-300'
                   : 'text-slate-300'
               }`}
             >
               <Home className="h-5 w-5" />
-              <span className="text-[10px] font-bold">الرئيسية</span>
+              <span className="text-[9.5px] font-bold truncate max-w-full">الرئيسية</span>
             </button>
 
             <button
               type="button"
               onClick={() => navigateToTab('survey')}
-              className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-1 transition-colors ${
+              className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-0.5 transition-colors ${
                 activeTab === 'survey'
                   ? 'bg-emerald-500/12 text-emerald-400'
                   : 'text-slate-400'
@@ -2999,22 +3012,22 @@ export default function App() {
                 alt="المسح الميداني"
                 className="h-5 w-5 object-contain"
               />
-              <span className="text-[10px] font-semibold">المسح</span>
+              <span className="text-[9.5px] font-semibold truncate max-w-full">المسح</span>
             </button>
 
             <button
               type="button"
               onClick={() => navigateToTab('cad')}
-              className="flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-1 transition-colors text-cyan-300 hover:bg-cyan-500/10"
+              className="flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-0.5 transition-colors text-cyan-300 hover:bg-cyan-500/10"
             >
               <DraftingCompass className="h-5 w-5" />
-              <span className="text-[10px] font-bold">الرسم</span>
+              <span className="text-[9.5px] font-bold truncate max-w-full">الرسم</span>
             </button>
 
             <button
               type="button"
               onClick={() => navigateToTab('registry')}
-              className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-1 transition-colors ${
+              className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-0.5 transition-colors ${
                 activeTab === 'registry'
                   ? 'bg-emerald-500/12 text-emerald-400'
                   : 'text-slate-400'
@@ -3025,7 +3038,7 @@ export default function App() {
                 alt="سجل المشاريع"
                 className="h-5 w-5 object-contain"
               />
-              <span className="text-[10px] font-semibold truncate max-w-full">
+              <span className="text-[9.5px] font-semibold truncate max-w-full">
                 المشاريع
                 {workspace.projects.length > 0 ? ` (${workspace.projects.length})` : ''}
               </span>
@@ -3034,7 +3047,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => navigateToTab('summary')}
-              className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-1 transition-colors ${
+              className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-0.5 transition-colors ${
                 activeTab === 'summary'
                   ? 'bg-emerald-500/12 text-emerald-400'
                   : 'text-slate-400'
@@ -3045,7 +3058,24 @@ export default function App() {
                 alt="ملخص الكميات"
                 className="h-5 w-5 object-contain"
               />
-              <span className="text-[10px] font-semibold">الكميات</span>
+              <span className="text-[9.5px] font-semibold truncate max-w-full">الكميات</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setCalculatorOpen((v) => !v)}
+              className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-0.5 transition-colors ${
+                calculatorOpen
+                  ? 'bg-emerald-500/15 text-emerald-300'
+                  : 'text-slate-400'
+              }`}
+            >
+              <img
+                src="./calculator-logo.png"
+                alt="الآلة الحاسبة"
+                className="h-5 w-5 object-contain"
+              />
+              <span className="text-[9.5px] font-semibold truncate max-w-full">الآلة</span>
             </button>
           </div>
         </nav>

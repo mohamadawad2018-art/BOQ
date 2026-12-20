@@ -6,7 +6,6 @@ import {
   ChevronUp,
   Copy,
   Edit3,
-  FileSpreadsheet,
   Plus,
   RefreshCw,
   Ruler,
@@ -989,7 +988,7 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
                 onClick={onExportExcel}
                 className="inline-flex items-center gap-1.5 min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 px-3.5 py-2 text-xs font-bold text-white shadow-[0_0_18px_-6px_rgba(16,185,129,0.65)] transition-colors whitespace-nowrap"
               >
-                <FileSpreadsheet className="h-4 w-4" />
+                <img src="./excel-logo.png" alt="تصدير Excel" className="h-5 w-5 shrink-0 object-contain" />
                 <span>تصدير Excel المفصّل</span>
               </button>
             )}
@@ -1759,7 +1758,7 @@ export const QuickMeasureBar: React.FC<QuickMeasureBarProps> = ({
                 onClick={onExportExcel}
                 className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs sm:text-sm font-bold text-white shadow-[0_0_20px_-6px_rgba(16,185,129,0.6)] transition-all whitespace-nowrap"
               >
-                <FileSpreadsheet className="h-4 w-4" />
+                <img src="./excel-logo.png" alt="تصدير Excel" className="h-5 w-5 shrink-0 object-contain" />
                 <span>تصدير Excel المفصّل</span>
               </button>
               {onNavigateToSummary && (

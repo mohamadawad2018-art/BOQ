@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Building2,
   Camera,
@@ -10,9 +10,9 @@ import {
   Copy,
   CopyPlus,
   Edit3,
-  FileSpreadsheet,
   Layers,
   Minimize2,
+  MoreVertical,
   Plus,
   ShieldCheck,
   Table2,
@@ -184,6 +184,32 @@ export const BlockCard: React.FC<BlockCardProps> = ({
   const [showNotes, setShowNotes] = useState(() =>
     initialUi.showNotes !== undefined ? initialUi.showNotes : true
   );
+  const [blockMenuOpen, setBlockMenuOpen] = useState(false);
+  const blockMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setBlockMenuOpen(false);
+  }, [block.isClosed]);
+
+  useEffect(() => {
+    if (!blockMenuOpen) return;
+    const handleClickOutside = (e: MouseEvent | TouchEvent) => {
+      if (blockMenuRef.current && !blockMenuRef.current.contains(e.target as Node)) {
+        setBlockMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setBlockMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('touchstart', handleClickOutside);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('touchstart', handleClickOutside);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [blockMenuOpen]);
 
   useEffect(() => {
     updateBlockUiResume(block.id, {
@@ -436,126 +462,156 @@ export const BlockCard: React.FC<BlockCardProps> = ({
     }
   };
 
+  const renderBlockActionsMenu = () => (
+    <div ref={blockMenuRef} className="relative shrink-0">
+      <button
+        type="button"
+        onClick={() => setBlockMenuOpen((prev) => !prev)}
+        aria-expanded={blockMenuOpen}
+        aria-haspopup="menu"
+        aria-label={`خيارات البناء ${block.name || blockIndex + 1}`}
+        title="خيارات البناء"
+        className={`inline-flex h-10 w-10 items-center justify-center rounded-xl border transition-colors ${
+          blockMenuOpen
+            ? 'border-emerald-400/70 bg-emerald-500/15 text-emerald-300'
+            : 'border-slate-700/80 bg-[#0b0f19] text-slate-300 hover:border-slate-500 hover:text-white'
+        }`}
+      >
+        <MoreVertical className="h-5 w-5" />
+      </button>
+
+      {blockMenuOpen && (
+        <div
+          role="menu"
+          className="absolute left-0 top-full mt-1.5 z-40 w-52 rounded-2xl border border-slate-700/90 bg-[#0b0f19] p-1.5 shadow-[0_18px_40px_-10px_rgba(0,0,0,0.85)] space-y-0.5"
+        >
+          {block.isClosed && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setBlockMenuOpen(false);
+                onReopen();
+              }}
+              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-bold text-emerald-300 hover:bg-emerald-500/15 transition-colors whitespace-nowrap"
+            >
+              <Edit3 className="h-4 w-4 shrink-0" />
+              <span>فتح وتعديل البناء</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setBlockMenuOpen(false);
+              addSpaceInsideBlock('office_dorm');
+            }}
+            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-bold text-emerald-200 hover:bg-emerald-500/12 transition-colors whitespace-nowrap"
+          >
+            <Plus className="h-4 w-4 shrink-0 text-emerald-400" />
+            <span>إضافة فراغ</span>
+          </button>
+
+          {onExportBlockExcel && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setBlockMenuOpen(false);
+                onExportBlockExcel(block);
+              }}
+              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/12 transition-colors whitespace-nowrap"
+            >
+              <img src="./excel-logo.png" alt="تصدير Excel" className="h-4 w-4 shrink-0 object-contain" />
+              <span>تصدير Excel للكتلة</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setBlockMenuOpen(false);
+              onDuplicateBlock();
+            }}
+            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-800/80 transition-colors whitespace-nowrap"
+          >
+            <Copy className="h-4 w-4 shrink-0 text-slate-400" />
+            <span>تكرار البناء</span>
+          </button>
+
+          {!block.isClosed && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setBlockMenuOpen(false);
+                onCloseOnly();
+              }}
+              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-800/80 transition-colors whitespace-nowrap"
+            >
+              <ChevronUp className="h-4 w-4 shrink-0 text-emerald-400" />
+              <span>طي البناء</span>
+            </button>
+          )}
+
+          <div className="my-1 border-t border-slate-800/80" />
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setBlockMenuOpen(false);
+              onRequestDeleteBlock();
+            }}
+            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold text-rose-300 hover:bg-rose-500/15 transition-colors whitespace-nowrap"
+          >
+            <Trash2 className="h-4 w-4 shrink-0" />
+            <span>حذف البناء</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
   // =========================================================================
-  // CLOSED / COLLAPSED SUMMARY CARD
+  // CLOSED / COLLAPSED SUMMARY CARD (minimal: name, floors count, area + ⋮ menu)
   // =========================================================================
   if (block.isClosed) {
     return (
-      <section className="rounded-2xl bg-[#111827] border border-slate-800/90 hover:border-emerald-500/40 transition-all p-5">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+      <section className="rounded-2xl bg-[#111827] border border-slate-800/90 hover:border-emerald-500/40 transition-all px-4 py-4 sm:px-5">
+        <div className="flex items-center justify-between gap-3">
           <button
             type="button"
             onClick={onReopen}
-            className="flex flex-1 min-w-[240px] items-start gap-3.5 text-right group"
+            className="flex flex-1 min-w-0 items-center gap-3 text-right group"
           >
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
               <CheckCircle2 className="h-5 w-5" />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-                <h3 className="text-base font-bold text-slate-100 group-hover:text-emerald-300 transition-colors">
-                  {blockIndex + 1}. {block.name || 'بناء بدون اسم'}
-                </h3>
-                <span className="text-xs font-medium text-emerald-400">مغلق / مكتمل</span>
-              </div>
-              <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-400">
+              <h3 className="text-base font-bold text-slate-100 group-hover:text-emerald-300 transition-colors truncate">
+                {blockIndex + 1}. {block.name || 'بناء بدون اسم'}
+              </h3>
+              <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-slate-400">
                 <span>
-                  <strong className="font-num text-slate-200">{block.floors.length}</strong> طوابق
+                  <strong className="font-num text-slate-200">{block.floors.length}</strong>{' '}
+                  {block.floors.length === 1 ? 'طابق' : block.floors.length === 2 ? 'طابقان' : 'طوابق'}
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
-                  <strong className="font-num text-slate-200">{summary.totalSpacesCount}</strong>{' '}
-                  مدخل فراغ ({summary.totalEffectiveRooms} غرفة فعلية)
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  إجمالي المساحة:{' '}
+                  المساحة:{' '}
                   <strong className="font-num text-emerald-400">
                     {formatNum(summary.totalFloorArea)}
                   </strong>{' '}
                   م²
                 </span>
-                {summary.boq.wallPaint > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      دهان جدران:{' '}
-                      <strong className="font-num text-slate-200">
-                        {formatNum(summary.boq.wallPaint)}
-                      </strong>{' '}
-                      م²
-                    </span>
-                  </>
-                )}
-                {summary.boq.plaster > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      طينة:{' '}
-                      <strong className="font-num text-slate-200">
-                        {formatNum(summary.boq.plaster)}
-                      </strong>{' '}
-                      م²
-                    </span>
-                  </>
-                )}
               </div>
-              {block.generalNotes.trim() && (
-                <p className="mt-2 text-xs text-slate-400 line-clamp-1">
-                  ملاحظات البناء: {block.generalNotes}
-                </p>
-              )}
             </div>
           </button>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => addSpaceInsideBlock('office_dorm')}
-              className="inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white transition-colors whitespace-nowrap"
-            >
-              <Plus className="h-4 w-4" />
-              <span>إضافة فراغ</span>
-            </button>
-            <button
-              type="button"
-              onClick={onReopen}
-              className="inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap"
-            >
-              <Edit3 className="h-4 w-4" />
-              <span>تعديل البناء</span>
-            </button>
-            {onExportBlockExcel && (
-              <button
-                type="button"
-                onClick={() => onExportBlockExcel(block)}
-                title="تصدير ملف Excel للكتلة"
-                className="inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 text-xs font-bold text-cyan-300 hover:bg-cyan-500/20 transition-colors whitespace-nowrap"
-              >
-                <FileSpreadsheet className="h-4 w-4" />
-                <span>Excel للكتلة</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onDuplicateBlock}
-              title="تكرار البناء بالكامل"
-              className="flex h-[42px] w-[42px] items-center justify-center rounded-xl border border-slate-800 bg-[#0b0f19] text-slate-400 hover:border-cyan-500/40 hover:text-cyan-300 transition-colors"
-              aria-label="تكرار البناء"
-            >
-              <Copy className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={onRequestDeleteBlock}
-              className="inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl border border-rose-500/45 bg-rose-500/12 text-xs font-bold text-rose-300 hover:border-rose-400/70 hover:bg-rose-500/20 hover:text-rose-200 transition-colors whitespace-nowrap"
-              aria-label="حذف البناء"
-              title="حذف البناء"
-            >
-              <Trash2 className="h-4 w-4 shrink-0" />
-              <span>حذف البناء</span>
-            </button>
-          </div>
+          {renderBlockActionsMenu()}
         </div>
       </section>
     );
@@ -565,17 +621,17 @@ export const BlockCard: React.FC<BlockCardProps> = ({
   // OPEN / ACTIVE BLOCK WORKSPACE
   // =========================================================================
   return (
-    <section className="rounded-2xl bg-[#111827] border border-emerald-500/40 shadow-[0_0_32px_-16px_rgba(16,185,129,0.35)] overflow-hidden">
-      {/* Block Header with Direct "+ إضافة فراغ" Button */}
-      <div className="border-b border-slate-800/90 bg-slate-900/50 px-5 py-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-1 min-w-[240px] items-center gap-3">
+    <section className="rounded-2xl bg-[#111827] border border-emerald-500/40 shadow-[0_0_32px_-16px_rgba(16,185,129,0.35)]">
+      {/* Block Header: name, floor count, area + three-dots menu */}
+      <div className="rounded-t-2xl border-b border-slate-800/90 bg-slate-900/50 px-4 py-4 sm:px-5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex flex-1 min-w-0 items-center gap-3">
             <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-400">
               <Building2 className="h-5 w-5" />
             </div>
             <div className="flex-1 min-w-0">
               <label className="text-[11px] font-medium text-emerald-400 block mb-1">
-                الكتلة / البناء رقم {blockIndex + 1} (قيد المسح)
+                الكتلة / البناء رقم {blockIndex + 1}
               </label>
               <input
                 type="text"
@@ -587,61 +643,18 @@ export const BlockCard: React.FC<BlockCardProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => addSpaceInsideBlock('office_dorm')}
-              className="inline-flex items-center gap-1.5 min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white shadow-[0_0_16px_-6px_rgba(16,185,129,0.65)] transition-colors whitespace-nowrap"
-            >
-              <Plus className="h-4 w-4" />
-              <span>إضافة فراغ</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onDuplicateBlock}
-              title="تكرار هذا البناء بالكامل"
-              className="inline-flex items-center gap-1.5 min-h-[42px] px-3 rounded-xl border border-slate-800 bg-[#0b0f19] text-xs font-medium text-slate-300 hover:border-cyan-500/40 hover:text-cyan-300 transition-colors whitespace-nowrap"
-            >
-              <Copy className="h-4 w-4" />
-              <span className="hidden sm:inline">تكرار البناء</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onCloseOnly}
-              title="طي وإغلاق البناء مؤقتاً"
-              className="inline-flex items-center gap-1.5 min-h-[42px] px-3 rounded-xl border border-slate-800 bg-[#0b0f19] text-xs font-medium text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300 transition-colors whitespace-nowrap"
-            >
-              <ChevronUp className="h-4 w-4" />
-              <span className="hidden sm:inline">طي البناء</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onRequestDeleteBlock}
-              className="inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl border border-rose-500/45 bg-rose-500/12 text-xs font-bold text-rose-300 hover:border-rose-400/70 hover:bg-rose-500/20 hover:text-rose-200 transition-colors whitespace-nowrap"
-            >
-              <Trash2 className="h-4 w-4 shrink-0" />
-              <span>حذف البناء</span>
-            </button>
-          </div>
+          <div className="pt-5 shrink-0">{renderBlockActionsMenu()}</div>
         </div>
 
-        {/* Live Block Quick Stats Line */}
-        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
+        {/* Minimal Block Stats Line: floors count & area only */}
+        <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-slate-400">
           <span>
-            الطوابق: <strong className="font-num text-slate-200">{block.floors.length}</strong>
+            <strong className="font-num text-slate-200">{block.floors.length}</strong>{' '}
+            {block.floors.length === 1 ? 'طابق' : block.floors.length === 2 ? 'طابقان' : 'طوابق'}
           </span>
           <span aria-hidden="true">·</span>
           <span>
-            الفراغات:{' '}
-            <strong className="font-num text-slate-200">{summary.totalSpacesCount}</strong> (
-            {summary.totalEffectiveRooms} غرفة فعلية)
-          </span>
-          <span aria-hidden="true">·</span>
-          <span>
-            إجمالي مساحة الأرضيات:{' '}
+            المساحة:{' '}
             <strong className="font-num text-emerald-400">
               {formatNum(summary.totalFloorArea)}
             </strong>{' '}
@@ -1632,7 +1645,7 @@ export const BlockCard: React.FC<BlockCardProps> = ({
                   onClick={() => onExportBlockExcel(block)}
                   className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-xs font-bold text-white transition-colors whitespace-nowrap"
                 >
-                  <FileSpreadsheet className="h-4 w-4" />
+                  <img src="./excel-logo.png" alt="تصدير Excel" className="h-5 w-5 shrink-0 object-contain" />
                   <span>تصدير Excel لهذه الكتلة</span>
                 </button>
               )}
@@ -1686,7 +1699,7 @@ export const BlockCard: React.FC<BlockCardProps> = ({
               onClick={() => onExportBlockExcel(block)}
               className="inline-flex items-center justify-center gap-2 min-h-[46px] px-4 py-2.5 rounded-xl border border-cyan-500/45 bg-cyan-500/15 hover:bg-cyan-500/25 text-xs sm:text-sm font-bold text-cyan-200 transition-colors whitespace-nowrap"
             >
-              <FileSpreadsheet className="h-4 w-4" />
+              <img src="./excel-logo.png" alt="تصدير Excel" className="h-5 w-5 shrink-0 object-contain" />
               <span>تصدير Excel للكتلة</span>
             </button>
           )}

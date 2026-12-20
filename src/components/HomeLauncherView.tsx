@@ -6,7 +6,6 @@ interface HomeLauncherViewProps {
   onSelectTab: (tab: Exclude<ResumableMainTab, 'home'>) => void;
   onOpenCalculator: () => void;
   onOpenTrash: () => void;
-  onExportExcel: () => void;
   onCreateNewProject: () => void;
   onImportProject: () => void;
 }
@@ -58,7 +57,6 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
   onSelectTab,
   onOpenCalculator,
   onOpenTrash,
-  onExportExcel,
   onCreateNewProject,
   onImportProject,
 }) => {
@@ -152,15 +150,6 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
       accent: 'emerald',
       imageSrc: './calculator-logo.png',
       onClick: onOpenCalculator,
-    },
-    {
-      id: 'excel',
-      title: 'تصدير ملف Excel',
-      description:
-        'إنشاء وتنزيل ملف Excel منسق باللغة العربية (RTL) يشمل جداول الكميات والأسعار والتفاصيل.',
-      accent: 'emerald',
-      imageSrc: './excel-logo.png',
-      onClick: onExportExcel,
     },
     {
       id: 'trash',

@@ -5738,7 +5738,7 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
                 onClick={onExportExcel}
                 className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-bold text-white hover:bg-emerald-500"
               >
-                <Download className="h-4 w-4" />
+                <img src="./excel-logo.png" alt="تصدير Excel" className="h-5 w-5 shrink-0 object-contain" />
                 <span>تصدير Excel</span>
               </button>
               <button

@@ -1,5 +1,5 @@
 import React from 'react';
-import { FileSpreadsheet, Printer } from 'lucide-react';
+import { Printer } from 'lucide-react';
 import { MechanicsState, MechanicsSummaryTotals } from '../../types/mechanics';
 import {
   IncompleteAlertBanner,
@@ -91,7 +91,7 @@ export const MechanicsFinalTotalTab: React.FC<Props> = ({
             disabled={exportStatus === 'generating'}
             className="inline-flex items-center gap-2 min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 px-5 py-2 text-xs sm:text-sm font-bold text-white shadow-[0_0_24px_-6px_rgba(16,185,129,0.75)] transition-colors"
           >
-            <FileSpreadsheet className="h-4 w-4" />
+            <img src="./excel-logo.png" alt="تصدير Excel" className="h-5 w-5 shrink-0 object-contain" />
             <span>
               {exportStatus === 'generating'
                 ? 'جاري إنشاء التقرير…'

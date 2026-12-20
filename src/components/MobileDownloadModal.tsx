@@ -3,7 +3,6 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
-  FileSpreadsheet,
   Info,
   Share2,
   X,
@@ -107,7 +106,7 @@ export const MobileDownloadModal: React.FC<MobileDownloadModalProps> = ({
               {payload.savedToDownloads ? (
                 <CheckCircle2 className="h-5 w-5" />
               ) : isExcel ? (
-                <FileSpreadsheet className="h-5 w-5" />
+                <img src="./excel-logo.png" alt="Excel" className="h-6 w-6 object-contain" />
               ) : (
                 <Download className="h-5 w-5" />
               )}

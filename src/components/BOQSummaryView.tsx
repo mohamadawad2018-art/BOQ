@@ -3,7 +3,7 @@ import {
   Building2,
   ChevronDown,
   ChevronUp,
-  FileSpreadsheet,
+  FolderOpen,
   Layers,
   LayoutGrid,
   Search,
@@ -29,6 +29,10 @@ import { isAutoLayoutActiveInBoq } from '../utils/wallMergeEngine';
 
 interface BOQSummaryViewProps {
   project: Project;
+  projects?: Project[];
+  activeProjectId?: string;
+  selectedProjectId?: string | null;
+  onSelectProject?: (projectId: string | null) => void;
   onExportExcel: () => void;
   onExportBlockExcel?: (block: Block) => void;
 }
@@ -139,9 +143,14 @@ function extractBlockGeneralWorks(
 
 export const BOQSummaryView: React.FC<BOQSummaryViewProps> = ({
   project,
+  projects,
+  activeProjectId,
+  selectedProjectId,
+  onSelectProject,
   onExportExcel,
   onExportBlockExcel,
 }) => {
+  const [projectSearch, setProjectSearch] = useState('');
   const [initialSummaryResume] = useState(() => loadUiResumeState().summary || {});
   const [viewMode, setViewMode] = useState<'breakdown' | 'table'>(() =>
     initialSummaryResume.viewMode === 'table' ? 'table' : 'breakdown'
@@ -272,8 +281,178 @@ export const BOQSummaryView: React.FC<BOQSummaryViewProps> = ({
     setCollapsedBlocks(next);
   };
 
+  const showProjectPicker =
+    Boolean(projects && projects.length > 1 && onSelectProject && !selectedProjectId);
+
+  const pickerProjects = useMemo(() => {
+    if (!projects) return [];
+    const q = projectSearch.trim().toLowerCase();
+    return projects
+      .filter((p) => {
+        if (!q) return true;
+        return (
+          (p.name || '').toLowerCase().includes(q) ||
+          (p.location || '').toLowerCase().includes(q) ||
+          (p.quickMeasureBuildingName || '').toLowerCase().includes(q) ||
+          (p.date || '').toLowerCase().includes(q)
+        );
+      })
+      .map((p) => {
+        const blockSums = p.blocks.map((b) => calculateBlockSummary(b));
+        const totalFloors = p.blocks.reduce((acc, b) => acc + b.floors.length, 0);
+        const totalAreaVal = blockSums.reduce((acc, s) => acc + s.totalFloorArea, 0);
+        const totalSpacesVal = blockSums.reduce((acc, s) => acc + s.totalSpacesCount, 0);
+        return {
+          project: p,
+          totalBlocks: p.blocks.length,
+          totalFloors,
+          totalSpaces: totalSpacesVal,
+          totalArea: totalAreaVal,
+          isCurrent: p.id === activeProjectId,
+        };
+      });
+  }, [projects, projectSearch, activeProjectId]);
+
+  if (showProjectPicker) {
+    return (
+      <div className="space-y-4">
+        <div className="rounded-2xl bg-[#111827] border border-emerald-500/35 p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-400">
+                <Table2 className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-slate-100">
+                  اختر المشروع لعرض تفاصيل كمياته
+                </h2>
+                <p className="text-xs text-slate-400">
+                  اضغط على أي مشروع من القائمة أدناه لاستعراض جداول كمياته الإجمالية والتفصيلية
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {projects && projects.length > 4 && (
+            <div className="relative max-w-md">
+              <Search className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-500" />
+              <input
+                type="text"
+                value={projectSearch}
+                onChange={(e) => setProjectSearch(e.target.value)}
+                placeholder="بحث باسم المشروع أو الموقع أو التاريخ..."
+                className="w-full min-h-[42px] rounded-xl bg-[#0b0f19] border border-slate-700/80 pr-10 pl-3.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-400/70 outline-none"
+              />
+            </div>
+          )}
+        </div>
+
+        {pickerProjects.length === 0 ? (
+          <div className="rounded-2xl bg-[#111827] border border-dashed border-slate-800 py-12 px-6 text-center">
+            <FolderOpen className="mx-auto h-9 w-9 text-slate-600" />
+            <p className="mt-3 text-sm font-semibold text-slate-300">
+              لا توجد مشاريع مطابقة لخيارات البحث
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            {pickerProjects.map(
+              ({ project: p, totalBlocks, totalFloors, totalSpaces: spCount, totalArea: areaVal, isCurrent }) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedBlockId('all');
+                    onSelectProject?.(p.id);
+                  }}
+                  className={`text-right rounded-2xl bg-[#111827] border p-4 sm:p-5 transition-all hover:border-emerald-400/70 active:scale-[0.99] space-y-2 ${
+                    isCurrent
+                      ? 'border-emerald-500/50 shadow-[0_0_22px_-12px_rgba(16,185,129,0.45)]'
+                      : 'border-slate-800/90'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="text-base font-bold text-slate-100 leading-snug">
+                      {p.name || 'مشروع بدون اسم'}
+                    </h3>
+                    {isCurrent && (
+                      <span className="shrink-0 text-[11px] font-bold text-emerald-400 whitespace-nowrap">
+                        المشروع الحالي
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400">
+                    {p.location && <span>{p.location}</span>}
+                    {p.location && p.date && <span aria-hidden="true">·</span>}
+                    {p.date && <span className="font-num">{p.date}</span>}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-2 border-t border-slate-800/70 text-xs text-slate-300">
+                    <span>
+                      <strong className="font-num text-slate-100">{totalBlocks}</strong> أبنية
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      <strong className="font-num text-slate-100">{totalFloors}</strong> طوابق
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      <strong className="font-num text-slate-100">{spCount}</strong> فراغ
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      المساحة:{' '}
+                      <strong className="font-num text-emerald-400">{formatNum(areaVal)}</strong> م²
+                    </span>
+                  </div>
+                </button>
+              )
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
+      {/* Compact Selected Project Switcher Bar */}
+      {projects && projects.length > 1 && onSelectProject && (
+        <div className="rounded-2xl bg-[#111827] border border-cyan-500/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <Building2 className="h-4 w-4 text-emerald-400 shrink-0" />
+            <label htmlFor="summary-project-select" className="text-xs font-semibold text-slate-400 whitespace-nowrap">
+              كميات مشروع:
+            </label>
+            <select
+              id="summary-project-select"
+              value={project.id}
+              onChange={(e) => {
+                setSelectedBlockId('all');
+                onSelectProject(e.target.value);
+              }}
+              className="flex-1 min-w-[160px] max-w-md min-h-[38px] rounded-xl bg-[#0b0f19] border border-slate-700/80 px-3 text-xs sm:text-sm font-bold text-slate-100 focus:border-emerald-400/70 outline-none"
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id} className="bg-[#0b0f19] text-slate-100">
+                  {p.name || 'مشروع بدون اسم'}
+                  {p.id === activeProjectId ? ' (الحالي)' : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+          <button
+            type="button"
+            onClick={() => onSelectProject(null)}
+            className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-xl border border-slate-700 bg-[#0b0f19] text-xs font-bold text-cyan-300 hover:border-cyan-400/60 hover:bg-cyan-500/10 transition-colors whitespace-nowrap"
+          >
+            <FolderOpen className="h-3.5 w-3.5" />
+            <span>تغيير المشروع</span>
+          </button>
+        </div>
+      )}
+
       {/* Top KPI Row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div className="rounded-2xl bg-[#111827] border border-slate-800/90 p-4">
@@ -322,7 +501,7 @@ export const BOQSummaryView: React.FC<BOQSummaryViewProps> = ({
             onClick={onExportExcel}
             className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white transition-colors whitespace-nowrap"
           >
-            <FileSpreadsheet className="h-4 w-4" />
+            <img src="./excel-logo.png" alt="تصدير Excel" className="h-5 w-5 shrink-0 object-contain" />
             <span>تصدير Excel RTL</span>
           </button>
         </div>
@@ -881,7 +1060,7 @@ export const BOQSummaryView: React.FC<BOQSummaryViewProps> = ({
                             onClick={() => onExportBlockExcel(block)}
                             className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-xs font-bold text-cyan-200 transition-colors whitespace-nowrap"
                           >
-                            <FileSpreadsheet className="h-3.5 w-3.5" />
+                            <img src="./excel-logo.png" alt="تصدير Excel" className="h-4 w-4 shrink-0 object-contain" />
                             <span>تصدير Excel للكتلة</span>
                           </button>
                         )}
@@ -943,7 +1122,7 @@ export const BOQSummaryView: React.FC<BOQSummaryViewProps> = ({
                   onClick={onExportExcel}
                   className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white transition-colors whitespace-nowrap"
                 >
-                  <FileSpreadsheet className="h-4 w-4" />
+                  <img src="./excel-logo.png" alt="تصدير Excel" className="h-5 w-5 shrink-0 object-contain" />
                   <span>تصدير التقرير الكامل Excel</span>
                 </button>
               </div>
