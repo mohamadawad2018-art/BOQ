@@ -695,7 +695,7 @@ export const AppPasscodeGate: React.FC<AppPasscodeGateProps> = ({
           <div className="text-sm sm:text-base font-bold text-emerald-300 tracking-wide">
             بسم الله الرحمن الرحيم
           </div>
-          <div className="mx-auto h-20 w-20 overflow-hidden rounded-2xl border border-amber-400/45 bg-[#0a311e] shadow-[0_0_28px_-6px_rgba(245,158,11,0.45)]">
+          <div className="mx-auto h-20 w-20 overflow-hidden rounded-2xl border border-amber-400/45 bg-[#052f25] shadow-[0_0_28px_-6px_rgba(245,158,11,0.45)]">
             <img
               src="./logo.png"
               alt="شعار تطبيق حصر الكميات BOQ"

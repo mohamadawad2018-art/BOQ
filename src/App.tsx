@@ -2158,7 +2158,7 @@ export default function App() {
                 <img
                   src="./logo.png"
                   alt="شعار BOQ"
-                  className="h-11 w-11 sm:h-12 sm:w-12 shrink-0 rounded-xl border border-amber-400/40 bg-[#0a311e] object-cover shadow-sm"
+                  className="h-11 w-11 sm:h-12 sm:w-12 shrink-0 rounded-xl border border-amber-400/40 bg-[#052f25] object-cover shadow-sm"
                 />
               </button>
 
