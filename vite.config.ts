@@ -70,6 +70,8 @@ export default defineConfig(() => {
         registerType: 'prompt',
         includeAssets: [
           'logo.png',
+          'favicon.ico',
+          'icon.svg',
           'survey-logo.png',
           'quick-measure-logo.png',
           'summary-logo.png',

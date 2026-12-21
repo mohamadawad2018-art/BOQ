@@ -669,7 +669,7 @@ if (fs.existsSync(androidIconsSrcDir)) {
   const bgXmlPath = path.join(valuesDir, 'ic_launcher_background.xml');
   fs.writeFileSync(
     bgXmlPath,
-    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#0A311E</color>\n</resources>\n`,
+    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#052F25</color>\n</resources>\n`,
     'utf8'
   );
 
@@ -683,7 +683,7 @@ if (fs.existsSync(androidIconsSrcDir)) {
 `;
   fs.writeFileSync(path.join(anydpiDir, 'ic_launcher.xml'), adaptiveIconXml, 'utf8');
   fs.writeFileSync(path.join(anydpiDir, 'ic_launcher_round.xml'), adaptiveIconXml, 'utf8');
-  console.log('Configured Android launcher icons (mipmap-* & adaptive #0A311E background).');
+  console.log('Configured Android launcher icons (mipmap-* & adaptive #052F25 background).');
 }
 
 // ---------------------------------------------------------------------------
