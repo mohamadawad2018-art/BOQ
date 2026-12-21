@@ -40,22 +40,13 @@ jobs:
             $pkg | Add-Member -MemberType NoteProperty -Name "build" -Value ([PSCustomObject]@{
               appId = "com.mohamadawad.boq"
               productName = "BOQ"
-              files = @("dist/**/*", "electron/**/*", "build/icon.ico", "build/icon.png")
-              directories = [PSCustomObject]@{ output = "release"; buildResources = "build" }
-              win = [PSCustomObject]@{
-                target = "nsis"
-                icon = "build/icon.ico"
-              }
+              files = @("dist/**/*", "electron/**/*")
+              directories = [PSCustomObject]@{ output = "release" }
+              win = [PSCustomObject]@{ target = "nsis" }
               nsis = [PSCustomObject]@{
                 oneClick = $false
                 allowToChangeInstallationDirectory = $true
                 deleteAppDataOnUninstall = $false
-                installerIcon = "build/icon.ico"
-                uninstallerIcon = "build/icon.ico"
-                installerHeaderIcon = "build/icon.ico"
-                createDesktopShortcut = $true
-                createStartMenuShortcut = $true
-                shortcutName = "BOQ"
               }
             }) -Force
           }
