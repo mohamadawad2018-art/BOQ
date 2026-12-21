@@ -134,7 +134,7 @@ export default defineConfig(() => {
           ignoreURLParametersMatching: [/.*/],
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,json,gz}'],
-          globIgnores: ['**/BOQ-Offline-App.html'],
+          globIgnores: ['**/BOQ-Offline-App.html', '**/assets/aistudio/**'],
           runtimeCaching: [],
         },
         devOptions: {
@@ -346,6 +346,10 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
+          }
+          const distAiStudioAssets = path.resolve(distDir, 'assets/aistudio');
+          if (fs.existsSync(distAiStudioAssets)) {
+            fs.rmSync(distAiStudioAssets, { recursive: true, force: true });
           }
         },
       },
