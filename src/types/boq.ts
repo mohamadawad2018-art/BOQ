@@ -1,4 +1,4 @@
-import type { MechanicsState } from './mechanics';
+import type { MechanicsState, SpaceMechanicsData } from './mechanics';
 import type { CadFloorPlan, FloorMatchInfo } from './cad';
 import type { ParametricFloorLayout } from './autoLayout';
 export type { CadFloorPlan, FloorMatchInfo } from './cad';
@@ -130,6 +130,9 @@ export interface FieldPhoto {
   sizeKb?: number;
 }
 
+export type RehabPriority = 'urgent' | 'medium' | 'low';
+export type RehabType = 'partial' | 'full';
+
 export interface PrefabSupplySelection {
   optionId: string;
   count: number;
@@ -219,10 +222,18 @@ export interface Space {
   extraPlaster: number;
   customItems: CustomItem[];
   photos?: FieldPhoto[];
+  /** General notes for the entire group of pre-rehab photos / current condition of this space. */
+  photosGeneralNotes?: string;
+  /** Optional rehabilitation priority level for technical inspection reports. */
+  rehabPriority?: RehabPriority | '';
+  /** Optional notes describing current defects observed during site inspection. */
+  defectNotes?: string;
   /** Optional saved baseline dimensions before CAD/manual editing for side-by-side quantity comparison. */
   preEditSnapshot?: SpaceDimensionSnapshot;
   /** Which quantity version is approved for BOQ totals ('after' by default, or 'before' to keep baseline). */
   approvedVersion?: SpaceApprovedVersion;
+  /** Optional integrated MEP (HVAC / VRF / Exhaust / Ventilation / Plumbing) calculator data saved offline inside the space. */
+  mechanics?: SpaceMechanicsData;
 }
 
 export type SpaceApprovedVersion = 'after' | 'before';
@@ -286,6 +297,8 @@ export interface Block {
   generalNotes: string;
   floors: Floor[];
   generalWorks: BlockGeneralWorks;
+  /** Optional building-level rehabilitation type override ('partial' | 'full'). */
+  rehabType?: RehabType;
   createdAt: string;
   updatedAt: string;
 }
@@ -353,6 +366,10 @@ export interface Project {
   photos?: FieldPhoto[];
   quickMeasureItems?: QuickMeasureItem[];
   quickMeasureBuildingName?: string;
+  /** Optional rehabilitation scope type ('partial' | 'full') shown in inspection reports. */
+  rehabType?: RehabType;
+  /** Optional names of inspection engineers shown on report cover and signature block. */
+  engineers?: string;
   updatedAt: string;
 }
 

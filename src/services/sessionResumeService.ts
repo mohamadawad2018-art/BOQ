@@ -9,6 +9,7 @@ export type ResumableMainTab =
   | 'pricing'
   | 'mechanics'
   | 'photos'
+  | 'reports'
   | 'registry'
   | 'passwords';
 
@@ -21,7 +22,7 @@ export type ResumableMechanicsSubTab =
   | 'pricing'
   | 'final';
 
-export type ResumableSpaceSection = 'finishes' | 'openings' | 'masonry' | 'extra';
+export type ResumableSpaceSection = 'finishes' | 'mechanics' | 'openings' | 'masonry' | 'extra';
 
 export interface BlockUiResumeState {
   activeFloorId?: string;
@@ -56,7 +57,7 @@ export interface SummaryUiResumeState {
 }
 
 export interface PricingUiResumeState {
-  subTab?: 'project' | 'registry' | 'history';
+  subTab?: 'project' | 'registry' | 'mechanics' | 'history';
   onlyActive?: boolean;
   search?: string;
   historySearch?: string;
@@ -98,6 +99,7 @@ const VALID_MAIN_TABS = new Set<ResumableMainTab>([
   'pricing',
   'mechanics',
   'photos',
+  'reports',
   'registry',
   'passwords',
 ]);

@@ -490,6 +490,18 @@ class StorageService {
                               sp.demolition && typeof sp.demolition === 'object'
                                 ? sp.demolition
                                 : createEmptyDemolition(),
+                            photosGeneralNotes:
+                              typeof sp.photosGeneralNotes === 'string'
+                                ? sp.photosGeneralNotes
+                                : '',
+                            rehabPriority:
+                              sp.rehabPriority === 'urgent' ||
+                              sp.rehabPriority === 'medium' ||
+                              sp.rehabPriority === 'low'
+                                ? sp.rehabPriority
+                                : '',
+                            defectNotes:
+                              typeof sp.defectNotes === 'string' ? sp.defectNotes : '',
                           }))
                         : [],
                     }))

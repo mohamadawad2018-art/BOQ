@@ -123,8 +123,8 @@ export async function deletePhotoData(id: string): Promise<void> {
 
 export async function compressImageFile(
   file: File,
-  maxDimension = 1280,
-  quality = 0.72
+  maxDimension = 1024,
+  quality = 0.7
 ): Promise<{ dataUrl: string; width: number; height: number; sizeKb: number }> {
   const objectUrl = URL.createObjectURL(file);
   try {
@@ -137,7 +137,7 @@ export async function compressImageFile(
 
     const naturalW = img.naturalWidth || img.width || 1024;
     const naturalH = img.naturalHeight || img.height || 768;
-    const scale = Math.min(1, maxDimension / Math.max(naturalW, naturalH));
+    const scale = Math.min(1, maxDimension / naturalW);
     const width = Math.max(1, Math.round(naturalW * scale));
     const height = Math.max(1, Math.round(naturalH * scale));
 

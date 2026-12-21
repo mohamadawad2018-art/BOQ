@@ -44,6 +44,15 @@ export interface PlumbingFixtureConfig {
   pprMeters: number;
 }
 
+export interface ExtraPlumbingFixtureConfig {
+  id: string;
+  label: string;
+  price: number;
+  drainDiameter: '4"' | '3"' | '2"' | 'none';
+  pvcMeters: number;
+  pprMeters: number;
+}
+
 export interface MechanicsConfig {
   // أ) أسعار المكيفات ($/قطعة): null = بلا سعر
   acPrices: Record<AcUnitType, Record<string, number | null>>;
@@ -69,6 +78,8 @@ export interface MechanicsConfig {
     sink: PlumbingFixtureConfig;
     shower: PlumbingFixtureConfig;
   };
+  /** تجهيزات صحية إضافية يضيفها المهندس من شاشة الأسعار (كرسي إفرنجي، شطاف، خلاط، مبولة، بانيو...) */
+  extraPlumbingFixtures?: ExtraPlumbingFixtureConfig[];
   plumbingPipePrices: {
     pvc4: number;
     pvc3: number;
@@ -77,6 +88,58 @@ export interface MechanicsConfig {
   };
   // ط) VRF $/م²
   vrfPricePerSqm: number;
+}
+
+// =========================================================================
+// PER-SPACE EMBEDDED MEP DATA (stored directly inside each Space offline)
+// =========================================================================
+
+export interface SpaceMechanicsPlumbingData {
+  enabled: boolean;
+  squatCount: number;
+  sinkCount: number;
+  showerCount: number;
+  /** Dynamic quantities keyed by ExtraPlumbingFixtureConfig.id */
+  extraCounts?: Record<string, number>;
+  manualPipeLengths?: boolean;
+  manualPvc4Meters?: number;
+  manualPvc3Meters?: number;
+  manualPvc2Meters?: number;
+  manualPprMeters?: number;
+}
+
+export interface SpaceMechanicsHvacData {
+  enabled: boolean;
+  /** Exclusive switch: 'ac' OR 'vrf' (never double-counted) */
+  mode: 'ac' | 'vrf';
+  placeType: MechanicsPlaceType;
+  manualTon: number | null;
+  manualType: AcUnitType | '';
+  manualUnitTon: number | null;
+}
+
+export interface SpaceMechanicsExhaustData {
+  enabled: boolean;
+  bathroomsCount: number;
+  manualFanId: string; // '' = auto (starting from Inline)
+}
+
+export interface SpaceMechanicsVentilationData {
+  enabled: boolean;
+  ach: number; // مرات تبديل الهواء (مرة/سا)
+  manualFanId: string; // '' = auto
+  withDuct: 'نعم' | 'لا';
+  diffuser15: number;
+  diffuser30: number;
+  diffuser45: number;
+  diffuser60: number;
+}
+
+export interface SpaceMechanicsData {
+  plumbing?: SpaceMechanicsPlumbingData;
+  hvac?: SpaceMechanicsHvacData;
+  exhaust?: SpaceMechanicsExhaustData;
+  ventilation?: SpaceMechanicsVentilationData;
 }
 
 // =========================================================================

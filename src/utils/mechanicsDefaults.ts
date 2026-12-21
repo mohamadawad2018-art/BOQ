@@ -329,6 +329,7 @@ export function createDefaultMechanicsConfig(): MechanicsConfig {
         pprMeters: 9,
       },
     },
+    extraPlumbingFixtures: [],
     plumbingPipePrices: {
       pvc4: 8,
       pvc3: 6,
@@ -424,6 +425,11 @@ export function normalizeMechanicsState(raw?: Partial<MechanicsState> | null): M
         sink: { ...defCfg.plumbingFixtures.sink, ...(rawCfg.plumbingFixtures?.sink || {}) },
         shower: { ...defCfg.plumbingFixtures.shower, ...(rawCfg.plumbingFixtures?.shower || {}) },
       },
+      extraPlumbingFixtures: Array.isArray(rawCfg.extraPlumbingFixtures)
+        ? rawCfg.extraPlumbingFixtures.filter(
+            (item) => item && typeof item.id === 'string' && typeof item.label === 'string'
+          )
+        : [],
       plumbingPipePrices: {
         ...defCfg.plumbingPipePrices,
         ...(rawCfg.plumbingPipePrices || {}),

@@ -60,6 +60,8 @@ interface BlockCardProps {
   onRequestDeleteBlock: () => void;
   onDeleteFloorToTrash: (floor: Floor) => void;
   onDeleteSpaceToTrash: (floorId: string, floorName: string, space: Space) => void;
+  mechanicsConfig?: import('../types/mechanics').MechanicsConfig;
+  onExportMechanicsExcel?: () => void;
 }
 
 interface FloorPresetOption {
@@ -158,6 +160,8 @@ export const BlockCard: React.FC<BlockCardProps> = ({
   onRequestDeleteBlock,
   onDeleteFloorToTrash,
   onDeleteSpaceToTrash,
+  mechanicsConfig,
+  onExportMechanicsExcel,
 }) => {
   const [initialUi] = useState(() => getBlockUiResume(block.id));
   const [activeFloorId, setActiveFloorId] = useState<string>(() => {
@@ -1032,6 +1036,8 @@ export const BlockCard: React.FC<BlockCardProps> = ({
                   onDelete={() =>
                     onDeleteSpaceToTrash(effectiveActiveFloor.id, effectiveActiveFloor.name, sp)
                   }
+                  mechanicsConfig={mechanicsConfig}
+                  onExportMechanicsExcel={onExportMechanicsExcel}
                 />
               ))}
 

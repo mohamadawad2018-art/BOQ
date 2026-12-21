@@ -1,6 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Camera,
+  ChevronDown,
+  ChevronUp,
   Download,
   ImagePlus,
   Loader2,
@@ -8,7 +11,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { FieldPhoto } from '../types/boq';
+import { FieldPhoto, RehabPriority } from '../types/boq';
 import {
   compressImageFile,
   deletePhotoData,
@@ -22,6 +25,20 @@ interface FieldPhotosSectionProps {
   onChange: (next: FieldPhoto[]) => void;
   entityLabel: string;
   compact?: boolean;
+  /** Optional custom heading title (e.g. "توثيق الوضع الراهن (صور الكشف)"). */
+  title?: string;
+  /** Optional collapsible accordion mode inside Space cards. */
+  collapsible?: boolean;
+  defaultCollapsed?: boolean;
+  /** General notes for the entire group of photos / current condition of the space. */
+  generalNotes?: string;
+  onChangeGeneralNotes?: (next: string) => void;
+  /** Optional rehabilitation priority level. */
+  rehabPriority?: RehabPriority | '';
+  onChangeRehabPriority?: (next: RehabPriority | '') => void;
+  /** Optional current defects notes field. */
+  defectNotes?: string;
+  onChangeDefectNotes?: (next: string) => void;
 }
 
 export const FieldPhotosSection: React.FC<FieldPhotosSectionProps> = ({
@@ -29,11 +46,21 @@ export const FieldPhotosSection: React.FC<FieldPhotosSectionProps> = ({
   onChange,
   entityLabel,
   compact = false,
+  title,
+  collapsible = false,
+  defaultCollapsed = false,
+  generalNotes,
+  onChangeGeneralNotes,
+  rehabPriority,
+  onChangeRehabPriority,
+  defectNotes,
+  onChangeDefectNotes,
 }) => {
   const [photoDataMap, setPhotoDataMap] = useState<Record<string, string>>({});
   const [processing, setProcessing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
+  const [collapsed, setCollapsed] = useState<boolean>(collapsible ? defaultCollapsed : false);
 
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
@@ -64,7 +91,7 @@ export const FieldPhotosSection: React.FC<FieldPhotosSectionProps> = ({
 
       for (const file of Array.from(files)) {
         if (!file.type.startsWith('image/')) continue;
-        const compressed = await compressImageFile(file, 1280, 0.72);
+        const compressed = await compressImageFile(file, 1024, 0.7);
         const id = createId('ph');
         await savePhotoData(id, compressed.dataUrl);
         newMapEntries[id] = compressed.dataUrl;
@@ -127,50 +154,157 @@ export const FieldPhotosSection: React.FC<FieldPhotosSectionProps> = ({
 
   const previewPhoto = previewId ? photos.find((p) => p.id === previewId) || null : null;
 
+  const priorityBadge =
+    rehabPriority === 'urgent'
+      ? { label: 'طارئ', cls: 'bg-rose-500/15 border-rose-500/40 text-rose-300' }
+      : rehabPriority === 'medium'
+      ? { label: 'متوسط', cls: 'bg-amber-500/15 border-amber-500/40 text-amber-300' }
+      : rehabPriority === 'low'
+      ? { label: 'منخفض / سليم', cls: 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' }
+      : null;
+
+  const headingText = title || `صور التوثيق الميداني — ${entityLabel}`;
+
   return (
     <div className="rounded-xl bg-[#0b0f19]/75 border border-slate-800 p-3.5 space-y-3">
       {/* Header & Capture Buttons */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div>
-          <h5 className="text-xs sm:text-sm font-semibold text-slate-200 flex items-center gap-1.5">
-            <Camera className="h-4 w-4 text-cyan-400" />
-            <span>
-              صور التوثيق الميداني — {entityLabel} ({photos.length})
+        {collapsible ? (
+          <button
+            type="button"
+            onClick={() => setCollapsed((prev) => !prev)}
+            className="flex flex-1 min-w-[200px] items-center justify-between gap-2 text-right group"
+            aria-expanded={!collapsed}
+          >
+            <div className="min-w-0">
+              <h5 className="text-xs sm:text-sm font-bold text-slate-200 group-hover:text-cyan-300 transition-colors flex flex-wrap items-center gap-2">
+                <Camera className="h-4 w-4 text-cyan-400 shrink-0" />
+                <span>
+                  {headingText} ({photos.length})
+                </span>
+                {priorityBadge && (
+                  <span
+                    className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${priorityBadge.cls}`}
+                  >
+                    {priorityBadge.label}
+                  </span>
+                )}
+              </h5>
+              {!compact && (
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  توثيق مرحلة ما قبل التأهيل فقط — تُضغط الصور (عرض 1024px · جودة 70% JPEG) وتُحفظ محلياً في IndexedDB
+                </p>
+              )}
+            </div>
+            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-700/80 bg-[#111827] text-slate-300">
+              {collapsed ? (
+                <ChevronDown className="h-4 w-4" />
+              ) : (
+                <ChevronUp className="h-4 w-4" />
+              )}
             </span>
-          </h5>
-          {!compact && (
-            <p className="text-[11px] text-slate-400 mt-0.5">
-              تُضغط الصور وتُحفظ محلياً داخل الجهاز مع بيانات المشروع وتُدرج في النسخ الاحتياطي JSON
-            </p>
+          </button>
+        ) : (
+          <div>
+            <h5 className="text-xs sm:text-sm font-semibold text-slate-200 flex items-center gap-1.5">
+              <Camera className="h-4 w-4 text-cyan-400" />
+              <span>
+                {headingText} ({photos.length})
+              </span>
+            </h5>
+            {!compact && (
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                تُضغط الصور (1024px · جودة 70% JPEG) وتُحفظ محلياً في IndexedDB مع بيانات المشروع
+              </p>
+            )}
+          </div>
+        )}
+
+        {!collapsed && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={processing}
+              onClick={() => cameraInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-60 text-xs font-bold text-white transition-colors whitespace-nowrap"
+            >
+              {processing ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Camera className="h-4 w-4" />
+              )}
+              <span>التقاط بالكاميرا</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={processing}
+              onClick={() => galleryInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-xl border border-slate-700 bg-[#111827] hover:border-cyan-500/50 hover:text-cyan-300 disabled:opacity-60 text-xs font-semibold text-slate-200 transition-colors whitespace-nowrap"
+            >
+              <ImagePlus className="h-4 w-4 text-emerald-400" />
+              <span>من المعرض</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {!collapsed && (
+      <div className="space-y-3">
+      {/* Optional Pre-Rehab Assessment Fields: Priority + Defect Notes */}
+      {(onChangeRehabPriority || onChangeDefectNotes) && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 pt-2 border-t border-slate-800/80">
+          {onChangeRehabPriority && (
+            <label className="block space-y-1">
+              <span className="text-[11px] font-semibold text-slate-300 flex items-center gap-1">
+                <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
+                أولوية التأهيل (اختياري)
+              </span>
+              <select
+                value={rehabPriority || ''}
+                onChange={(e) => onChangeRehabPriority(e.target.value as RehabPriority | '')}
+                className="w-full min-h-[40px] rounded-xl bg-[#111827] border border-slate-700/80 px-3 text-xs font-semibold text-slate-100 outline-none focus:border-cyan-400/70"
+              >
+                <option value="">غير محددة</option>
+                <option value="urgent">طارئ</option>
+                <option value="medium">متوسط</option>
+                <option value="low">منخفض أو سليم</option>
+              </select>
+            </label>
+          )}
+
+          {onChangeDefectNotes && (
+            <label className={`block space-y-1 ${onChangeRehabPriority ? 'md:col-span-2' : 'md:col-span-3'}`}>
+              <span className="text-[11px] font-semibold text-slate-300">
+                ملاحظات العيوب الراهنة (اختياري)
+              </span>
+              <input
+                type="text"
+                value={defectNotes || ''}
+                onChange={(e) => onChangeDefectNotes(e.target.value)}
+                placeholder="مثال: تشققات جدارية، رطوبة سقف، تهالك بلاط أو أبواب..."
+                className="w-full min-h-[40px] rounded-xl bg-[#111827] border border-slate-700/80 px-3 text-xs text-slate-100 placeholder:text-slate-500 outline-none focus:border-cyan-400/70"
+              />
+            </label>
           )}
         </div>
+      )}
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={processing}
-            onClick={() => cameraInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-60 text-xs font-bold text-white transition-colors whitespace-nowrap"
-          >
-            {processing ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Camera className="h-4 w-4" />
-            )}
-            <span>التقاط بالكاميرا</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={processing}
-            onClick={() => galleryInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-xl border border-slate-700 bg-[#111827] hover:border-cyan-500/50 hover:text-cyan-300 disabled:opacity-60 text-xs font-semibold text-slate-200 transition-colors whitespace-nowrap"
-          >
-            <ImagePlus className="h-4 w-4 text-emerald-400" />
-            <span>من المعرض</span>
-          </button>
-        </div>
-      </div>
+      {/* Optional General Notes Textarea for the entire Photo Group */}
+      {onChangeGeneralNotes && (
+        <label className="block space-y-1">
+          <span className="text-[11px] font-semibold text-slate-300">
+            ملاحظات عامة على الصور / الحالة الراهنة للفراغ
+          </span>
+          <textarea
+            rows={2}
+            value={generalNotes || ''}
+            onChange={(e) => onChangeGeneralNotes(e.target.value)}
+            placeholder="أضف ملخصاً عاماً عن الحالة الراهنة للفراغ وما تظهره صور الكشف..."
+            className="w-full rounded-xl bg-[#111827] border border-slate-700/80 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 outline-none focus:border-cyan-400/70 resize-y"
+          />
+        </label>
+      )}
 
       {/* Hidden File Inputs (Camera + Gallery) */}
       <input
@@ -276,19 +410,24 @@ export const FieldPhotosSection: React.FC<FieldPhotosSectionProps> = ({
                 </div>
 
                 {/* Caption Input */}
-                <div className="p-2.5 border-t border-slate-800/80">
+                <label className="block p-2.5 border-t border-slate-800/80 space-y-1">
+                  <span className="text-[10px] font-semibold text-slate-400">
+                    ملاحظة / وصف الصورة
+                  </span>
                   <input
                     type="text"
                     value={photo.caption}
                     onChange={(e) => handleCaptionChange(photo.id, e.target.value)}
-                    placeholder="وصف / ملاحظة هندسية للصورة..."
+                    placeholder="مثال: تشقق فوق النافذة / رطوبة بالزاوية..."
                     className="w-full min-h-[38px] rounded-lg bg-[#0b0f19] border border-slate-800 px-2.5 text-xs text-slate-100 placeholder:text-slate-600 focus:border-cyan-400/70 outline-none"
                   />
-                </div>
+                </label>
               </div>
             );
           })}
         </div>
+      )}
+      </div>
       )}
 
       {/* Full-Screen Lightbox Modal */}

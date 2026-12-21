@@ -3,6 +3,7 @@ import { Plus, RotateCcw, Trash2 } from 'lucide-react';
 import {
   AcSelectionTableRow,
   AcUnitType,
+  ExtraPlumbingFixtureConfig,
   FanSpec,
   MechanicsConfig,
   MechanicsPlaceType,
@@ -25,8 +26,8 @@ import {
 interface Props {
   config: MechanicsConfig;
   onChangeConfig: (next: MechanicsConfig) => void;
-  onExportExcel: () => void;
-  exportStatus: 'idle' | 'generating' | 'done';
+  onExportExcel?: () => void;
+  exportStatus?: 'idle' | 'generating' | 'done';
   exportError?: string | null;
 }
 
@@ -563,6 +564,184 @@ export const MechanicsPricingTab: React.FC<Props> = ({
               </tbody>
             </table>
           </div>
+
+          {/* ح-3) تجهيزات صحية إضافية تظهر تلقائياً داخل كل فراغ */}
+          <div className="border-t border-slate-800 px-4 py-3 space-y-3 bg-[#0d1320]/60">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h5 className="text-xs font-bold text-cyan-300">
+                  ح-3) تجهيزات صحية إضافية (تظهر تلقائياً داخل بطاقة كل فراغ)
+                </h5>
+                <p className="text-[10px] text-slate-400">
+                  أضف كرسي إفرنجي، شطاف، خلاط، مبولة، بانيو أو طقم إكسسوارات مع تحديد أطوال الأنابيب إن وجدت
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const nextExtra: ExtraPlumbingFixtureConfig = {
+                    id: createId('pfx'),
+                    label: 'تجهيز صحي إضافي',
+                    price: 50,
+                    drainDiameter: 'none',
+                    pvcMeters: 0,
+                    pprMeters: 0,
+                  };
+                  onChangeConfig({
+                    ...config,
+                    extraPlumbingFixtures: [...(config.extraPlumbingFixtures || []), nextExtra],
+                  });
+                }}
+                className="inline-flex items-center gap-1 min-h-[32px] rounded-xl bg-emerald-600 hover:bg-emerald-500 px-2.5 text-[11px] font-bold text-white"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>إضافة تجهيز</span>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { label: 'كرسي إفرنجي', price: 120, drainDiameter: '4"' as const, pvcMeters: 4, pprMeters: 4 },
+                  { label: 'شطاف', price: 18, drainDiameter: 'none' as const, pvcMeters: 0, pprMeters: 2 },
+                  { label: 'خلاط', price: 45, drainDiameter: 'none' as const, pvcMeters: 0, pprMeters: 0 },
+                  { label: 'مبولة', price: 95, drainDiameter: '2"' as const, pvcMeters: 2, pprMeters: 3 },
+                  { label: 'بانيو', price: 220, drainDiameter: '3"' as const, pvcMeters: 4, pprMeters: 9 },
+                  { label: 'طقم إكسسوارات', price: 35, drainDiameter: 'none' as const, pvcMeters: 0, pprMeters: 0 },
+                ] as const
+              ).map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => {
+                    const existing = config.extraPlumbingFixtures || [];
+                    if (existing.some((x) => x.label === preset.label)) return;
+                    onChangeConfig({
+                      ...config,
+                      extraPlumbingFixtures: [
+                        ...existing,
+                        { id: createId('pfx'), ...preset },
+                      ],
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-2.5 py-1 text-[11px] font-semibold text-slate-300 hover:border-cyan-500/50 hover:text-cyan-200 transition-colors"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>{preset.label}</span>
+                </button>
+              ))}
+            </div>
+
+            {(config.extraPlumbingFixtures || []).length > 0 && (
+              <div className="overflow-x-auto rounded-xl border border-slate-800">
+                <table className="w-full min-w-[560px] text-xs text-center border-collapse">
+                  <thead>
+                    <tr className="bg-[#0b0f19] border-b border-slate-800 text-slate-300">
+                      <th className="px-2.5 py-2 text-right">اسم التجهيز</th>
+                      <th className="px-2 py-2 w-24">السعر ($)</th>
+                      <th className="px-2 py-2 w-24">قطر الصرف</th>
+                      <th className="px-2 py-2 w-20">متر PVC</th>
+                      <th className="px-2 py-2 w-20">متر PPR</th>
+                      <th className="px-2 py-2 w-10">حذف</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(config.extraPlumbingFixtures || []).map((fx) => {
+                      const updateFx = (patch: Partial<ExtraPlumbingFixtureConfig>) => {
+                        onChangeConfig({
+                          ...config,
+                          extraPlumbingFixtures: (config.extraPlumbingFixtures || []).map((it) =>
+                            it.id === fx.id ? { ...it, ...patch } : it
+                          ),
+                        });
+                      };
+                      return (
+                        <tr key={fx.id} className="border-b border-slate-800/70">
+                          <td className="p-1.5">
+                            <input
+                              type="text"
+                              value={fx.label}
+                              onChange={(e) => updateFx({ label: e.target.value })}
+                              className={INPUT_CELL_CLASS}
+                            />
+                          </td>
+                          <td className="p-1.5">
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              value={fx.price}
+                              onChange={(e) =>
+                                updateFx({ price: Math.max(0, Number(e.target.value) || 0) })
+                              }
+                              className={INPUT_NUM_CLASS}
+                            />
+                          </td>
+                          <td className="p-1.5">
+                            <select
+                              value={fx.drainDiameter}
+                              onChange={(e) =>
+                                updateFx({
+                                  drainDiameter: e.target.value as ExtraPlumbingFixtureConfig['drainDiameter'],
+                                })
+                              }
+                              className={INPUT_CELL_CLASS}
+                            >
+                              <option value="none">بلا صرف</option>
+                              <option value='4"'>4&quot;</option>
+                              <option value='3"'>3&quot;</option>
+                              <option value='2"'>2&quot;</option>
+                            </select>
+                          </td>
+                          <td className="p-1.5">
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              value={fx.pvcMeters}
+                              onChange={(e) =>
+                                updateFx({ pvcMeters: Math.max(0, Number(e.target.value) || 0) })
+                              }
+                              className={INPUT_NUM_CLASS}
+                            />
+                          </td>
+                          <td className="p-1.5">
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              value={fx.pprMeters}
+                              onChange={(e) =>
+                                updateFx({ pprMeters: Math.max(0, Number(e.target.value) || 0) })
+                              }
+                              className={INPUT_NUM_CLASS}
+                            />
+                          </td>
+                          <td className="p-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onChangeConfig({
+                                  ...config,
+                                  extraPlumbingFixtures: (config.extraPlumbingFixtures || []).filter(
+                                    (it) => it.id !== fx.id
+                                  ),
+                                })
+                              }
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-800 bg-[#0b0f19] text-slate-400 hover:border-rose-500/40 hover:text-rose-400"
+                              aria-label="حذف التجهيز"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </section>
       </div>
 
@@ -785,11 +964,13 @@ export const MechanicsPricingTab: React.FC<Props> = ({
         ))}
       </section>
 
-      <MechanicsExportFooter
-        onExportExcel={onExportExcel}
-        exportStatus={exportStatus}
-        exportError={exportError}
-      />
+      {onExportExcel && (
+        <MechanicsExportFooter
+          onExportExcel={onExportExcel}
+          exportStatus={exportStatus ?? 'idle'}
+          exportError={exportError}
+        />
+      )}
     </div>
   );
 };

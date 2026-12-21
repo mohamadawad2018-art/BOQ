@@ -4,11 +4,13 @@ import {
   BookmarkCheck,
   Calculator,
   CheckCircle2,
+  FileSpreadsheet,
   History,
   Pin,
   RefreshCw,
   Search,
   Trash2,
+  Wrench,
 } from 'lucide-react';
 import { loadUiResumeState, updateUiResumeState } from '../services/sessionResumeService';
 import {
@@ -25,6 +27,9 @@ import {
   safeNum,
   STANDARD_BOQ_COLUMNS,
 } from '../utils/calculations';
+import { MechanicsConfig } from '../types/mechanics';
+import { createDefaultMechanicsConfig } from '../utils/mechanicsDefaults';
+import { MechanicsPricingTab } from './mechanics/MechanicsPricingTab';
 import { NumericInput } from './NumericInput';
 
 interface PricingViewProps {
@@ -51,11 +56,14 @@ interface PricingViewProps {
   onApplyMasterPricesToCurrentProject: () => void;
   onClearPriceHistory: () => void;
   onExportExcel: () => void;
+  mechanicsConfig?: MechanicsConfig;
+  onChangeMechanicsConfig?: (next: MechanicsConfig) => void;
+  onExportMechanicsExcel?: () => void;
 }
 
 const CURRENCIES = ['USD', 'SAR', 'AED', 'JOD', 'SYP', 'EGP', 'EUR'];
 
-type PricingTab = 'project' | 'registry' | 'history';
+type PricingTab = 'project' | 'registry' | 'mechanics' | 'history';
 
 interface TrackedPriceInputProps {
   value: number;
@@ -115,11 +123,16 @@ export const PricingView: React.FC<PricingViewProps> = ({
   onApplyMasterPricesToCurrentProject,
   onClearPriceHistory,
   onExportExcel,
+  mechanicsConfig,
+  onChangeMechanicsConfig,
+  onExportMechanicsExcel,
 }) => {
   const [initialPricingResume] = useState(() => loadUiResumeState().pricing || {});
   const [subTab, setSubTab] = useState<PricingTab>(() => {
     const saved = initialPricingResume.subTab;
-    return saved === 'registry' || saved === 'history' ? saved : 'project';
+    return saved === 'registry' || saved === 'mechanics' || saved === 'history'
+      ? saved
+      : 'project';
   });
   const [onlyActive, setOnlyActive] = useState(() => initialPricingResume.onlyActive ?? true);
   const [search, setSearch] = useState(() => initialPricingResume.search || '');
@@ -221,8 +234,8 @@ export const PricingView: React.FC<PricingViewProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Sub-navigation Switcher: Project Pricing | Master Price Registry | Price Change Log */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 rounded-2xl bg-[#111827] border border-slate-800/90 p-2">
+      {/* Sub-navigation Switcher: Project Pricing | Master Price Registry | Mechanics Pricing | Price Change Log */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 rounded-2xl bg-[#111827] border border-slate-800/90 p-2">
         <button
           type="button"
           onClick={() => setSubTab('project')}
@@ -247,6 +260,19 @@ export const PricingView: React.FC<PricingViewProps> = ({
         >
           <BookmarkCheck className="h-4 w-4" />
           <span>سجل الأسعار المثبّت (لكل المشاريع)</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSubTab('mechanics')}
+          className={`flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-xl text-xs sm:text-sm font-bold transition-colors ${
+            subTab === 'mechanics'
+              ? 'bg-sky-500/20 border border-sky-400/50 text-sky-300'
+              : 'text-slate-400 hover:text-slate-200 border border-transparent'
+          }`}
+        >
+          <Wrench className="h-4 w-4" />
+          <span>أسعار الميكانيك والصحية</span>
         </button>
 
         <button
@@ -746,6 +772,46 @@ export const PricingView: React.FC<PricingViewProps> = ({
               })}
             </div>
           )}
+        </div>
+      )}
+      {/* =================================================================== */}
+      {/* TAB 3: DEDICATED MECHANICS & PLUMBING PRICES                         */}
+      {/* =================================================================== */}
+      {subTab === 'mechanics' && (
+        <div className="space-y-4">
+          <div className="rounded-2xl bg-[#111827] border border-sky-500/35 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-sky-500/15 border border-sky-500/35 text-sky-300">
+                  <Wrench className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-slate-100">
+                    قائمة أسعار ومعاملات الميكانيك والصحية
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    قائمة مستقلة للتعديل على أسعار التكييف و VRF والمراوح والتهوية والدكت والأنابيب والتجهيزات الصحية (بما فيها الإضافية)، وتُحفظ أوفلاين وتنعكس مباشرة على حاسبة الفراغات وقسم الميكانيك.
+                  </p>
+                </div>
+              </div>
+
+              {onExportMechanicsExcel && (
+                <button
+                  type="button"
+                  onClick={onExportMechanicsExcel}
+                  className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 transition-colors whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="h-4 w-4" />
+                  <span>تصدير Excel الميكانيك والصحية</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <MechanicsPricingTab
+            config={mechanicsConfig || createDefaultMechanicsConfig()}
+            onChangeConfig={(next) => onChangeMechanicsConfig?.(next)}
+          />
         </div>
       )}
     </div>

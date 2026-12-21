@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { DraftingCompass, FileUp, FolderPlus, X } from 'lucide-react';
+import { DraftingCompass, FileText, FileUp, FolderPlus, X } from 'lucide-react';
 import type { ResumableMainTab } from '../services/sessionResumeService';
 
 interface HomeLauncherViewProps {
@@ -132,6 +132,15 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
       accent: 'cyan',
       imageSrc: './photos-logo.png',
       onClick: () => onSelectTab('photos'),
+    },
+    {
+      id: 'reports',
+      title: 'تقارير المشاريع',
+      description:
+        'معاينة وتصدير تقارير الكشف والتقييم الفني للإدارة بصيغة Word .docx و PDF مع الصور الموثّقة والمشاركة.',
+      accent: 'cyan',
+      icon: FileText,
+      onClick: () => onSelectTab('reports'),
     },
     {
       id: 'registry',

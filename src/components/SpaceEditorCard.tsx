@@ -79,6 +79,10 @@ import { CustomItemsSection } from './CustomItemsSection';
 import { FieldPhotosSection } from './FieldPhotosSection';
 import { NumericInput } from './NumericInput';
 import { SidesSumHelper } from './SidesSumHelper';
+import { SpaceMechanicsPanel } from './SpaceMechanicsPanel';
+import { createDefaultMechanicsConfig } from '../utils/mechanicsDefaults';
+import { calculateSpaceMechanics } from '../utils/spaceMechanics';
+import type { MechanicsConfig } from '../types/mechanics';
 
 interface SpaceEditorCardProps {
   space: Space;
@@ -93,6 +97,8 @@ interface SpaceEditorCardProps {
   onChange: (updated: Space) => void;
   onDuplicate: () => void;
   onDelete: () => void;
+  mechanicsConfig?: MechanicsConfig;
+  onExportMechanicsExcel?: () => void;
 }
 
 const SPACE_TYPE_LIST: SpaceType[] = [
@@ -129,13 +135,15 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
   onChange,
   onDuplicate,
   onDelete,
+  mechanicsConfig,
+  onExportMechanicsExcel,
 }) => {
   const [initialUi] = useState(() => getSpaceUiResume(space.id));
   const [expanded, setExpanded] = useState(() =>
     initialUi.expanded !== undefined ? initialUi.expanded : defaultExpanded
   );
   const [activeSection, setActiveSection] = useState<
-    'finishes' | 'openings' | 'masonry' | 'extra'
+    'finishes' | 'mechanics' | 'openings' | 'masonry' | 'extra'
   >(() => initialUi.activeSection || 'finishes');
   const [sinkManuallyShown, setSinkManuallyShown] = useState(() =>
     initialUi.sinkManuallyShown !== undefined
@@ -237,6 +245,13 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
 
   const calc = calculateSpace(space);
   const mult = calc.multiplier;
+  const effectiveMechanicsConfig = mechanicsConfig || createDefaultMechanicsConfig();
+  const mepSummary = calculateSpaceMechanics(
+    space,
+    calc.singleFloorArea,
+    safeNum(space.height) > 0 ? safeNum(space.height) : 3,
+    effectiveMechanicsConfig
+  );
   const prefabSelections = getSpacePrefabSelections(space);
   const legacyTransportCost = safeNum(space.prefabTransportCost);
   const totalPerUnitTransportSingle = prefabSelections.reduce(
@@ -3053,7 +3068,7 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
           )}
 
           {/* Quick Inner Section Tabs (Fast Mobile Navigation — 1 tap to any section) */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 rounded-xl bg-[#0b0f19] border border-slate-800 p-1">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 rounded-xl bg-[#0b0f19] border border-slate-800 p-1">
             <button
               type="button"
               onClick={() => setActiveSection('finishes')}
@@ -3064,6 +3079,17 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
               }`}
             >
               التشطيبات والأسقف
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSection('mechanics')}
+              className={`min-h-[40px] px-2.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+                activeSection === 'mechanics'
+                  ? 'bg-cyan-500/20 text-cyan-300'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              الميكانيك والصحية{mepSummary.enabledSystemsCount > 0 ? ` (${mepSummary.enabledSystemsCount})` : ''}
             </button>
             <button
               type="button"
@@ -3496,6 +3522,19 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                 </button>
               )}
             </div>
+          )}
+
+          {/* SECTION 1.5: Mechanics & Plumbing (HVAC / VRF / Exhaust / Ventilation / Plumbing) */}
+          {activeSection === 'mechanics' && (
+            <SpaceMechanicsPanel
+              space={space}
+              singleFloorArea={calc.singleFloorArea}
+              singleHeight={safeNum(space.height) > 0 ? safeNum(space.height) : 3}
+              config={effectiveMechanicsConfig}
+              currency={currency}
+              onChangeSpace={onChange}
+              onExportMechanicsExcel={onExportMechanicsExcel}
+            />
           )}
 
           {/* SECTION 2: Openings — Doors & Windows */}
@@ -4696,12 +4735,6 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                 multiplier={mult}
               />
 
-              <FieldPhotosSection
-                photos={space.photos || []}
-                onChange={(nextPhotos) => update({ photos: nextPhotos })}
-                entityLabel={space.name.trim() || 'الفراغ'}
-              />
-
               {activeSummaryItems.length > 0 && (
                 <div className="pt-3 border-t border-slate-800/80">
                   <div className="text-xs font-medium text-slate-400 mb-2">
@@ -4724,6 +4757,27 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
               )}
             </div>
           )}
+
+          {/* Collapsible Pre-Rehab Photo Documentation Section (Always accessible inside the space card) */}
+          <FieldPhotosSection
+            photos={space.photos || []}
+            onChange={(nextPhotos) => update({ photos: nextPhotos })}
+            entityLabel={space.name.trim() || 'الفراغ'}
+            title="توثيق الوضع الراهن (صور الكشف)"
+            collapsible
+            defaultCollapsed={
+              (space.photos?.length || 0) === 0 &&
+              !(space.photosGeneralNotes || '').trim() &&
+              !(space.defectNotes || '').trim() &&
+              !space.rehabPriority
+            }
+            generalNotes={space.photosGeneralNotes || ''}
+            onChangeGeneralNotes={(next) => update({ photosGeneralNotes: next })}
+            rehabPriority={space.rehabPriority || ''}
+            onChangeRehabPriority={(next) => update({ rehabPriority: next })}
+            defectNotes={space.defectNotes || ''}
+            onChangeDefectNotes={(next) => update({ defectNotes: next })}
+          />
 
           {/* Quick Bottom Bar inside Space Card: Active Count + 1-Tap Fold */}
           <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between gap-2">

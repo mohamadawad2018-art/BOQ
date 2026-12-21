@@ -334,4 +334,33 @@
     background-color: #ffffff !important;
     border-color: #cbd5e1 !important;
   }
+  .print-hide {
+    display: none !important;
+  }
+  .report-preview-backdrop {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    backdrop-filter: none !important;
+  }
+  .report-print-scroll {
+    overflow: visible !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+  .technical-report-print-root {
+    max-width: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+  }
+  .report-page-break {
+    page-break-before: always !important;
+    break-before: page !important;
+  }
+  .report-space-card,
+  figure {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
 }

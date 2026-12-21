@@ -4,9 +4,11 @@ import {
   Copy,
   Download,
   Edit3,
+  FileText,
   FileUp,
   FolderOpen,
   MoreVertical,
+  Printer,
   RotateCcw,
   Search,
   Share2,
@@ -34,6 +36,7 @@ interface ProjectsRegistryViewProps {
   onCloneProject: (project: Project) => void;
   onDeleteProject: (project: Project) => void;
   onOpenResetModal: () => void;
+  onOpenReportModal?: (project: Project, intent: 'docx' | 'pdf' | 'share') => void;
 }
 
 type StatusFilter = 'all' | 'active' | 'archived';
@@ -50,6 +53,7 @@ export const ProjectsRegistryView: React.FC<ProjectsRegistryViewProps> = ({
   onCloneProject,
   onDeleteProject,
   onOpenResetModal,
+  onOpenReportModal,
 }) => {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<StatusFilter>('all');
@@ -363,6 +367,48 @@ export const ProjectsRegistryView: React.FC<ProjectsRegistryViewProps> = ({
                               <img src="./excel-logo.png" alt="تصدير Excel" className="h-4 w-4 shrink-0 object-contain" />
                               <span>تصدير ملف Excel</span>
                             </button>
+
+                            {onOpenReportModal && (
+                              <>
+                                <div className="my-1 border-t border-slate-800/80" />
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    onOpenReportModal(project, 'docx');
+                                  }}
+                                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/12 transition-colors whitespace-nowrap"
+                                >
+                                  <FileText className="h-4 w-4 shrink-0 text-sky-400" />
+                                  <span>تصدير تقرير Word .docx</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    onOpenReportModal(project, 'pdf');
+                                  }}
+                                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/12 transition-colors whitespace-nowrap"
+                                >
+                                  <Printer className="h-4 w-4 shrink-0 text-emerald-400" />
+                                  <span>تصدير تقرير PDF</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    onOpenReportModal(project, 'share');
+                                  }}
+                                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/12 transition-colors whitespace-nowrap"
+                                >
+                                  <Share2 className="h-4 w-4 shrink-0 text-amber-400" />
+                                  <span>مشاركة التقرير واتساب/تليغرام</span>
+                                </button>
+                              </>
+                            )}
 
                             <button
                               type="button"

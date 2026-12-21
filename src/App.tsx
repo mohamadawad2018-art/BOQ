@@ -13,6 +13,7 @@ import {
   DraftingCompass,
   Edit3,
   FileCode2,
+  FileText,
   FileUp,
   HelpCircle,
   Home,
@@ -60,7 +61,18 @@ import { QuickMeasureBar } from './components/QuickMeasureBar';
 import { ResetProjectModal } from './components/ResetProjectModal';
 import { ScientificCalculatorModal } from './components/ScientificCalculatorModal';
 import { TrashDrawer } from './components/TrashDrawer';
+import { ProjectReportsView } from './components/ProjectReportsView';
+import { ReportScopeModal, type ReportModalIntent } from './components/ReportScopeModal';
+import { TechnicalReportPreviewModal } from './components/TechnicalReportPreviewModal';
 import { exportBlockToExcel, exportProjectToExcel } from './services/excelExportService';
+import { exportSpaceMechanicsToExcel } from './services/spaceMechanicsExcelService';
+import {
+  buildTechnicalReportData,
+  exportTechnicalReportDocx,
+  shareTechnicalReportViaNativeOrLink,
+  type TechnicalReportData,
+} from './services/technicalReportEngine';
+import { exportTechnicalReportPdf } from './services/technicalReportPdfService';
 import {
   APP_OFFLINE_VERSION,
   type AppAccessState,
@@ -139,6 +151,7 @@ type ActiveTab =
   | 'pricing'
   | 'mechanics'
   | 'photos'
+  | 'reports'
   | 'registry'
   | 'passwords';
 
@@ -154,6 +167,17 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>(() => initialUiResume.activeTab || 'home');
   const [trashOpen, setTrashOpen] = useState(false);
   const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [reportScopeModal, setReportScopeModal] = useState<{
+    open: boolean;
+    project: Project | null;
+    intent: ReportModalIntent;
+  }>({ open: false, project: null, intent: 'docx' });
+  const [previewReportState, setPreviewReportState] = useState<{
+    report: TechnicalReportData | null;
+    autoPrint: boolean;
+  }>({ report: null, autoPrint: false });
+  const [exportingDocx, setExportingDocx] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [projectInfoExpanded, setProjectInfoExpanded] = useState(() => {
     if (typeof initialUiResume.projectInfoExpanded === 'boolean') {
       return initialUiResume.projectInfoExpanded;
@@ -243,6 +267,14 @@ export default function App() {
     if (projectImportModal.open) {
       pendingImportPhotosRef.current = undefined;
       setProjectImportModal({ open: false, project: null, existingProject: null, error: null });
+      return true;
+    }
+    if (previewReportState.report) {
+      setPreviewReportState({ report: null, autoPrint: false });
+      return true;
+    }
+    if (reportScopeModal.open) {
+      setReportScopeModal({ open: false, project: null, intent: 'docx' });
       return true;
     }
     if (mobileDownloadPayload) {
@@ -1620,6 +1652,110 @@ export default function App() {
     }
   };
 
+  const handleExportSpaceMechanicsExcel = async () => {
+    try {
+      const cfg = normalizeMechanicsState(workspace.mechanics).config;
+      const res = await exportSpaceMechanicsToExcel(
+        activeProject,
+        cfg,
+        accessState.ownerSignature
+      );
+      showToast(
+        res.savedToDownloads
+          ? `تم حفظ ملف Excel الميكانيك والصحية في التنزيلات (Downloads/BOQ): "${activeProject.name || 'BOQ'}"`
+          : res.needsManualSheet
+          ? `ملف Excel الميكانيك والصحية جاهز للحفظ أو المشاركة: "${activeProject.name || 'BOQ'}"`
+          : `تم تصدير ملف Excel الميكانيك والصحية للمشروع "${activeProject.name || 'BOQ'}"`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? err.message
+          : 'تعذر تصدير ملف Excel الميكانيك والصحية'
+      );
+    }
+  };
+
+  const handleExportReportDocx = async (report: TechnicalReportData) => {
+    setExportingDocx(true);
+    try {
+      const res = await exportTechnicalReportDocx(report);
+      showToast(
+        res.savedToDownloads
+          ? `تم حفظ تقرير Word في التنزيلات: "${report.suggestedBaseFilename}.docx"`
+          : res.needsManualSheet
+          ? `تقرير Word جاهز للحفظ أو المشاركة: "${report.buildingLabel}"`
+          : `تم تصدير تقرير Word (.docx): "${report.buildingLabel}"`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'تعذر تصدير تقرير Word (.docx)'
+      );
+    } finally {
+      setExportingDocx(false);
+    }
+  };
+
+  const handleExportReportPdf = async (report: TechnicalReportData) => {
+    setExportingPdf(true);
+    showToast(`جاري تجهيز ملف PDF للتقرير "${report.buildingLabel}"...`);
+    try {
+      const res = await exportTechnicalReportPdf(report);
+      showToast(
+        res.savedToDownloads
+          ? `تم حفظ تقرير PDF في التنزيلات: "${report.suggestedBaseFilename}.pdf"`
+          : res.needsManualSheet
+          ? `تقرير PDF جاهز للحفظ أو المشاركة: "${report.buildingLabel}"`
+          : `تم تصدير تقرير PDF: "${report.buildingLabel}"`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'تعذر تصدير تقرير PDF'
+      );
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const handleShareTechnicalReport = async (
+    report: TechnicalReportData,
+    channel: 'native' | 'whatsapp' | 'telegram' | 'copy'
+  ) => {
+    try {
+      const res = await shareTechnicalReportViaNativeOrLink(report, channel);
+      showToast(res.message);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'تعذرت مشاركة التقرير'
+      );
+    }
+  };
+
+  const handleUpdateProjectReportMeta = (
+    projectId: string,
+    patch: { rehabType?: 'partial' | 'full'; engineers?: string }
+  ) => {
+    handleUpdateProjectById(projectId, (p) => ({
+      ...p,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    }));
+  };
+
+  const handleUpdateBlockRehabType = (
+    projectId: string,
+    blockId: string,
+    rehabType: 'partial' | 'full'
+  ) => {
+    handleUpdateProjectById(projectId, (p) => ({
+      ...p,
+      blocks: p.blocks.map((b) =>
+        b.id === blockId ? { ...b, rehabType, updatedAt: new Date().toISOString() } : b
+      ),
+      updatedAt: new Date().toISOString(),
+    }));
+  };
+
   // =========================================================================
   // MASTER PRICE REGISTRY & PRICE CHANGE AUDIT HISTORY
   // =========================================================================
@@ -2362,6 +2498,18 @@ export default function App() {
           </button>
           <button
             type="button"
+            onClick={() => navigateToTab('reports')}
+            className={`inline-flex items-center gap-1.5 py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+              activeTab === 'reports'
+                ? 'border-cyan-400 text-cyan-300 font-bold'
+                : 'border-transparent text-slate-400 hover:text-slate-100'
+            }`}
+          >
+            <FileText className="h-4 w-4 text-cyan-400" />
+            <span>تقارير المشاريع</span>
+          </button>
+          <button
+            type="button"
             onClick={() => navigateToTab('registry')}
             className={`inline-flex items-center gap-1.5 py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
               activeTab === 'registry'
@@ -2808,7 +2956,9 @@ export default function App() {
                     projectName={activeProject.name}
                     unitPrices={effectiveUnitPrices}
                     currency={activeProject.currency || priceRegistry.currency || 'USD'}
+                    mechanicsConfig={normalizeMechanicsState(workspace.mechanics).config}
                     onExportBlockExcel={handleExportBlockExcel}
+                    onExportMechanicsExcel={() => void handleExportSpaceMechanicsExcel()}
                     onChange={handleUpdateBlock}
                     onFinishAndAddNew={() => handleFinishAndAddNewBlock(block.id)}
                     onCloseOnly={() => handleCloseBlockOnly(block.id)}
@@ -2911,6 +3061,17 @@ export default function App() {
             onApplyMasterPricesToCurrentProject={handleApplyMasterPricesToCurrentProject}
             onClearPriceHistory={handleClearPriceHistory}
             onExportExcel={() => handleExportProjectExcel(activeProject)}
+            mechanicsConfig={normalizeMechanicsState(workspace.mechanics).config}
+            onChangeMechanicsConfig={(nextConfig) =>
+              setWorkspace((prev) => ({
+                ...prev,
+                mechanics: {
+                  ...normalizeMechanicsState(prev.mechanics),
+                  config: nextConfig,
+                },
+              }))
+            }
+            onExportMechanicsExcel={() => void handleExportSpaceMechanicsExcel()}
           />
         )}
 
@@ -2935,6 +3096,26 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'reports' && (
+          <ProjectReportsView
+            projects={workspace.projects}
+            activeProjectId={activeProject.id}
+            priceRegistry={priceRegistry}
+            mechanicsConfig={normalizeMechanicsState(workspace.mechanics).config}
+            ownerSignature={accessState.ownerSignature}
+            onPreviewReport={(report, autoPrint = false) =>
+              setPreviewReportState({ report, autoPrint })
+            }
+            onExportDocx={(report) => void handleExportReportDocx(report)}
+            onExportPdf={(report) => void handleExportReportPdf(report)}
+            exportingPdf={exportingPdf}
+            onShareReport={(report, channel) =>
+              void handleShareTechnicalReport(report, channel)
+            }
+            onUpdateBlockRehabType={handleUpdateBlockRehabType}
+          />
+        )}
+
         {activeTab === 'registry' && (
           <ProjectsRegistryView
             projects={workspace.projects}
@@ -2948,6 +3129,9 @@ export default function App() {
             onCloneProject={handleCloneProjectFromRegistry}
             onDeleteProject={handleRequestDeleteProject}
             onOpenResetModal={() => setResetModalOpen(true)}
+            onOpenReportModal={(proj, intent) =>
+              setReportScopeModal({ open: true, project: proj, intent })
+            }
           />
         )}
 
@@ -3182,6 +3366,63 @@ export default function App() {
         open={calculatorOpen}
         onClose={() => setCalculatorOpen(false)}
         onNotify={showToast}
+      />
+
+      {/* Technical Inspection Report Scope Picker (Project / Block / Floor) */}
+      <ReportScopeModal
+        open={reportScopeModal.open}
+        project={reportScopeModal.project}
+        intent={reportScopeModal.intent}
+        onClose={() => setReportScopeModal({ open: false, project: null, intent: 'docx' })}
+        onUpdateProjectMeta={handleUpdateProjectReportMeta}
+        onConfirm={({ scope, rehabType, engineers, channel }) => {
+          const targetProject = reportScopeModal.project;
+          const intent = reportScopeModal.intent;
+          setReportScopeModal({ open: false, project: null, intent: 'docx' });
+          if (!targetProject) return;
+          const report = buildTechnicalReportData({
+            project: targetProject,
+            scope,
+            priceRegistry,
+            mechanicsConfig: normalizeMechanicsState(workspace.mechanics).config,
+            ownerSignature: accessState.ownerSignature,
+            rehabTypeOverride: rehabType,
+            engineersOverride: engineers,
+          });
+          if (intent === 'docx') {
+            void handleExportReportDocx(report);
+          } else if (intent === 'pdf') {
+            void handleExportReportPdf(report);
+          } else if (intent === 'share') {
+            void handleShareTechnicalReport(report, channel || 'native');
+          } else {
+            setPreviewReportState({ report, autoPrint: false });
+          }
+        }}
+      />
+
+      {/* Print-ready RTL A4 Technical Report Preview & PDF Export */}
+      <TechnicalReportPreviewModal
+        report={previewReportState.report}
+        autoPrint={previewReportState.autoPrint}
+        exportingDocx={exportingDocx}
+        exportingPdf={exportingPdf}
+        onClose={() => setPreviewReportState({ report: null, autoPrint: false })}
+        onExportDocx={() => {
+          if (previewReportState.report) {
+            void handleExportReportDocx(previewReportState.report);
+          }
+        }}
+        onExportPdf={() => {
+          if (previewReportState.report) {
+            void handleExportReportPdf(previewReportState.report);
+          }
+        }}
+        onShareChannel={(channel) => {
+          if (previewReportState.report) {
+            void handleShareTechnicalReport(previewReportState.report, channel);
+          }
+        }}
       />
 
       {/* Project Import Confirmation / Error Modal */}
