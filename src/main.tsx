@@ -51,7 +51,23 @@ const isHttpProtocol =
   (window.location.protocol === 'http:' || window.location.protocol === 'https:');
 
 // Register offline-only Service Worker in production over HTTP(S); skip for DEV preview and file:// builds
-if (isHttpProtocol && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+// Native APK: files ship inside the app, so remove any old Service Worker and its cached files
+const isNativeApp =
+  typeof window !== 'undefined' &&
+  (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.() === true;
+
+if (isNativeApp && 'serviceWorker' in navigator) {
+  navigator.serviceWorker
+    .getRegistrations()
+    .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+    .catch(() => {});
+  if ('caches' in window) {
+    caches
+      .keys()
+      .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+      .catch(() => {});
+  }
+} else if (isHttpProtocol && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
   if (import.meta.env.DEV) {
     // Silently remove any leftover dev-sw.js from earlier sessions so it never intercepts or reloads mid-draw
     navigator.serviceWorker
