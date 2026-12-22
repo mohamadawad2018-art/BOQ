@@ -67,7 +67,7 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'prompt',
+        registerType: 'autoUpdate',
         includeAssets: [
           'logo.png',
           'survey-logo.png',
@@ -126,8 +126,8 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          skipWaiting: false,
-          clientsClaim: false,
+          skipWaiting: true,
+          clientsClaim: true,
           cleanupOutdatedCaches: true,
           navigateFallback: 'index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/BOQ-Offline-App\.html/],

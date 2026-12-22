@@ -24,6 +24,7 @@ import {
   MoreVertical,
   Palette,
   Plus,
+  RefreshCw,
   RotateCcw,
   Settings2,
   Share2,
@@ -32,6 +33,7 @@ import {
   Table2,
   Upload,
   UserCog,
+  Wrench,
   X,
 } from 'lucide-react';
 import { BlockCard } from './components/BlockCard';
@@ -178,6 +180,13 @@ export default function App() {
   }>({ report: null, autoPrint: false });
   const [exportingDocx, setExportingDocx] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [swUpdateAvailable, setSwUpdateAvailable] = useState(false);
+
+  useEffect(() => {
+    const onSwUpdate = () => setSwUpdateAvailable(true);
+    window.addEventListener('boq-sw-update-available', onSwUpdate);
+    return () => window.removeEventListener('boq-sw-update-available', onSwUpdate);
+  }, []);
   const [projectInfoExpanded, setProjectInfoExpanded] = useState(() => {
     if (typeof initialUiResume.projectInfoExpanded === 'boolean') {
       return initialUiResume.projectInfoExpanded;
@@ -2383,7 +2392,65 @@ export default function App() {
                       <span>توريد / استيراد ملف مشروع</span>
                     </button>
 
-                    {/* 3b. الحاسبة */}
+                    {/* 3b. تنقل سريع للموبايل: التقارير والميكانيك والأسعار */}
+                    <div className="my-1 border-t border-slate-800" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setHeaderMenuOpen(false);
+                        setThemesMenuOpen(false);
+                        navigateToTab('reports');
+                      }}
+                      className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-bold transition-colors ${
+                        activeTab === 'reports'
+                          ? 'bg-cyan-500/20 text-cyan-200'
+                          : 'text-cyan-300 hover:bg-cyan-500/15'
+                      }`}
+                    >
+                      <FileText className="h-4 w-4 text-cyan-400" />
+                      <span>تقارير المشاريع (Word / PDF)</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setHeaderMenuOpen(false);
+                        setThemesMenuOpen(false);
+                        navigateToTab('mechanics');
+                      }}
+                      className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-bold transition-colors ${
+                        activeTab === 'mechanics'
+                          ? 'bg-emerald-500/20 text-emerald-200'
+                          : 'text-emerald-300 hover:bg-emerald-500/15'
+                      }`}
+                    >
+                      <Wrench className="h-4 w-4 text-emerald-400" />
+                      <span>قسم الميكانيك والصحية</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setHeaderMenuOpen(false);
+                        setThemesMenuOpen(false);
+                        navigateToTab('pricing');
+                      }}
+                      className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-bold transition-colors ${
+                        activeTab === 'pricing'
+                          ? 'bg-amber-500/20 text-amber-200'
+                          : 'text-amber-300 hover:bg-amber-500/15'
+                      }`}
+                    >
+                      <img
+                        src="./pricing-logo.png"
+                        alt="الأسعار الإفرادية"
+                        className="h-4 w-4 object-contain"
+                      />
+                      <span>الأسعار الإفرادية والميكانيك</span>
+                    </button>
+
+                    {/* 3c. الحاسبة */}
                     <button
                       type="button"
                       role="menuitem"
@@ -2627,6 +2694,26 @@ export default function App() {
 
         {/* Mobile Offline-First PWA Install Prompt Banner (hidden automatically when installed or drawing) */}
         {activeTab !== 'cad' && <MobileOfflineInstallBanner />}
+
+        {/* Instant 1-tap PWA update banner so mobile devices never stay stuck on an old cached version */}
+        {swUpdateAvailable && activeTab !== 'cad' && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-emerald-400/50 bg-emerald-500/15 px-4 py-3 text-xs sm:text-sm text-emerald-100 shadow-lg">
+            <div className="flex items-center gap-2 font-bold">
+              <RefreshCw className="h-4 w-4 shrink-0 text-emerald-300" />
+              <span>يتوفر تحديث جديد للتطبيق (v{APP_OFFLINE_VERSION}) يشمل جميع الميزات الجديدة</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                window.dispatchEvent(new CustomEvent('boq-apply-sw-update'));
+                window.setTimeout(() => window.location.reload(), 600);
+              }}
+              className="min-h-[38px] rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 text-xs font-bold text-white transition-colors whitespace-nowrap"
+            >
+              تحديث الآن
+            </button>
+          </div>
+        )}
 
         {/* Compact Mobile-First Project & Create New Project Bar (shown right after entering Field Survey or Quick Measure) */}
         {(activeTab === 'survey' || activeTab === 'quick_measure') && (
@@ -3210,6 +3297,19 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => navigateToTab('reports')}
+              className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-0.5 transition-colors ${
+                activeTab === 'reports'
+                  ? 'bg-cyan-500/15 text-cyan-300'
+                  : 'text-slate-300'
+              }`}
+            >
+              <FileText className="h-5 w-5" />
+              <span className="text-[9.5px] font-bold truncate max-w-full">التقارير</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => navigateToTab('registry')}
               className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-0.5 transition-colors ${
                 activeTab === 'registry'
@@ -3243,23 +3343,6 @@ export default function App() {
                 className="h-5 w-5 object-contain"
               />
               <span className="text-[9.5px] font-semibold truncate max-w-full">الكميات</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setCalculatorOpen((v) => !v)}
-              className={`flex flex-col items-center justify-center gap-0.5 h-14 rounded-xl px-0.5 transition-colors ${
-                calculatorOpen
-                  ? 'bg-emerald-500/15 text-emerald-300'
-                  : 'text-slate-400'
-              }`}
-            >
-              <img
-                src="./calculator-logo.png"
-                alt="الآلة الحاسبة"
-                className="h-5 w-5 object-contain"
-              />
-              <span className="text-[9.5px] font-semibold truncate max-w-full">الآلة</span>
             </button>
           </div>
         </nav>

@@ -3072,7 +3072,7 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
             <button
               type="button"
               onClick={() => setActiveSection('finishes')}
-              className={`min-h-[40px] px-2.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+              className={`min-h-[42px] px-2 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold leading-tight text-center transition-colors ${
                 activeSection === 'finishes'
                   ? 'bg-emerald-500/20 text-emerald-300'
                   : 'text-slate-400 hover:text-slate-200'
@@ -3083,7 +3083,7 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
             <button
               type="button"
               onClick={() => setActiveSection('mechanics')}
-              className={`min-h-[40px] px-2.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+              className={`min-h-[42px] px-2 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold leading-tight text-center transition-colors ${
                 activeSection === 'mechanics'
                   ? 'bg-cyan-500/20 text-cyan-300'
                   : 'text-slate-400 hover:text-slate-200'
@@ -3094,7 +3094,7 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
             <button
               type="button"
               onClick={() => setActiveSection('openings')}
-              className={`min-h-[40px] px-2.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+              className={`min-h-[42px] px-2 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold leading-tight text-center transition-colors ${
                 activeSection === 'openings'
                   ? 'bg-cyan-500/20 text-cyan-300'
                   : 'text-slate-400 hover:text-slate-200'
@@ -3105,7 +3105,7 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
             <button
               type="button"
               onClick={() => setActiveSection('masonry')}
-              className={`min-h-[40px] px-2.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+              className={`min-h-[42px] px-2 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold leading-tight text-center transition-colors ${
                 activeSection === 'masonry'
                   ? 'bg-emerald-500/20 text-emerald-300'
                   : 'text-slate-400 hover:text-slate-200'
@@ -3116,7 +3116,7 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
             <button
               type="button"
               onClick={() => setActiveSection('extra')}
-              className={`min-h-[40px] px-2.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+              className={`col-span-2 sm:col-span-1 min-h-[42px] px-2 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold leading-tight text-center transition-colors ${
                 activeSection === 'extra'
                   ? 'bg-cyan-500/20 text-cyan-300'
                   : 'text-slate-400 hover:text-slate-200'

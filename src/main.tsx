@@ -69,10 +69,14 @@ if (isHttpProtocol && typeof navigator !== 'undefined' && 'serviceWorker' in nav
       });
   } else {
     try {
-      registerSW({
+      const updateSW = registerSW({
         immediate: true,
         onNeedRefresh() {
-          // Intentionally never auto-reload while the user may be drawing; the update activates on next launch.
+          try {
+            window.dispatchEvent(new CustomEvent('boq-sw-update-available'));
+          } catch {
+            // ignore
+          }
         },
         onOfflineReady() {
           try {
@@ -87,6 +91,13 @@ if (isHttpProtocol && typeof navigator !== 'undefined' && 'serviceWorker' in nav
         },
         onRegisteredSW(_swUrl, registration) {
           if (!registration) return;
+          if (registration.waiting) {
+            try {
+              window.dispatchEvent(new CustomEvent('boq-sw-update-available'));
+            } catch {
+              // ignore
+            }
+          }
           if (registration.active) {
             try {
               window.localStorage.setItem(OFFLINE_READY_STORAGE_KEY, '1');
@@ -95,7 +106,21 @@ if (isHttpProtocol && typeof navigator !== 'undefined' && 'serviceWorker' in nav
               // ignore
             }
           }
+          const checkUpdate = () => {
+            registration.update().catch(() => {
+              // Ignore offline check failures
+            });
+          };
+          checkUpdate();
+          document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') {
+              checkUpdate();
+            }
+          });
         },
+      });
+      window.addEventListener('boq-apply-sw-update', () => {
+        void updateSW(true);
       });
     } catch {
       // Never fail app boot if SW registration throws in restricted contexts

@@ -823,22 +823,37 @@ export const SpaceMechanicsPanel: React.FC<SpaceMechanicsPanelProps> = ({
       {/* System cards (smart per-space-type visibility) */}
       <div className="space-y-2.5">{visibleSystems.map((k) => renderByKey(k))}</div>
 
-      {/* Expand/hide remaining systems so form stays clean */}
+      {/* Expand/hide remaining systems so all 4 MEP calculators remain 1 tap away on mobile */}
       {(hiddenOthersCount > 0 || showOtherSystems) && (
         <button
           type="button"
           onClick={() => setShowOtherSystems((v) => !v)}
-          className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 transition-colors"
+          className="inline-flex w-full items-center justify-center gap-2 min-h-[42px] px-3 py-2 rounded-xl border border-dashed border-cyan-500/45 bg-cyan-500/10 hover:bg-cyan-500/15 text-xs font-bold text-cyan-200 transition-colors"
         >
           {showOtherSystems ? (
             <>
-              <ChevronUp className="h-3.5 w-3.5" />
+              <ChevronUp className="h-4 w-4 shrink-0" />
               <span>إخفاء الأنظمة الإضافية غير المفعّلة</span>
             </>
           ) : (
             <>
-              <ChevronDown className="h-3.5 w-3.5" />
-              <span>إظهار باقي أنظمة الميكانيك ({hiddenOthersCount})</span>
+              <ChevronDown className="h-4 w-4 shrink-0" />
+              <span>
+                إظهار باقي الأنظمة (
+                {visibility.others
+                  .filter((k) => !visibleSystems.includes(k))
+                  .map((k) =>
+                    k === 'plumbing'
+                      ? 'الصحية'
+                      : k === 'hvac'
+                      ? 'التكييف / VRF'
+                      : k === 'exhaust'
+                      ? 'مراوح السحب'
+                      : 'التهوية'
+                  )
+                  .join('، ')}
+                )
+              </span>
             </>
           )}
         </button>

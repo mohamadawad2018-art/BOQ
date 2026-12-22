@@ -2,7 +2,7 @@ import { APP_OFFLINE_VERSION } from '../services/firebaseService';
 import { downloadBlobOffline } from './mobileDownload';
 
 const TOOL_RELEASE_SEQ_KEY = 'boq_tool_release_seq_v2';
-const BASELINE_RELEASE_VERSION = '2.1';
+const BASELINE_RELEASE_VERSION: string = '2.1';
 
 export interface EmbeddedReleaseMeta {
   version: string;

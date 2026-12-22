@@ -5,7 +5,7 @@ import {
   verifyPasscodePBKDF2,
 } from '../utils/passcodeCrypto';
 
-export const APP_OFFLINE_VERSION = '2.1';
+export const APP_OFFLINE_VERSION = '2.2';
 export const MAX_PAUSE_MESSAGE_LENGTH = 300;
 export const MAX_SIGNATURE_LENGTH = 120;
 export const MAX_KEY_LABEL_LENGTH = 80;
