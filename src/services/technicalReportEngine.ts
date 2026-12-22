@@ -32,6 +32,7 @@ import {
   DOOR_TYPE_LABELS,
   formatNum,
   getEffectiveUnitPrices,
+  getSpaceWallPerimeter,
   safeNum,
   SPACE_TYPE_META,
   WINDOW_TYPE_LABELS,
@@ -163,7 +164,7 @@ function getSpacePerimeter(space: Space): number {
   }
   const l = safeNum(space.length);
   const w = safeNum(space.width);
-  if (l > 0 && w > 0) return Number((2 * (l + w)).toFixed(2));
+  if (l > 0 || w > 0) return Number(getSpaceWallPerimeter(space.spaceType, l, w).toFixed(2));
   return 0;
 }
 

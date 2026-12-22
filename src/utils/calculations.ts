@@ -35,6 +35,7 @@ import {
   DEFAULT_FALSE_CEILING_DROP_M,
   DEFAULT_SUB_WALL_HEIGHT_M,
   getRoomMetrics,
+  getSpaceWallPerimeter,
   parseSidesExpression,
   resolveOpeningWallZone,
   type RoomMetrics,
@@ -44,6 +45,7 @@ export {
   DEFAULT_FALSE_CEILING_DROP_M,
   DEFAULT_SUB_WALL_HEIGHT_M,
   getRoomMetrics,
+  getSpaceWallPerimeter,
   parseSidesExpression,
   resolveOpeningWallZone,
   type RoomMetrics,
@@ -560,7 +562,7 @@ export const SPACE_TYPE_META: Record<
   },
   staircase: {
     label: 'بيت درج',
-    shortDesc: 'حاسبة الدرج (قائمة + نائمة) + استراحة الدرج',
+    shortDesc: 'دهان جدران (3 أضلاع) + دهان أسقف، بدون أبواب أو نوافذ تلقائية',
   },
   custom: {
     label: 'فراغ مخصص',
@@ -882,7 +884,7 @@ export function calcAutoSkirtingLength(space: Space): number {
   if (space.measurementMode === 'area_perimeter') {
     return getRoomMetrics(space).mainPerimeterM;
   }
-  return 2 * (safeNum(space.length) + safeNum(space.width));
+  return getSpaceWallPerimeter(space.spaceType, safeNum(space.length), safeNum(space.width));
 }
 
 export function calcAutoMarbleThresholdLength(space: Space): number {
@@ -1051,11 +1053,14 @@ export function applySpaceTypePreset(space: Space, nextType: SpaceType): Space {
       floorTiles: false,
       floorGranite: false,
       skirtingEnabled: false,
-      stairSkirtingEnabled: true,
+      marbleThresholdEnabled: false,
+      stairSkirtingEnabled: false,
       stairSkirtingMode: 'auto',
       wallPaint: true,
       wallCeramic: false,
+      wallFullPlaster: false,
       ceilingType: 'paint',
+      doors: isUntouchedDefaultWoodDoor(base.doors) ? [] : base.doors,
       stairStepsCount: base.stairStepsCount || 18,
       stairStepLength: base.stairStepLength || 1.2,
     };
@@ -1096,24 +1101,27 @@ export function createNewSpace(name = 'فراغ جديد', spaceType: SpaceType 
     skirtingEnabled: resolveDefaultSkirtingEnabled(spaceType),
     skirtingMode: 'auto',
     skirtingLength: 0,
-    marbleThresholdEnabled: true,
+    marbleThresholdEnabled: spaceType !== 'staircase',
     marbleThresholdMode: 'auto',
     marbleThresholdLength: 0,
-    stairSkirtingEnabled: spaceType === 'staircase',
+    stairSkirtingEnabled: false,
     stairSkirtingMode: 'auto',
     stairSkirtingLength: 0,
     ceilingType: 'none',
     sinkLength: 0,
-    doors: [
-      {
-        id: createId('dr'),
-        type: 'wood',
-        width: 1,
-        height: 2,
-        count: 1,
-        hasIronGrille: false,
-      },
-    ],
+    doors:
+      spaceType === 'staircase'
+        ? []
+        : [
+            {
+              id: createId('dr'),
+              type: 'wood',
+              width: 1,
+              height: 2,
+              count: 1,
+              hasIronGrille: false,
+            },
+          ],
     windows: [],
     block20: createEmptyMasonry(),
     block15: createEmptyMasonry(),
@@ -1253,7 +1261,7 @@ export function calculateSpace(rawSpace: Space): SpaceCalculationResult {
   const mainH = safeNum(space.height);
 
   let singleFloorArea = mainL * mainW;
-  let singleMainWallArea = 2 * (mainL + mainW) * mainH;
+  let singleMainWallArea = getSpaceWallPerimeter(space.spaceType, mainL, mainW) * mainH;
   let singleSubRoomsWallArea = 0;
 
   if (metrics.isAreaPerimeter && !isPrefabSupply) {

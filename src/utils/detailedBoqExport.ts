@@ -217,6 +217,10 @@ function buildSurveyItemNote(
 
   if (boqKey === 'wallPaint' || boqKey === 'plaster') {
     const ded = calc.singleOpeningsArea > 0 ? ` مع خصم تنزيلات فتحات ${formatNum(calc.singleOpeningsArea * mult)} م²` : '';
+    const wallFormula =
+      space.spaceType === 'staircase'
+        ? `(2×${formatNum(Math.max(safeNum(space.length), safeNum(space.width)))}+${formatNum(Math.min(safeNum(space.length), safeNum(space.width)))})×${h} (3 أضلاع)`
+        : `2×(${l}+${w})×${h}`;
     if (boqKey === 'plaster') {
       let repairText = '';
       if (space.plasterRepairEnabled) {
@@ -250,9 +254,9 @@ function buildSurveyItemNote(
           repairText = ` (إصلاح طينة${space.plasterRepairPercent ? ` ${space.plasterRepairPercent}%` : ''})`;
         }
       }
-      return `تم حساب المساحة الإجمالية لفراغ (${spaceName}) 2×(${l}+${w})×${h}${multText}${ded}${repairText} = ${formatNum(qty)} م²${userNote}`;
+      return `تم حساب المساحة الإجمالية لفراغ (${spaceName}) ${wallFormula}${multText}${ded}${repairText} = ${formatNum(qty)} م²${userNote}`;
     }
-    return `تم حساب المساحة الإجمالية لفراغ (${spaceName}) 2×(${l}+${w})×${h}${multText}${ded} = ${formatNum(qty)} م²${userNote}`;
+    return `تم حساب المساحة الإجمالية لفراغ (${spaceName}) ${wallFormula}${multText}${ded} = ${formatNum(qty)} م²${userNote}`;
   }
 
   if (boqKey === 'wallCeramic') {

@@ -235,6 +235,24 @@ export function parseSidesExpression(raw: string): number[] {
 }
 
 /**
+ * Effective wall perimeter for a rectangular space in dimensions mode.
+ * A staircase well has 3 enclosed walls (two long sides + one short side), not 4.
+ */
+export function getSpaceWallPerimeter(
+  spaceType: Space['spaceType'],
+  lengthM: number,
+  widthM: number
+): number {
+  const l = num(lengthM);
+  const w = num(widthM);
+  if (spaceType === 'staircase') {
+    if (l <= 0 && w <= 0) return 0;
+    return 2 * Math.max(l, w) + Math.min(l, w);
+  }
+  return 2 * (l + w);
+}
+
+/**
  * Single source of truth for room geometry, ceiling drop, split main/sub wall areas,
  * height-clipped opening deductions, and Auto-Layout summary badges.
  * Zero dependency on calculations.ts or wallMergeEngine.ts to avoid circular imports.
@@ -278,7 +296,7 @@ export function getRoomMetrics(space: Space, defaultHeightM = 0): RoomMetrics {
     ? space.mainPerimeterM !== undefined && Number.isFinite(space.mainPerimeterM)
       ? Math.max(0, space.mainPerimeterM)
       : num(space.perimeterM)
-    : 2 * (mainL + mainW);
+    : getSpaceWallPerimeter(space.spaceType, mainL, mainW);
 
   const subPerimeterM = isAreaPerimeter ? num(space.subPerimeterM) : 0;
   const subPerimeterMode: SubPerimeterMode =
@@ -434,7 +452,9 @@ export function getRoomMetrics(space: Space, defaultHeightM = 0): RoomMetrics {
 
   const rawOpeningsArea = rawDoorsArea + rawWindowsArea;
 
-  const mainWallGross = isAreaPerimeter ? mainPerimeterM * mainFinishHeightM : 2 * (mainL + mainW) * fullHeightM;
+  const mainWallGross = isAreaPerimeter
+    ? mainPerimeterM * mainFinishHeightM
+    : getSpaceWallPerimeter(space.spaceType, mainL, mainW) * fullHeightM;
   const mainWallNet = Math.max(0, mainWallGross - mainWallDeduction);
 
   const subWallGross = isAreaPerimeter ? subEffectivePerimeterM * subWallHeightM : 0;

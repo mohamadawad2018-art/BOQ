@@ -57,6 +57,7 @@ import {
   getPrefabSupplyOption,
   getRoomMetrics,
   getSpacePrefabSelections,
+  getSpaceWallPerimeter,
   hasSpaceDimensionDiff,
   isBathroomSpaceType,
   isCeramicFloorMandatorySpaceType,
@@ -383,7 +384,7 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
       space.perimeterM === undefined &&
       (curL > 0 || curW > 0)
     ) {
-      patch.mainPerimeterM = round2(2 * (curL + curW));
+      patch.mainPerimeterM = round2(getSpaceWallPerimeter(space.spaceType, curL, curW));
     }
     if (space.hasFalseCeiling === undefined) {
       patch.hasFalseCeiling = space.ceilingType === 'tiles_60x60';
@@ -1157,13 +1158,11 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
         <button
           type="button"
-          onClick={() =>
-            setExpanded((prev) => {
-              const next = !prev;
-              if (next) onExpandSelf?.();
-              return next;
-            })
-          }
+          onClick={() => {
+            const next = !expanded;
+            setExpanded(next);
+            if (next) onExpandSelf?.();
+          }}
           className="flex flex-1 min-w-[200px] items-center gap-3 text-right focus-visible:outline-none"
         >
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-800/90 text-emerald-400">
@@ -2180,6 +2179,14 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                       unit="م"
                     />
                   </div>
+                  {space.spaceType === 'staircase' && (
+                    <p className="text-[11px] text-cyan-300/90">
+                      محيط جدران بيت الدرج (الدهان والطينة) يُحسب على 3 أضلاع: الضلعان الطويلان + ضلع قصير واحد
+                      {safeNum(space.length) > 0 || safeNum(space.width) > 0
+                        ? ` = ${formatNum(getSpaceWallPerimeter('staircase', space.length, space.width))} م.ط`
+                        : ''}
+                    </p>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-3.5">
