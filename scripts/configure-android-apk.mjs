@@ -178,6 +178,8 @@ import android.Manifest;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.media.MediaScannerConnection;
@@ -217,17 +219,28 @@ public class MainActivity extends BridgeActivity {
     private static final int REQ_STORAGE_PERMISSION = 9421;
     private static final int SYSTEM_BAR_COLOR = Color.parseColor("${statusBarBgColor}");
     private static final boolean USE_LIGHT_STATUS_BAR_ICONS = ${useLightStatusIcons ? 'true' : 'false'};
+    private static final String APK_META_PREFS = "boq_apk_meta";
+    private static final String KEY_LAST_APK_STAMP = "last_apk_stamp";
+    private boolean pendingWebViewCacheClear = false;
     private byte[] pendingBytes = null;
     private String pendingFilename = null;
     private String pendingMimeType = null;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        pendingWebViewCacheClear = clearStaleWebViewServiceWorkerIfUpdated();
         super.onCreate(savedInstanceState);
         configureSystemBars();
 
         WebView webView = getBridge() != null ? getBridge().getWebView() : null;
         if (webView != null) {
+            if (pendingWebViewCacheClear) {
+                pendingWebViewCacheClear = false;
+                try {
+                    webView.clearCache(true);
+                } catch (Exception ignored) {
+                }
+            }
             webView.setBackgroundColor(SYSTEM_BAR_COLOR);
             webView.addJavascriptInterface(new BoqDownloadBridge(), "BOQAndroidNative");
             webView.setDownloadListener(new DownloadListener() {
@@ -244,6 +257,70 @@ public class MainActivity extends BridgeActivity {
                     }
                 }
             });
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private String computeApkInstallStamp() {
+        try {
+            PackageInfo pInfo = getPackageManager().getPackageInfo(getPackageName(), 0);
+            long vCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? pInfo.getLongVersionCode()
+                : pInfo.versionCode;
+            String vName = pInfo.versionName != null ? pInfo.versionName : "";
+            return vCode + ":" + pInfo.lastUpdateTime + ":" + vName;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private void deleteDirectoryRecursively(File target) {
+        if (target == null || !target.exists()) return;
+        if (target.isDirectory()) {
+            File[] children = target.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    deleteDirectoryRecursively(child);
+                }
+            }
+        }
+        try {
+            target.delete();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private boolean clearStaleWebViewServiceWorkerIfUpdated() {
+        try {
+            String currentStamp = computeApkInstallStamp();
+            if (currentStamp.isEmpty()) return false;
+
+            SharedPreferences prefs = getSharedPreferences(APK_META_PREFS, MODE_PRIVATE);
+            String lastStamp = prefs.getString(KEY_LAST_APK_STAMP, "");
+            if (currentStamp.equals(lastStamp)) {
+                return false;
+            }
+
+            // Clear ONLY stale Service Worker & HTTP/Code caches so updated APK assets load
+            // immediately. NEVER touch Local Storage, IndexedDB, or databases.
+            String dataDirPath = getApplicationInfo() != null ? getApplicationInfo().dataDir : null;
+            if (dataDirPath != null && !dataDirPath.isEmpty()) {
+                File dataDir = new File(dataDirPath);
+                deleteDirectoryRecursively(new File(dataDir, "app_webview/Default/Service Worker"));
+                deleteDirectoryRecursively(new File(dataDir, "app_webview/Service Worker"));
+                deleteDirectoryRecursively(new File(dataDir, "app_webview/Default/Cache"));
+                deleteDirectoryRecursively(new File(dataDir, "app_webview/Default/Code Cache"));
+            }
+            File cacheDir = getCacheDir();
+            if (cacheDir != null) {
+                deleteDirectoryRecursively(new File(cacheDir, "org.chromium.android_webview"));
+                deleteDirectoryRecursively(new File(cacheDir, "WebView"));
+            }
+
+            prefs.edit().putString(KEY_LAST_APK_STAMP, currentStamp).apply();
+            return true;
+        } catch (Exception ignored) {
+            return false;
         }
     }
 
@@ -751,3 +828,42 @@ if (fs.existsSync(stylesXmlPath)) {
   fs.writeFileSync(stylesXmlPath, fallbackStylesXml, 'utf8');
   console.log(`Created res/values/styles.xml with statusBarColor=${statusBarBgColor}.`);
 }
+
+// ---------------------------------------------------------------------------
+// 6. Auto-bump Android versionCode & versionName in app/build.gradle so
+//    Android always recognizes each CI APK build as a real upgrade
+// ---------------------------------------------------------------------------
+const appBuildGradlePath = path.join(androidDir, 'app/build.gradle');
+if (fs.existsSync(appBuildGradlePath)) {
+  let pkgVersion = '2.2.0';
+  const pkgJsonPath = path.join(rootDir, 'package.json');
+  if (fs.existsSync(pkgJsonPath)) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+      if (pkg && typeof pkg.version === 'string' && pkg.version.trim()) {
+        pkgVersion = pkg.version.trim();
+      }
+    } catch {
+      // keep default
+    }
+  }
+
+  // Minutes since Unix epoch (~29.9M in 2026): strictly > 1, monotonic across builds,
+  // and safely below Android's 2,100,000,000 max versionCode.
+  const nextVersionCode = Math.max(2, Math.floor(Date.now() / 60000));
+  const safeVersionName = pkgVersion.replace(/"/g, '');
+
+  let gradle = fs.readFileSync(appBuildGradlePath, 'utf8');
+  const updatedCode = gradle.replace(/\bversionCode\s+\d+/, `versionCode ${nextVersionCode}`);
+  const updatedGradle = updatedCode.replace(/\bversionName\s+"[^"]+"/, `versionName "${safeVersionName}"`);
+
+  if (updatedGradle !== gradle) {
+    fs.writeFileSync(appBuildGradlePath, updatedGradle, 'utf8');
+    console.log(`Updated android/app/build.gradle: versionCode=${nextVersionCode}, versionName="${safeVersionName}".`);
+  } else {
+    console.log('Skipped app/build.gradle version patch (no matching versionCode/versionName found).');
+  }
+} else {
+  console.log('Skipped app/build.gradle version patch (file not found).');
+}
+
