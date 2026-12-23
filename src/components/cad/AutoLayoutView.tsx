@@ -2797,15 +2797,20 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
   };
 
   // Selection toolbar actions
-  const handleToggleLockSelectedRoom = () => {
-    if (!selectedRoom) return;
-    const willLock = !selectedRoom.locked;
-    const next = toggleRoomLock(layout, selectedRoom.catalog.roomId);
+  const handleToggleLockRoomById = (roomId: string) => {
+    const current = solved.roomsById.get(roomId);
+    const willLock = !(current?.locked ?? false);
+    const next = toggleRoomLock(layout, roomId);
     commitLayout(next, true, undefined, willLock ? 'تم قفل الغرفة' : 'تم فك قفل الغرفة');
-    if (willLock) {
+    if (willLock && selectedRoom?.catalog.roomId === roomId) {
       setEditingDims(false);
       setEditingSubRooms(false);
     }
+  };
+
+  const handleToggleLockSelectedRoom = () => {
+    if (!selectedRoom) return;
+    handleToggleLockRoomById(selectedRoom.catalog.roomId);
   };
 
   const allRoomsLocked =
@@ -3745,6 +3750,27 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
                   )}
                 </div>
 
+                {/* Individual per-room lock button for placed rooms */}
+                {isPlaced && (
+                  <button
+                    type="button"
+                    aria-label={isLocked ? `فك قفل ${room.displayName}` : `قفل ${room.displayName}`}
+                    title={isLocked ? 'فك قفل الغرفة' : 'قفل الغرفة لحماية موقعها وأبعادها'}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleToggleLockRoomById(room.roomId);
+                    }}
+                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors ${
+                      isLocked
+                        ? 'border-amber-400/80 bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
+                        : 'border-slate-700/80 bg-[#0b0f19] text-slate-400 hover:border-amber-400/60 hover:text-amber-300'
+                    }`}
+                  >
+                    {isLocked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+                  </button>
+                )}
+
                 {/* Dedicated touch drag handle for unplaced valid rooms */}
                 {!isPlaced && room.hasValidDims && (
                   <button
@@ -3809,15 +3835,17 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
   );
 
   return (
-    <div className="relative flex flex-1 min-h-0 flex-col overflow-hidden overscroll-none bg-[#0b0f19]" dir="rtl">
-      {/* Main Split Workspace: Side Drawer (Desktop) + Canvas */}
-      <div className="relative flex flex-1 min-h-0 overflow-hidden">
-        {/* Desktop Collapsible Side Drawer */}
-        {drawerOpen && (
-          <aside className="hidden lg:flex lg:w-72 xl:w-80 shrink-0 flex-col border-e border-slate-800 overflow-hidden">
-            {renderRoomDrawerBody()}
-          </aside>
-        )}
+    <div className="relative flex flex-1 min-h-0 flex-row overflow-hidden overscroll-none bg-[#0b0f19]" dir="rtl">
+      {/* Main Column: Split (Right Room Drawer + Canvas) + Docked Selection Sheet */}
+      <div className="relative flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden">
+        {/* Main Split Workspace: Side Drawer (Desktop) + Canvas */}
+        <div className="relative flex flex-1 min-h-0 overflow-hidden">
+          {/* Desktop Collapsible Side Drawer */}
+          {drawerOpen && (
+            <aside className="hidden lg:flex lg:w-72 xl:w-80 shrink-0 flex-col border-e border-slate-800 overflow-hidden">
+              {renderRoomDrawerBody()}
+            </aside>
+          )}
 
         {/* Interactive Canvas Area */}
         <div ref={containerRef} className="relative flex-1 min-h-0 overflow-hidden overscroll-none">
@@ -5695,11 +5723,15 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
           </div>
         );
       })()}
+      </div>
 
-      {/* Ergonomic Bottom Thumb-Zone Control Bar */}
-      <div className="relative shrink-0 border-t border-slate-800 bg-[#111827] px-2 py-1.5 pb-safe">
+      {/* Organized Left Tool Sidebar (end edge in RTL = LEFT side of screen) */}
+      <aside
+        aria-label="أدوات دفتر الرسم"
+        className="relative z-20 flex w-[68px] md:w-[178px] lg:w-[196px] shrink-0 flex-col border-s border-slate-800 bg-[#111827] pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+      >
         {wallColorMenuOpen && (
-          <div className="absolute bottom-full start-2 mb-2 z-30 w-[260px] rounded-2xl border border-slate-700 bg-[#0f1626]/95 p-3 shadow-2xl backdrop-blur-md space-y-2.5">
+          <div className="absolute top-3 start-full ms-2 z-40 w-[256px] max-w-[calc(100vw-84px)] rounded-2xl border border-slate-700 bg-[#0f1626]/95 p-3 shadow-2xl backdrop-blur-md space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-slate-100 inline-flex items-center gap-1.5">
                 <Palette className="h-3.5 w-3.5 text-emerald-400" />
@@ -5777,207 +5809,279 @@ export const AutoLayoutView: React.FC<AutoLayoutViewProps> = ({
             </p>
           </div>
         )}
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-          <button
-            type="button"
-            onClick={() => setDrawerOpen((v) => !v)}
-            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold whitespace-nowrap ${
-              drawerOpen
-                ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
-                : 'border-slate-700 bg-[#0b0f19] text-slate-200'
-            }`}
-          >
-            {drawerOpen ? <PanelRightClose className="h-4 w-4" /> : <PanelRightOpen className="h-4 w-4" />}
-            <span>الغرف</span>
-            <span className="font-num tabular-nums text-[11px] text-emerald-300">
-              {solved.rooms.length}/{solved.boq.totalValidRoomCount}
+
+        <div className="flex flex-1 min-h-0 flex-col gap-2 overflow-y-auto no-scrollbar px-1 md:px-2 py-2">
+          {/* Group 1: Control Tools */}
+          <div className="flex flex-col gap-1">
+            <span className="hidden md:block px-1 text-[10px] font-bold text-slate-500">
+              أدوات التحكم
             </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={togglePanTool}
-            title="تحريك اللوحة (P أو الضغط المطوّل على المسافة)"
-            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold whitespace-nowrap ${
-              activeTool === 'pan'
-                ? 'border-amber-400 bg-amber-500/20 text-amber-100'
-                : 'border-slate-700 bg-[#0b0f19] text-slate-200 hover:border-slate-500'
-            }`}
-          >
-            <Hand className="h-4 w-4" />
-            <span>تحريك</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => toggleMeasureTool()}
-            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold whitespace-nowrap ${
-              activeTool === 'measure'
-                ? 'border-sky-400 bg-sky-500/20 text-sky-100'
-                : 'border-slate-700 bg-[#0b0f19] text-slate-200 hover:border-slate-500'
-            }`}
-          >
-            <Ruler className="h-4 w-4" />
-            <span>قياس</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setWallColorMenuOpen((v) => !v)}
-            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold whitespace-nowrap ${
-              wallColorMenuOpen || (layout.wallColorStyle && layout.wallColorStyle !== 'by_thickness')
-                ? 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
-                : 'border-slate-700 bg-[#0b0f19] text-slate-200 hover:border-slate-500'
-            }`}
-          >
-            <Palette className="h-4 w-4 text-cyan-300" />
-            <span>لون الجدران</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => openBulkWallModal()}
-            className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border border-slate-700 bg-[#0b0f19] px-3 text-xs font-bold text-slate-200 whitespace-nowrap hover:border-emerald-400"
-          >
-            <Layers className="h-4 w-4 text-emerald-400" />
-            <span>سماكة الجدران</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSnapEnabled((v) => !v)}
-            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold whitespace-nowrap ${
-              snapEnabled
-                ? 'border-emerald-400/70 bg-emerald-500/15 text-emerald-200'
-                : 'border-slate-700 bg-[#0b0f19] text-slate-400'
-            }`}
-          >
-            <Magnet className="h-4 w-4" />
-            <span>التصاق</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSketchModalOpen(true)}
-            title="تخطيط تلقائي من سكتش (صورة)"
-            className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border border-amber-500/50 bg-amber-500/15 px-3 text-xs font-bold text-amber-200 whitespace-nowrap hover:bg-amber-500/25"
-          >
-            <ScanText className="h-4 w-4 text-amber-300" />
-            <span>تخطيط تلقائي من سكتش (صورة)</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={layout.roomPlacements.length === 0}
-            onClick={handleToggleLockAllRooms}
-            title={allRoomsLocked ? 'فك قفل كامل المخطط' : 'قفل كامل المخطط'}
-            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold whitespace-nowrap disabled:opacity-40 ${
-              allRoomsLocked
-                ? 'border-amber-400/80 bg-amber-500/20 text-amber-200'
-                : 'border-slate-700 bg-[#0b0f19] text-slate-200 hover:border-amber-400/60'
-            }`}
-          >
-            {allRoomsLocked ? <Unlock className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
-            <span>{allRoomsLocked ? 'فك قفل الكل' : 'قفل الكل'}</span>
-          </button>
-
-          <div className="inline-flex min-h-[44px] shrink-0 items-center">
             <button
               type="button"
-              onClick={() => setGridEnabled((v) => !v)}
-              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-s-xl border border-e-0 px-2.5 text-xs font-bold whitespace-nowrap ${
-                gridEnabled
-                  ? 'border-cyan-400/70 bg-cyan-500/15 text-cyan-200'
-                  : 'border-slate-700 bg-[#0b0f19] text-slate-400'
+              onClick={() => setDrawerOpen((v) => !v)}
+              title="قائمة الغرف"
+              className={`flex min-h-[44px] md:min-h-[38px] w-full flex-col md:flex-row items-center justify-center md:justify-start gap-0.5 md:gap-2 rounded-xl border px-1 md:px-2.5 py-1 text-[9.5px] md:text-xs font-bold transition-colors ${
+                drawerOpen
+                  ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                  : 'border-slate-700 bg-[#0b0f19] text-slate-200 hover:border-slate-500'
               }`}
             >
-              <Grid3X3 className="h-4 w-4" />
-              <span>شبكة</span>
+              {drawerOpen ? (
+                <PanelRightClose className="h-4 w-4 shrink-0" />
+              ) : (
+                <PanelRightOpen className="h-4 w-4 shrink-0" />
+              )}
+              <span className="leading-tight md:truncate">الغرف</span>
+              <span className="font-num tabular-nums text-[9px] md:text-[11px] md:ms-auto text-emerald-300">
+                {solved.rooms.length}/{solved.boq.totalValidRoomCount}
+              </span>
             </button>
+
             <button
               type="button"
-              onClick={() => {
-                const nextStep: 0.05 | 0.1 = gridStep === 0.05 ? 0.1 : 0.05;
-                commitLayout({ ...layout, gridSnapStep: nextStep }, false);
-              }}
-              title="تبديل خطوة الشبكة (5 سم / 10 سم)"
-              className={`inline-flex min-h-[44px] items-center rounded-e-xl border px-2 text-[11px] font-bold font-num whitespace-nowrap ${
-                gridEnabled
-                  ? 'border-cyan-400/70 bg-cyan-500/10 text-cyan-300'
-                  : 'border-slate-700 bg-[#0b0f19] text-slate-500'
+              onClick={togglePanTool}
+              title="تحريك اللوحة (P أو الضغط المطوّل على المسافة)"
+              className={`flex min-h-[42px] md:min-h-[38px] w-full flex-col md:flex-row items-center justify-center md:justify-start gap-0.5 md:gap-2 rounded-xl border px-1 md:px-2.5 py-1 text-[9.5px] md:text-xs font-bold transition-colors ${
+                activeTool === 'pan'
+                  ? 'border-amber-400 bg-amber-500/20 text-amber-100'
+                  : 'border-slate-700 bg-[#0b0f19] text-slate-200 hover:border-slate-500'
               }`}
             >
-              {gridStep === 0.05 ? '5 سم' : '10 سم'}
+              <Hand className="h-4 w-4 shrink-0" />
+              <span className="leading-tight">تحريك</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => toggleMeasureTool()}
+              title="أداة القياس"
+              className={`flex min-h-[42px] md:min-h-[38px] w-full flex-col md:flex-row items-center justify-center md:justify-start gap-0.5 md:gap-2 rounded-xl border px-1 md:px-2.5 py-1 text-[9.5px] md:text-xs font-bold transition-colors ${
+                activeTool === 'measure'
+                  ? 'border-sky-400 bg-sky-500/20 text-sky-100'
+                  : 'border-slate-700 bg-[#0b0f19] text-slate-200 hover:border-slate-500'
+              }`}
+            >
+              <Ruler className="h-4 w-4 shrink-0" />
+              <span className="leading-tight">قياس</span>
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={handleUndo}
-            disabled={!historyMeta.canUndo}
-            aria-label="تراجع"
-            title="تراجع"
-            className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-[#0b0f19] text-slate-200 disabled:opacity-35"
-          >
-            <Undo2 className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={handleRedo}
-            disabled={!historyMeta.canRedo}
-            aria-label="إعادة"
-            title="إعادة"
-            className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-[#0b0f19] text-slate-200 disabled:opacity-35"
-          >
-            <Redo2 className="h-4 w-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={handleFit}
-            className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border border-slate-700 bg-[#0b0f19] px-3 text-xs font-bold text-slate-200 whitespace-nowrap hover:border-slate-500"
-          >
-            <Maximize2 className="h-4 w-4" />
-            <span>احتواء</span>
-          </button>
-
-          {(solved.boq.afterMerge.deletedWallCount ?? 0) > 0 && (
+          {/* Group 2: Walls & Layout */}
+          <div className="flex flex-col gap-1 border-t border-slate-800/80 pt-2">
+            <span className="hidden md:block px-1 text-[10px] font-bold text-slate-500">
+              الجدران والمخطط
+            </span>
             <button
               type="button"
-              onClick={handleRestoreAllDeletedWalls}
-              className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/15 px-3 text-xs font-bold text-rose-200 whitespace-nowrap hover:bg-rose-500/25"
+              onClick={() => setWallColorMenuOpen((v) => !v)}
+              title="لون الجدران"
+              className={`flex min-h-[42px] md:min-h-[38px] w-full flex-col md:flex-row items-center justify-center md:justify-start gap-0.5 md:gap-2 rounded-xl border px-1 md:px-2.5 py-1 text-[9.5px] md:text-xs font-bold transition-colors ${
+                wallColorMenuOpen || (layout.wallColorStyle && layout.wallColorStyle !== 'by_thickness')
+                  ? 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
+                  : 'border-slate-700 bg-[#0b0f19] text-slate-200 hover:border-slate-500'
+              }`}
             >
-              <RotateCcw className="h-4 w-4" />
-              <span>استعادة المحذوف ({solved.boq.afterMerge.deletedWallCount})</span>
-            </button>
-          )}
-
-          {onOpenExport && (
-            <button
-              type="button"
-              onClick={onOpenExport}
-              className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-3 text-xs font-bold text-emerald-200 whitespace-nowrap hover:bg-emerald-500/25"
-            >
-              <FileCode2 className="h-4 w-4" />
-              <span>DXF / تصدير</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setBoqOpen(true)}
-            className="ms-auto inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border border-amber-500/45 bg-amber-500/15 px-3 text-xs font-bold text-amber-200 whitespace-nowrap hover:bg-amber-500/25"
-          >
-            <ClipboardList className="h-4 w-4" />
-            <span>ملخص الكميات</span>
-            {solved.boq.afterMerge.savedLinear > 0 && (
-              <span className="hidden sm:inline font-num tabular-nums text-[11px] text-emerald-300">
-                (-{round2(solved.boq.afterMerge.savedLinear)} م.ط)
+              <Palette className="h-4 w-4 shrink-0 text-cyan-300" />
+              <span className="leading-tight md:truncate">
+                <span className="md:hidden">الألوان</span>
+                <span className="hidden md:inline">لون الجدران</span>
               </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openBulkWallModal()}
+              title="سماكة الجدران"
+              className="flex min-h-[42px] md:min-h-[38px] w-full flex-col md:flex-row items-center justify-center md:justify-start gap-0.5 md:gap-2 rounded-xl border border-slate-700 bg-[#0b0f19] px-1 md:px-2.5 py-1 text-[9.5px] md:text-xs font-bold text-slate-200 transition-colors hover:border-emerald-400"
+            >
+              <Layers className="h-4 w-4 shrink-0 text-emerald-400" />
+              <span className="leading-tight md:truncate">
+                <span className="md:hidden">السماكة</span>
+                <span className="hidden md:inline">سماكة الجدران</span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSnapEnabled((v) => !v)}
+              title="تفعيل/إيقاف الالتصاق"
+              className={`flex min-h-[42px] md:min-h-[38px] w-full flex-col md:flex-row items-center justify-center md:justify-start gap-0.5 md:gap-2 rounded-xl border px-1 md:px-2.5 py-1 text-[9.5px] md:text-xs font-bold transition-colors ${
+                snapEnabled
+                  ? 'border-emerald-400/70 bg-emerald-500/15 text-emerald-200'
+                  : 'border-slate-700 bg-[#0b0f19] text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Magnet className="h-4 w-4 shrink-0" />
+              <span className="leading-tight">التصاق</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSketchModalOpen(true)}
+              title="تخطيط تلقائي من سكتش (صورة)"
+              className="flex min-h-[44px] md:min-h-[38px] w-full flex-col md:flex-row items-center justify-center md:justify-start gap-0.5 md:gap-2 rounded-xl border border-amber-500/50 bg-amber-500/15 px-1 md:px-2.5 py-1 text-[9.5px] md:text-xs font-bold text-amber-200 transition-colors hover:bg-amber-500/25"
+            >
+              <ScanText className="h-4 w-4 shrink-0 text-amber-300" />
+              <span className="leading-tight text-center md:text-start md:truncate">
+                <span className="md:hidden">سكتش</span>
+                <span className="hidden md:inline">من سكتش (صورة)</span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={layout.roomPlacements.length === 0}
+              onClick={handleToggleLockAllRooms}
+              title={allRoomsLocked ? 'فك قفل كامل المخطط' : 'قفل كامل المخطط'}
+              className={`flex min-h-[42px] md:min-h-[38px] w-full flex-col md:flex-row items-center justify-center md:justify-start gap-0.5 md:gap-2 rounded-xl border px-1 md:px-2.5 py-1 text-[9.5px] md:text-xs font-bold transition-colors disabled:opacity-40 ${
+                allRoomsLocked
+                  ? 'border-amber-400/80 bg-amber-500/20 text-amber-200'
+                  : 'border-slate-700 bg-[#0b0f19] text-slate-200 hover:border-amber-400/60'
+              }`}
+            >
+              {allRoomsLocked ? (
+                <Unlock className="h-4 w-4 shrink-0" />
+              ) : (
+                <Lock className="h-4 w-4 shrink-0" />
+              )}
+              <span className="leading-tight md:truncate">
+                {allRoomsLocked ? 'فك القفل' : 'قفل الكل'}
+              </span>
+            </button>
+          </div>
+
+          {/* Group 3: Grid, History & View */}
+          <div className="flex flex-col gap-1 border-t border-slate-800/80 pt-2">
+            <span className="hidden md:block px-1 text-[10px] font-bold text-slate-500">
+              العرض والتراجع
+            </span>
+            <div className="flex flex-col md:flex-row w-full">
+              <button
+                type="button"
+                onClick={() => setGridEnabled((v) => !v)}
+                title="إظهار أو إخفاء الشبكة"
+                className={`flex min-h-[38px] flex-1 flex-col md:flex-row items-center justify-center md:justify-start gap-0.5 md:gap-1.5 rounded-t-xl md:rounded-t-none md:rounded-s-xl border border-b-0 md:border-b md:border-e-0 px-1 md:px-2 text-[9.5px] md:text-xs font-bold transition-colors ${
+                  gridEnabled
+                    ? 'border-cyan-400/70 bg-cyan-500/15 text-cyan-200'
+                    : 'border-slate-700 bg-[#0b0f19] text-slate-400'
+                }`}
+              >
+                <Grid3X3 className="h-3.5 w-3.5 shrink-0" />
+                <span className="leading-tight">شبكة</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const nextStep: 0.05 | 0.1 = gridStep === 0.05 ? 0.1 : 0.05;
+                  commitLayout({ ...layout, gridSnapStep: nextStep }, false);
+                }}
+                title="تبديل خطوة الشبكة (5 سم / 10 سم)"
+                className={`flex min-h-[26px] md:min-h-[38px] items-center justify-center rounded-b-xl md:rounded-b-none md:rounded-e-xl border px-1.5 text-[9.5px] md:text-[11px] font-bold font-num whitespace-nowrap ${
+                  gridEnabled
+                    ? 'border-cyan-400/70 bg-cyan-500/10 text-cyan-300'
+                    : 'border-slate-700 bg-[#0b0f19] text-slate-500'
+                }`}
+              >
+                {gridStep === 0.05 ? '5 سم' : '10 سم'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-1">
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={!historyMeta.canUndo}
+                aria-label="تراجع"
+                title="تراجع"
+                className="flex min-h-[36px] items-center justify-center gap-1 rounded-xl border border-slate-700 bg-[#0b0f19] text-[10px] font-bold text-slate-200 hover:border-slate-500 disabled:opacity-35"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">تراجع</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleRedo}
+                disabled={!historyMeta.canRedo}
+                aria-label="إعادة"
+                title="إعادة"
+                className="flex min-h-[36px] items-center justify-center gap-1 rounded-xl border border-slate-700 bg-[#0b0f19] text-[10px] font-bold text-slate-200 hover:border-slate-500 disabled:opacity-35"
+              >
+                <Redo2 className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">إعادة</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleFit}
+              title="احتواء كامل المخطط"
+              className="flex min-h-[38px] w-full flex-col md:flex-row items-center justify-center md:justify-start gap-0.5 md:gap-2 rounded-xl border border-slate-700 bg-[#0b0f19] px-1 md:px-2.5 py-1 text-[9.5px] md:text-xs font-bold text-slate-200 transition-colors hover:border-slate-500"
+            >
+              <Maximize2 className="h-4 w-4 shrink-0" />
+              <span className="leading-tight">احتواء</span>
+            </button>
+
+            {(solved.boq.afterMerge.deletedWallCount ?? 0) > 0 && (
+              <button
+                type="button"
+                onClick={handleRestoreAllDeletedWalls}
+                title={`استعادة المحذوف (${solved.boq.afterMerge.deletedWallCount})`}
+                className="flex min-h-[40px] w-full flex-col md:flex-row items-center justify-center md:justify-start gap-0.5 md:gap-2 rounded-xl border border-rose-500/45 bg-rose-500/15 px-1 md:px-2.5 py-1 text-[9px] md:text-xs font-bold text-rose-200 hover:bg-rose-500/25"
+              >
+                <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                <span className="leading-tight md:truncate">
+                  <span className="md:hidden">استعادة</span>
+                  <span className="hidden md:inline">استعادة المحذوف</span>
+                </span>
+                <span className="font-num text-[9px] md:text-[11px] md:ms-auto">
+                  ({solved.boq.afterMerge.deletedWallCount})
+                </span>
+              </button>
             )}
-          </button>
+          </div>
+
+          {/* Group 4: Export & Summary (anchored cleanly at bottom when space allows) */}
+          <div className="mt-auto flex flex-col gap-1 border-t border-slate-800/80 pt-2">
+            <span className="hidden md:block px-1 text-[10px] font-bold text-slate-500">
+              التصدير والكميات
+            </span>
+            {onOpenExport && (
+              <button
+                type="button"
+                onClick={onOpenExport}
+                title="DXF / تصدير"
+                className="flex min-h-[42px] md:min-h-[38px] w-full flex-col md:flex-row items-center justify-center md:justify-start gap-0.5 md:gap-2 rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-1 md:px-2.5 py-1 text-[9.5px] md:text-xs font-bold text-emerald-200 transition-colors hover:bg-emerald-500/25"
+              >
+                <FileCode2 className="h-4 w-4 shrink-0" />
+                <span className="leading-tight md:truncate">
+                  <span className="md:hidden">تصدير</span>
+                  <span className="hidden md:inline">DXF / تصدير</span>
+                </span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setBoqOpen(true)}
+              title="ملخص الكميات"
+              className="flex min-h-[44px] md:min-h-[40px] w-full flex-col md:flex-row items-center justify-center md:justify-start gap-0.5 md:gap-2 rounded-xl border border-amber-500/45 bg-amber-500/15 px-1 md:px-2.5 py-1 text-[9.5px] md:text-xs font-bold text-amber-200 transition-colors hover:bg-amber-500/25"
+            >
+              <ClipboardList className="h-4 w-4 shrink-0" />
+              <div className="flex flex-col items-center md:items-start leading-tight min-w-0">
+                <span className="md:truncate">
+                  <span className="md:hidden">الكميات</span>
+                  <span className="hidden md:inline">ملخص الكميات</span>
+                </span>
+                {solved.boq.afterMerge.savedLinear > 0 && (
+                  <span className="hidden md:inline font-num tabular-nums text-[10px] text-emerald-300">
+                    -{round2(solved.boq.afterMerge.savedLinear)} م.ط
+                  </span>
+                )}
+              </div>
+            </button>
+          </div>
         </div>
-      </div>
+      </aside>
 
       {/* Bulk Wall Thickness Modal */}
       {wallThicknessModalOpen && (

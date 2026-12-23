@@ -19,6 +19,7 @@ import {
   Keyboard,
   LayoutGrid,
   Link2,
+  Lock,
   Magnet,
   Maximize2,
   Merge,
@@ -36,6 +37,7 @@ import {
   Tag,
   Trash2,
   Undo2,
+  Unlock,
   X,
   ZoomIn,
   ZoomOut,
@@ -198,11 +200,122 @@ const COLUMN_PRESETS = [
   { w: 0.4, d: 0.4, label: '40×40' },
 ];
 
+function isTargetLocked(base: CadFloorPlan, target: CadSelection): boolean {
+  if (!target) return false;
+  if (target.kind === 'wall') {
+    const w = base.walls.find((item) => item.id === target.id);
+    return Boolean(w?.locked || w?.openings.some((o) => o.locked));
+  }
+  if (target.kind === 'column') {
+    return Boolean(base.columns.find((item) => item.id === target.id)?.locked);
+  }
+  if (target.kind === 'opening') {
+    const w = base.walls.find((item) => item.id === target.wallId);
+    const o = w?.openings.find((item) => item.id === target.id);
+    return Boolean(o?.locked || w?.locked);
+  }
+  if (target.kind === 'room') {
+    return Boolean(base.rooms.find((item) => item.id === target.id)?.locked);
+  }
+  if (target.kind === 'dimension') {
+    return Boolean(base.dimensions.find((item) => item.id === target.id)?.locked);
+  }
+  if (target.kind === 'rect') {
+    return Boolean((base.rectangles ?? []).find((item) => item.id === target.id)?.locked);
+  }
+  if (target.kind === 'circle') {
+    return Boolean((base.circles ?? []).find((item) => item.id === target.id)?.locked);
+  }
+  return Boolean(base.sketchLines.find((item) => item.id === target.id)?.locked);
+}
+
+function toggleTargetLockInPlan(
+  base: CadFloorPlan,
+  target: NonNullable<CadSelection>
+): { nextPlan: CadFloorPlan; locked: boolean } {
+  if (target.kind === 'wall') {
+    let locked = false;
+    const walls = base.walls.map((w) => {
+      if (w.id !== target.id) return w;
+      locked = !w.locked;
+      return { ...w, locked };
+    });
+    return { nextPlan: { ...base, walls }, locked };
+  }
+  if (target.kind === 'column') {
+    let locked = false;
+    const columns = base.columns.map((c) => {
+      if (c.id !== target.id) return c;
+      locked = !c.locked;
+      return { ...c, locked };
+    });
+    return { nextPlan: { ...base, columns }, locked };
+  }
+  if (target.kind === 'opening') {
+    let locked = false;
+    const walls = base.walls.map((w) => {
+      if (w.id !== target.wallId) return w;
+      return {
+        ...w,
+        openings: w.openings.map((o) => {
+          if (o.id !== target.id) return o;
+          locked = !o.locked;
+          return { ...o, locked };
+        }),
+      };
+    });
+    return { nextPlan: { ...base, walls }, locked };
+  }
+  if (target.kind === 'room') {
+    let locked = false;
+    const rooms = base.rooms.map((r) => {
+      if (r.id !== target.id) return r;
+      locked = !r.locked;
+      return { ...r, locked };
+    });
+    return { nextPlan: { ...base, rooms }, locked };
+  }
+  if (target.kind === 'dimension') {
+    let locked = false;
+    const dimensions = base.dimensions.map((d) => {
+      if (d.id !== target.id) return d;
+      locked = !d.locked;
+      return { ...d, locked };
+    });
+    return { nextPlan: { ...base, dimensions }, locked };
+  }
+  if (target.kind === 'rect') {
+    let locked = false;
+    const rectangles = (base.rectangles ?? []).map((r) => {
+      if (r.id !== target.id) return r;
+      locked = !r.locked;
+      return { ...r, locked };
+    });
+    return { nextPlan: { ...base, rectangles }, locked };
+  }
+  if (target.kind === 'circle') {
+    let locked = false;
+    const circles = (base.circles ?? []).map((c) => {
+      if (c.id !== target.id) return c;
+      locked = !c.locked;
+      return { ...c, locked };
+    });
+    return { nextPlan: { ...base, circles }, locked };
+  }
+  let locked = false;
+  const sketchLines = base.sketchLines.map((s) => {
+    if (s.id !== target.id) return s;
+    locked = !s.locked;
+    return { ...s, locked };
+  });
+  return { nextPlan: { ...base, sketchLines }, locked };
+}
+
 function removeTargetFromPlan(
   base: CadFloorPlan,
   target: CadSelection
 ): { nextPlan: CadFloorPlan; removed: boolean } {
-  if (!target) return { nextPlan: base, removed: false };
+  if (!target || isTargetLocked(base, target)) return { nextPlan: base, removed: false };
   if (target.kind === 'wall') {
     const walls = base.walls.filter((w) => w.id !== target.id);
     return { nextPlan: { ...base, walls }, removed: walls.length !== base.walls.length };
@@ -426,8 +539,9 @@ const NumericInlineInput: React.FC<{
   max?: number;
   ariaLabel?: string;
   className?: string;
+  disabled?: boolean;
   onCommit: (next: number) => void;
-}> = ({ value, min = 0.05, max = 500, ariaLabel, className, onCommit }) => {
+}> = ({ value, min = 0.05, max = 500, ariaLabel, className, disabled, onCommit }) => {
   const formatVal = (n: number) =>
     Number.isFinite(n) ? (Math.round(n * 100) / 100).toFixed(2).replace(/\.?0+$/, '') : '0';
   const [focused, setFocused] = useState(false);
@@ -455,6 +569,7 @@ const NumericInlineInput: React.FC<{
       type="text"
       inputMode="decimal"
       dir="ltr"
+      disabled={disabled}
       aria-label={ariaLabel}
       value={text}
       onFocus={(e) => {
@@ -1057,10 +1172,14 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
     updateActiveFloor((fl) => markFloorModified({ ...fl, cadPlan: next }));
   }, [clearTransientOverlays, updateActiveFloor]);
 
-  // Delete currently selected element
+  // Delete currently selected element (protected when individually locked)
   const deleteSelection = useCallback(() => {
     const sel = selectionRef.current;
     if (!sel) return;
+    if (isTargetLocked(planRef.current, sel)) {
+      onNotifyRef.current('الشكل مقفل — فك القفل أولاً لحذفه');
+      return;
+    }
     const { nextPlan, removed } = removeTargetFromPlan(planRef.current, sel);
     if (removed) {
       if (sel.kind === 'wall') {
@@ -1072,6 +1191,19 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
     }
     setSelection(null);
     setSuggestedRoom(null);
+  }, [commitPlan]);
+
+  // Toggle individual lock on currently selected shape
+  const toggleLockSelection = useCallback(() => {
+    const sel = selectionRef.current;
+    if (!sel) return;
+    const { nextPlan, locked } = toggleTargetLockInPlan(planRef.current, sel);
+    commitPlan(nextPlan);
+    onNotifyRef.current(
+      locked
+        ? 'تم قفل الشكل — محمي من التحريك والتعديل والحذف'
+        : 'تم فك قفل الشكل — جاهز للتعديل'
+    );
   }, [commitPlan]);
 
   // Fast local coordinate lookup using cached rect (refresh on pointerdown/resize/scroll)
@@ -1414,7 +1546,7 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
         // Drain up to 3 overlapping items at this spot
         for (let k = 0; k < 3; k++) {
           const hit = hitTestPlan(pt, working, eraseFilter, eraserSizePxRef.current);
-          if (!hit) break;
+          if (!hit || isTargetLocked(working, hit)) break;
           const { nextPlan, removed } = removeTargetFromPlan(working, hit);
           if (!removed) break;
           if (hit.kind === 'wall') eraseTouchedWallsRef.current = true;
@@ -1969,6 +2101,10 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
       const curSel = selectionRef.current;
       const hitHandle = hitTestSelectionHandle(local, currentPlan, curSel, vp, 22);
       if (curSel && hitHandle) {
+        if (isTargetLocked(currentPlan, curSel)) {
+          onNotifyRef.current('الشكل مقفل — فك القفل لتحريكه أو تعديله');
+          return;
+        }
         const isWall = curSel.kind === 'wall';
         const origWall = isWall ? currentPlan.walls.find((w) => w.id === curSel.id) : undefined;
         const detach = e.altKey;
@@ -2003,6 +2139,10 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
       const hit = hitTestPlan(rawWorld, currentPlan, 'all');
       setSelection(hit);
       if (hit) {
+        if (isTargetLocked(currentPlan, hit)) {
+          scheduleRender();
+          return;
+        }
         const bodyHandle = defaultBodyHandle(hit);
         if (bodyHandle) {
           const origWall = hit.kind === 'wall' ? currentPlan.walls.find((w) => w.id === hit.id) : undefined;
@@ -2677,6 +2817,10 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
 
   const handleSplitSelectedWall = () => {
     if (selection?.kind !== 'wall') return;
+    if (isTargetLocked(plan, selection)) {
+      onNotify('الجدار مقفل — فك القفل أولاً لتقسيمه');
+      return;
+    }
     const nextWalls = splitWallAtIntersectionsOrMidpoint(selection.id, plan.walls);
     if (!nextWalls) {
       onNotify('الجدار قصير جداً للتقسيم');
@@ -3277,9 +3421,9 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
           onNotify={onNotify}
         />
       ) : (
-        <>
+        <div className="flex flex-1 min-h-0 flex-row overflow-hidden">
           {/* Main Interactive Canvas */}
-          <div ref={containerRef} className="relative flex-1 min-h-0 overflow-hidden overscroll-none">
+          <div ref={containerRef} className="relative flex-1 min-w-0 min-h-0 overflow-hidden overscroll-none">
         <canvas
           ref={canvasRef}
           onPointerDown={handlePointerDown}
@@ -4007,7 +4151,9 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                     value={roundCad2(wallLength(selectedWall))}
                     min={0.1}
                     max={500}
+                    disabled={Boolean(selectedWall.locked)}
                     onCommit={(nextL) => {
+                      if (selectedWall.locked) return;
                       const curL = wallLength(selectedWall) || 1;
                       const ux = (selectedWall.x2 - selectedWall.x1) / curL;
                       const uy = (selectedWall.y2 - selectedWall.y1) / curL;
@@ -4031,14 +4177,16 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                         setSelection({ kind: 'wall', id: resolvedWallId });
                       }
                     }}
-                    className="font-num h-6 w-14 bg-transparent text-center font-bold text-emerald-300 outline-none"
+                    className="font-num h-6 w-14 bg-transparent text-center font-bold text-emerald-300 outline-none disabled:opacity-45"
                   />
                   <span className="text-[10px] text-slate-400">م</span>
                   <button
                     type="button"
+                    disabled={Boolean(selectedWall.locked)}
                     title="فتح لوحة الأرقام السريعة"
                     aria-label="لوحة الأرقام لطول الجدار"
                     onClick={() => {
+                      if (selectedWall.locked) return;
                       const curL = wallLength(selectedWall) || 1;
                       setWallThickness(selectedWall.thickness);
                       setPendingLength({
@@ -4050,7 +4198,7 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                         editWallId: selectedWall.id,
                       });
                     }}
-                    className="flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-cyan-300"
+                    className="flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-cyan-300 disabled:opacity-35"
                   >
                     <Keyboard className="h-3 w-3" />
                   </button>
@@ -4059,7 +4207,9 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                   <button
                     key={t}
                     type="button"
+                    disabled={Boolean(selectedWall.locked)}
                     onClick={() => {
+                      if (selectedWall.locked) return;
                       const updatedWalls = plan.walls.map((w) =>
                         w.id === selectedWall.id ? { ...w, thickness: t } : w
                       );
@@ -4074,7 +4224,7 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                         setSelection({ kind: 'wall', id: resolvedWallId });
                       }
                     }}
-                    className={`font-num h-7 rounded-lg border px-2 text-[11px] font-bold ${
+                    className={`font-num h-7 rounded-lg border px-2 text-[11px] font-bold disabled:opacity-40 ${
                       selectedWall.thickness === t
                         ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
                         : 'border-slate-700 bg-[#0b0f19] text-slate-300'
@@ -4085,21 +4235,38 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                 ))}
                 <button
                   type="button"
+                  disabled={Boolean(selectedWall.locked)}
                   onClick={handleSplitSelectedWall}
                   title="تقسيم الجدار عند التقاطعات أو في المنتصف"
-                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-2 text-[10.5px] font-bold text-slate-200 hover:border-cyan-400"
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-2 text-[10.5px] font-bold text-slate-200 hover:border-cyan-400 disabled:opacity-40"
                 >
                   <Scissors className="h-3 w-3" />
                   <span>تقسيم</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={deleteSelection}
-                  className="ms-auto flex h-8 w-8 items-center justify-center rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-300"
-                  aria-label="حذف الجدار"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                <div className="ms-auto flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={toggleLockSelection}
+                    className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[10.5px] font-bold transition-colors ${
+                      selectedWall.locked
+                        ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                        : 'border-slate-700 bg-[#0b0f19] text-slate-300 hover:border-amber-400/70'
+                    }`}
+                    aria-label={selectedWall.locked ? 'فك قفل الجدار' : 'قفل الجدار'}
+                  >
+                    {selectedWall.locked ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+                    <span>{selectedWall.locked ? 'فك القفل' : 'قفل'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(selectedWall.locked)}
+                    onClick={deleteSelection}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-300 disabled:opacity-35"
+                    aria-label="حذف الجدار"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             )}
 
@@ -4112,7 +4279,9 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                     value={Math.round(selectedColumn.width * 100)}
                     min={10}
                     max={250}
+                    disabled={Boolean(selectedColumn.locked)}
                     onCommit={(cm) =>
+                      !selectedColumn.locked &&
                       commitPlan({
                         ...plan,
                         columns: plan.columns.map((c) =>
@@ -4120,7 +4289,7 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                         ),
                       })
                     }
-                    className="font-num h-6 w-11 bg-transparent text-center font-bold text-slate-100 outline-none"
+                    className="font-num h-6 w-11 bg-transparent text-center font-bold text-slate-100 outline-none disabled:opacity-45"
                   />
                   <span className="text-slate-500">×</span>
                   <NumericInlineInput
@@ -4128,7 +4297,9 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                     value={Math.round(selectedColumn.depth * 100)}
                     min={10}
                     max={250}
+                    disabled={Boolean(selectedColumn.locked)}
                     onCommit={(cm) =>
+                      !selectedColumn.locked &&
                       commitPlan({
                         ...plan,
                         columns: plan.columns.map((c) =>
@@ -4136,12 +4307,13 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                         ),
                       })
                     }
-                    className="font-num h-6 w-11 bg-transparent text-center font-bold text-slate-100 outline-none"
+                    className="font-num h-6 w-11 bg-transparent text-center font-bold text-slate-100 outline-none disabled:opacity-45"
                   />
                   <span className="text-[10px] text-slate-400">سم</span>
                 </div>
                 <button
                   type="button"
+                  disabled={Boolean(selectedColumn.locked)}
                   onClick={() =>
                     commitPlan({
                       ...plan,
@@ -4152,19 +4324,35 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                       ),
                     })
                   }
-                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-2 text-[11px] font-bold text-slate-200"
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-2 text-[11px] font-bold text-slate-200 disabled:opacity-40"
                 >
                   <RotateCw className="h-3 w-3" />
                   <span>تدوير</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={deleteSelection}
-                  className="ms-auto flex h-8 w-8 items-center justify-center rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-300"
-                  aria-label="حذف العمود"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                <div className="ms-auto flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={toggleLockSelection}
+                    className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[10.5px] font-bold transition-colors ${
+                      selectedColumn.locked
+                        ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                        : 'border-slate-700 bg-[#0b0f19] text-slate-300 hover:border-amber-400/70'
+                    }`}
+                    aria-label={selectedColumn.locked ? 'فك قفل العمود' : 'قفل العمود'}
+                  >
+                    {selectedColumn.locked ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+                    <span>{selectedColumn.locked ? 'فك القفل' : 'قفل'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(selectedColumn.locked)}
+                    onClick={deleteSelection}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-300 disabled:opacity-35"
+                    aria-label="حذف العمود"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             )}
 
@@ -4186,7 +4374,9 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                     ? opStyle === 'single' || opStyle === 'folding' || opStyle === 'pocket'
                     : opStyle === 'casement_single';
 
+                const opLocked = Boolean(op.locked || opWall.locked);
                 const patchOpening = (patch: Partial<CadOpening>) => {
+                  if (opLocked) return;
                   commitPlan({
                     ...plan,
                     walls: plan.walls.map((w) =>
@@ -4211,6 +4401,7 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                     </span>
                     <select
                       aria-label="نمط الفتحة"
+                      disabled={opLocked}
                       value={opStyle}
                       onChange={(e) => {
                         const nextStyle = e.target.value as CadOpeningStyle;
@@ -4232,7 +4423,7 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                           });
                         }
                       }}
-                      className="h-7 rounded-lg border border-slate-700 bg-[#0b0f19] px-1.5 text-[11px] font-bold text-slate-100"
+                      className="h-7 rounded-lg border border-slate-700 bg-[#0b0f19] px-1.5 text-[11px] font-bold text-slate-100 disabled:opacity-40"
                     >
                       {(op.kind === 'door' ? CAD_DOOR_STYLES : CAD_WINDOW_STYLES).map((st) => (
                         <option key={st.value} value={st.value}>
@@ -4242,9 +4433,10 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                     </select>
                     <select
                       aria-label="مادة الفتحة"
+                      disabled={opLocked}
                       value={op.subtype}
                       onChange={(e) => patchOpening({ subtype: e.target.value as CadOpeningSubtype })}
-                      className="h-7 rounded-lg border border-slate-700 bg-[#0b0f19] px-1.5 text-[11px] font-bold text-slate-100"
+                      className="h-7 rounded-lg border border-slate-700 bg-[#0b0f19] px-1.5 text-[11px] font-bold text-slate-100 disabled:opacity-40"
                     >
                       {CAD_OPENING_SUBTYPE_LABELS[op.kind].map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -4257,6 +4449,7 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                         value={op.width}
                         min={0.3}
                         max={Math.max(0.3, opWallLen - 0.04)}
+                        disabled={opLocked}
                         ariaLabel="عرض الفتحة"
                         onCommit={(v) => {
                           const clampedW = Math.min(roundCad2(v), Math.max(0.3, opWallLen - 0.04));
@@ -4266,16 +4459,17 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                           );
                           patchOpening({ width: clampedW, offsetFromStart: roundCad(clampedOff) });
                         }}
-                        className="font-num w-11 bg-transparent text-center font-bold text-cyan-300 outline-none"
+                        className="font-num w-11 bg-transparent text-center font-bold text-cyan-300 outline-none disabled:opacity-45"
                       />
                       <span>×</span>
                       <NumericInlineInput
                         value={op.height}
                         min={0.3}
                         max={8}
+                        disabled={opLocked}
                         ariaLabel="ارتفاع الفتحة"
                         onCommit={(v) => patchOpening({ height: roundCad2(v) })}
-                        className="font-num w-11 bg-transparent text-center font-bold text-cyan-300 outline-none"
+                        className="font-num w-11 bg-transparent text-center font-bold text-cyan-300 outline-none disabled:opacity-45"
                       />
                     </div>
                     {op.kind === 'window' && (
@@ -4285,9 +4479,10 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                           value={op.sillHeight}
                           min={0}
                           max={2.5}
+                          disabled={opLocked}
                           ariaLabel="ارتفاع الجلسة"
                           onCommit={(v) => patchOpening({ sillHeight: roundCad2(v) })}
-                          className="font-num w-10 bg-transparent text-center font-bold text-cyan-300 outline-none"
+                          className="font-num w-10 bg-transparent text-center font-bold text-cyan-300 outline-none disabled:opacity-45"
                         />
                       </label>
                     )}
@@ -4297,6 +4492,7 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                         value={distFromStart}
                         min={0}
                         max={Math.max(0.02, opWallLen - op.width - 0.02)}
+                        disabled={opLocked}
                         ariaLabel="المسافة عن الزاوية"
                         onCommit={(dStart) => {
                           const nextOff = Math.max(
@@ -4305,14 +4501,15 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                           );
                           patchOpening({ offsetFromStart: roundCad(nextOff) });
                         }}
-                        className="font-num w-12 bg-transparent text-center font-bold text-emerald-300 outline-none"
+                        className="font-num w-12 bg-transparent text-center font-bold text-emerald-300 outline-none disabled:opacity-45"
                       />
                     </label>
                     <button
                       type="button"
+                      disabled={opLocked}
                       title="توسيط الفتحة في منتصف الجدار"
                       onClick={() => patchOpening({ offsetFromStart: roundCad(opWallLen / 2) })}
-                      className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-2 text-[10.5px] font-bold text-slate-200"
+                      className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0f19] px-2 text-[10.5px] font-bold text-slate-200 disabled:opacity-40"
                     >
                       <AlignHorizontalJustifyCenter className="h-3 w-3" />
                       <span>توسيط</span>
@@ -4320,9 +4517,10 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                     {canFlipSwing && (
                       <button
                         type="button"
+                        disabled={opLocked}
                         title="عكس جهة الفتح"
                         onClick={() => patchOpening({ swingDir: op.swingDir === -1 ? 1 : -1 })}
-                        className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-700 bg-[#0b0f19] text-slate-200"
+                        className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-700 bg-[#0b0f19] text-slate-200 disabled:opacity-40"
                       >
                         <FlipHorizontal2 className="h-3.5 w-3.5" />
                       </button>
@@ -4330,21 +4528,38 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                     {canFlipHinge && (
                       <button
                         type="button"
+                        disabled={opLocked}
                         title="عكس المفصلة / الاتجاه"
                         onClick={() => patchOpening({ hingeSide: op.hingeSide === -1 ? 1 : -1 })}
-                        className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-700 bg-[#0b0f19] text-slate-200"
+                        className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-700 bg-[#0b0f19] text-slate-200 disabled:opacity-40"
                       >
                         <ArrowLeftRight className="h-3.5 w-3.5" />
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={deleteSelection}
-                      className="ms-auto flex h-8 w-8 items-center justify-center rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-300"
-                      aria-label="حذف الفتحة"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    <div className="ms-auto flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={toggleLockSelection}
+                        className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[10.5px] font-bold transition-colors ${
+                          op.locked
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                            : 'border-slate-700 bg-[#0b0f19] text-slate-300 hover:border-amber-400/70'
+                        }`}
+                        aria-label={op.locked ? 'فك قفل الفتحة' : 'قفل الفتحة'}
+                      >
+                        {op.locked ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+                        <span>{op.locked ? 'فك القفل' : 'قفل'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(op.locked || opWall.locked)}
+                        onClick={deleteSelection}
+                        className="flex h-8 w-8 items-center justify-center rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-300 disabled:opacity-35"
+                        aria-label="حذف الفتحة"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
                 );
               })()}
@@ -4358,21 +4573,39 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                       {selectedRoom.area.toFixed(2)} م² · محيط {selectedRoom.perimeter.toFixed(2)} م
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={deleteSelection}
-                    className="flex h-7 w-7 items-center justify-center rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-300"
-                    aria-label="حذف تسمية الفراغ"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={toggleLockSelection}
+                      className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[10.5px] font-bold transition-colors ${
+                        selectedRoom.locked
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                          : 'border-slate-700 bg-[#0b0f19] text-slate-300 hover:border-amber-400/70'
+                      }`}
+                      aria-label={selectedRoom.locked ? 'فك قفل الفراغ' : 'قفل الفراغ'}
+                    >
+                      {selectedRoom.locked ? <Unlock className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
+                      <span>{selectedRoom.locked ? 'فك القفل' : 'قفل'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(selectedRoom.locked)}
+                      onClick={deleteSelection}
+                      className="flex h-7 w-7 items-center justify-center rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-300 disabled:opacity-35"
+                      aria-label="حذف تسمية الفراغ"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
                 <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
                   {CAD_ROOM_FUNCTIONS.filter((p) => p.key !== 'custom').map((preset) => (
                     <button
                       key={preset.key}
                       type="button"
+                      disabled={Boolean(selectedRoom.locked)}
                       onClick={() =>
+                        !selectedRoom.locked &&
                         commitPlan({
                           ...plan,
                           rooms: plan.rooms.map((r) =>
@@ -4382,7 +4615,7 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                           ),
                         })
                       }
-                      className={`h-7 shrink-0 rounded-lg border px-2 text-[11px] font-bold ${
+                      className={`h-7 shrink-0 rounded-lg border px-2 text-[11px] font-bold disabled:opacity-40 ${
                         selectedRoom.label === preset.label
                           ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
                           : 'border-slate-700 bg-[#0b0f19] text-slate-300'
@@ -4393,8 +4626,10 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                   ))}
                   <input
                     type="text"
+                    disabled={Boolean(selectedRoom.locked)}
                     value={selectedRoom.label}
                     onChange={(e) =>
+                      !selectedRoom.locked &&
                       commitPlan({
                         ...plan,
                         rooms: plan.rooms.map((r) =>
@@ -4405,7 +4640,7 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                       })
                     }
                     placeholder="اسم مخصص"
-                    className="h-7 w-24 shrink-0 rounded-lg border border-slate-700 bg-[#0b0f19] px-2 text-[11px] font-bold text-slate-100 outline-none"
+                    className="h-7 w-24 shrink-0 rounded-lg border border-slate-700 bg-[#0b0f19] px-2 text-[11px] font-bold text-slate-100 outline-none disabled:opacity-40"
                   />
                 </div>
               </div>
@@ -4416,8 +4651,10 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                 <span className="font-bold text-emerald-300">خط بُعد</span>
                 <input
                   type="text"
+                  disabled={Boolean(selectedDim.locked)}
                   value={selectedDim.overrideText ?? ''}
                   onChange={(e) =>
+                    !selectedDim.locked &&
                     commitPlan({
                       ...plan,
                       dimensions: plan.dimensions.map((d) =>
@@ -4426,11 +4663,13 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                     })
                   }
                   placeholder={`${Math.hypot(selectedDim.x2 - selectedDim.x1, selectedDim.y2 - selectedDim.y1).toFixed(2)} م`}
-                  className="font-num h-7 w-24 rounded-lg border border-slate-700 bg-[#0b0f19] px-2 text-center text-[11px] font-bold text-emerald-300 outline-none"
+                  className="font-num h-7 w-24 rounded-lg border border-slate-700 bg-[#0b0f19] px-2 text-center text-[11px] font-bold text-emerald-300 outline-none disabled:opacity-40"
                 />
                 <button
                   type="button"
+                  disabled={Boolean(selectedDim.locked)}
                   onClick={() =>
+                    !selectedDim.locked &&
                     commitPlan({
                       ...plan,
                       dimensions: plan.dimensions.map((d) =>
@@ -4438,18 +4677,34 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                       ),
                     })
                   }
-                  className="h-7 rounded-lg border border-slate-700 bg-[#0b0f19] px-2 text-[11px] font-bold text-slate-200"
+                  className="h-7 rounded-lg border border-slate-700 bg-[#0b0f19] px-2 text-[11px] font-bold text-slate-200 disabled:opacity-40"
                 >
                   عكس الجهة
                 </button>
-                <button
-                  type="button"
-                  onClick={deleteSelection}
-                  className="ms-auto flex h-8 w-8 items-center justify-center rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-300"
-                  aria-label="حذف خط البعد"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                <div className="ms-auto flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={toggleLockSelection}
+                    className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[10.5px] font-bold transition-colors ${
+                      selectedDim.locked
+                        ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                        : 'border-slate-700 bg-[#0b0f19] text-slate-300 hover:border-amber-400/70'
+                    }`}
+                    aria-label={selectedDim.locked ? 'فك قفل البعد' : 'قفل البعد'}
+                  >
+                    {selectedDim.locked ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+                    <span>{selectedDim.locked ? 'فك القفل' : 'قفل'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(selectedDim.locked)}
+                    onClick={deleteSelection}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-300 disabled:opacity-35"
+                    aria-label="حذف خط البعد"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             )}
 
@@ -4459,14 +4714,30 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                 <span className="font-num text-[11px] text-slate-300 tabular-nums">
                   {Math.hypot(selectedSketch.x2 - selectedSketch.x1, selectedSketch.y2 - selectedSketch.y1).toFixed(2)} م
                 </span>
-                <button
-                  type="button"
-                  onClick={deleteSelection}
-                  className="ms-auto flex h-8 w-8 items-center justify-center rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-300"
-                  aria-label="حذف الخط"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                <div className="ms-auto flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={toggleLockSelection}
+                    className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[10.5px] font-bold transition-colors ${
+                      selectedSketch.locked
+                        ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                        : 'border-slate-700 bg-[#0b0f19] text-slate-300 hover:border-amber-400/70'
+                    }`}
+                    aria-label={selectedSketch.locked ? 'فك قفل الخط' : 'قفل الخط'}
+                  >
+                    {selectedSketch.locked ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+                    <span>{selectedSketch.locked ? 'فك القفل' : 'قفل'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(selectedSketch.locked)}
+                    onClick={deleteSelection}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-300 disabled:opacity-35"
+                    aria-label="حذف الخط"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             )}
 
@@ -4480,7 +4751,9 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                     value={selectedRect.width}
                     min={0.05}
                     max={500}
+                    disabled={Boolean(selectedRect.locked)}
                     onCommit={(v) =>
+                      !selectedRect.locked &&
                       commitPlan({
                         ...plan,
                         rectangles: (plan.rectangles ?? []).map((r) =>
@@ -4488,7 +4761,7 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                         ),
                       })
                     }
-                    className="font-num w-12 bg-transparent text-center font-bold text-cyan-300 outline-none"
+                    className="font-num w-12 bg-transparent text-center font-bold text-cyan-300 outline-none disabled:opacity-45"
                   />
                   <span>×</span>
                   <NumericInlineInput
@@ -4496,7 +4769,9 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                     value={selectedRect.height}
                     min={0.05}
                     max={500}
+                    disabled={Boolean(selectedRect.locked)}
                     onCommit={(v) =>
+                      !selectedRect.locked &&
                       commitPlan({
                         ...plan,
                         rectangles: (plan.rectangles ?? []).map((r) =>
@@ -4504,7 +4779,7 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                         ),
                       })
                     }
-                    className="font-num w-12 bg-transparent text-center font-bold text-cyan-300 outline-none"
+                    className="font-num w-12 bg-transparent text-center font-bold text-cyan-300 outline-none disabled:opacity-45"
                   />
                   <span className="text-slate-400">م</span>
                 </div>
@@ -4513,7 +4788,9 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                 </span>
                 <button
                   type="button"
+                  disabled={Boolean(selectedRect.locked)}
                   onClick={() =>
+                    !selectedRect.locked &&
                     commitPlan({
                       ...plan,
                       rectangles: (plan.rectangles ?? []).map((r) =>
@@ -4521,7 +4798,7 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                       ),
                     })
                   }
-                  className={`h-7 rounded-lg border px-2 text-[10.5px] font-bold ${
+                  className={`h-7 rounded-lg border px-2 text-[10.5px] font-bold disabled:opacity-40 ${
                     selectedRect.filled
                       ? 'border-sky-400 bg-sky-500/20 text-sky-200'
                       : 'border-slate-700 bg-[#0b0f19] text-slate-300'
@@ -4531,7 +4808,9 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                 </button>
                 <button
                   type="button"
+                  disabled={Boolean(selectedRect.locked)}
                   onClick={() => {
+                    if (selectedRect.locked) return;
                     const { x: rx, y: ry, width: rw, height: rh } = selectedRect;
                     const h = getFloorHeight(activeFloor);
                     const mk = (x1: number, y1: number, x2: number, y2: number): CadWall => ({
@@ -4574,18 +4853,34 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                         : 'تم تحويل المستطيل إلى 4 جدران'
                     );
                   }}
-                  className="h-7 rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-2 text-[10.5px] font-bold text-emerald-200"
+                  className="h-7 rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-2 text-[10.5px] font-bold text-emerald-200 disabled:opacity-40"
                 >
                   تحويل لجدران
                 </button>
-                <button
-                  type="button"
-                  onClick={deleteSelection}
-                  className="ms-auto flex h-8 w-8 items-center justify-center rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-300"
-                  aria-label="حذف المستطيل"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                <div className="ms-auto flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={toggleLockSelection}
+                    className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[10.5px] font-bold transition-colors ${
+                      selectedRect.locked
+                        ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                        : 'border-slate-700 bg-[#0b0f19] text-slate-300 hover:border-amber-400/70'
+                    }`}
+                    aria-label={selectedRect.locked ? 'فك قفل المستطيل' : 'قفل المستطيل'}
+                  >
+                    {selectedRect.locked ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+                    <span>{selectedRect.locked ? 'فك القفل' : 'قفل'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(selectedRect.locked)}
+                    onClick={deleteSelection}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-300 disabled:opacity-35"
+                    aria-label="حذف المستطيل"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             )}
 
@@ -4599,7 +4894,9 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                     value={selectedCircle.radius}
                     min={0.05}
                     max={500}
+                    disabled={Boolean(selectedCircle.locked)}
                     onCommit={(v) =>
+                      !selectedCircle.locked &&
                       commitPlan({
                         ...plan,
                         circles: (plan.circles ?? []).map((c) =>
@@ -4607,7 +4904,7 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                         ),
                       })
                     }
-                    className="font-num w-12 bg-transparent text-center font-bold text-cyan-300 outline-none"
+                    className="font-num w-12 bg-transparent text-center font-bold text-cyan-300 outline-none disabled:opacity-45"
                   />
                   <span className="text-slate-400">م</span>
                 </div>
@@ -4618,7 +4915,9 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                     value={roundCad2(selectedCircle.radius * 2)}
                     min={0.1}
                     max={1000}
+                    disabled={Boolean(selectedCircle.locked)}
                     onCommit={(d) =>
+                      !selectedCircle.locked &&
                       commitPlan({
                         ...plan,
                         circles: (plan.circles ?? []).map((c) =>
@@ -4626,7 +4925,7 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                         ),
                       })
                     }
-                    className="font-num w-12 bg-transparent text-center font-bold text-cyan-300 outline-none"
+                    className="font-num w-12 bg-transparent text-center font-bold text-cyan-300 outline-none disabled:opacity-45"
                   />
                   <span className="text-slate-400">م</span>
                 </div>
@@ -4635,7 +4934,9 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                 </span>
                 <button
                   type="button"
+                  disabled={Boolean(selectedCircle.locked)}
                   onClick={() =>
+                    !selectedCircle.locked &&
                     commitPlan({
                       ...plan,
                       circles: (plan.circles ?? []).map((c) =>
@@ -4643,7 +4944,7 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                       ),
                     })
                   }
-                  className={`h-7 rounded-lg border px-2 text-[10.5px] font-bold ${
+                  className={`h-7 rounded-lg border px-2 text-[10.5px] font-bold disabled:opacity-40 ${
                     selectedCircle.filled
                       ? 'border-sky-400 bg-sky-500/20 text-sky-200'
                       : 'border-slate-700 bg-[#0b0f19] text-slate-300'
@@ -4651,64 +4952,116 @@ export const MiniCadView: React.FC<MiniCadViewProps> = ({
                 >
                   {selectedCircle.filled ? 'معبأ' : 'مفرغ'}
                 </button>
-                <button
-                  type="button"
-                  onClick={deleteSelection}
-                  className="ms-auto flex h-8 w-8 items-center justify-center rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-300"
-                  aria-label="حذف الدائرة"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                <div className="ms-auto flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={toggleLockSelection}
+                    className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[10.5px] font-bold transition-colors ${
+                      selectedCircle.locked
+                        ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                        : 'border-slate-700 bg-[#0b0f19] text-slate-300 hover:border-amber-400/70'
+                    }`}
+                    aria-label={selectedCircle.locked ? 'فك قفل الدائرة' : 'قفل الدائرة'}
+                  >
+                    {selectedCircle.locked ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+                    <span>{selectedCircle.locked ? 'فك القفل' : 'قفل'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(selectedCircle.locked)}
+                    onClick={deleteSelection}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-300 disabled:opacity-35"
+                    aria-label="حذف الدائرة"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             )}
           </div>
         )}
       </div>
 
-      {/* Ergonomic Bottom Drawing Toolbar (All tools visible: 2 balanced rows on mobile, 1 row on desktop) */}
-      <div className="shrink-0 border-t border-emerald-500/35 bg-[#111827] px-1.5 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]">
-        <div className="grid grid-cols-6 gap-1 md:flex md:flex-nowrap md:items-center md:justify-center md:overflow-x-auto md:no-scrollbar">
-          {TOOL_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = tool === item.id;
-            const isErase = item.id === 'erase';
+      {/* Organized Left Vertical Drawing Tools Sidebar (end edge in RTL = LEFT side of screen) */}
+      <aside
+        aria-label="أدوات الرسم اليدوي"
+        className="flex w-[64px] md:w-[88px] shrink-0 flex-col border-s border-emerald-500/30 bg-[#111827] px-1 md:px-1.5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] overflow-y-auto no-scrollbar"
+      >
+        <div className="flex flex-1 min-h-0 flex-col gap-1.5">
+          {[
+            { title: 'تحكم', ids: ['select', 'pan'] as CadTool[] },
+            { title: 'عناصر', ids: ['wall', 'column', 'opening', 'room'] as CadTool[] },
+            { title: 'رسم وبُعد', ids: ['sketch', 'rect', 'circle', 'dimension'] as CadTool[] },
+          ].map((group, groupIdx) => (
+            <div
+              key={group.title}
+              className={`flex flex-col gap-1 ${
+                groupIdx > 0 ? 'border-t border-slate-800/80 pt-1.5' : ''
+              }`}
+            >
+              <span className="hidden md:block text-center text-[9.5px] font-bold text-slate-500">
+                {group.title}
+              </span>
+              {group.ids.map((id) => {
+                const item = TOOL_ITEMS.find((t) => t.id === id);
+                if (!item) return null;
+                const Icon = item.icon;
+                const active = tool === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => selectTool(item.id)}
+                    title={item.label}
+                    className={`flex min-h-[42px] md:min-h-[46px] w-full flex-col items-center justify-center gap-0.5 rounded-xl border px-1 text-[9.5px] md:text-[10.5px] font-bold whitespace-nowrap transition active:scale-95 ${
+                      active
+                        ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200 shadow-[0_0_16px_-6px_rgba(16,185,129,0.7)]'
+                        : 'border-slate-800 bg-[#0b0f19] text-slate-300 hover:border-slate-600'
+                    }`}
+                  >
+                    <Icon
+                      className={`h-4 w-4 md:h-[18px] md:w-[18px] ${
+                        active ? 'text-emerald-300' : 'text-slate-400'
+                      }`}
+                    />
+                    <span className="leading-none">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+
+          {/* Eraser anchored cleanly at bottom of the left rail */}
+          {(() => {
+            const eraseItem = TOOL_ITEMS.find((t) => t.id === 'erase');
+            if (!eraseItem) return null;
+            const EraseIcon = eraseItem.icon;
+            const active = tool === 'erase';
             return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => selectTool(item.id)}
-                className={`flex min-h-[46px] md:min-h-[52px] md:flex-1 md:min-w-[56px] md:max-w-[82px] items-center justify-center rounded-xl border px-1 text-[10.5px] md:text-[11px] font-bold whitespace-nowrap transition active:scale-95 ${
-                  isErase
-                    ? 'col-span-2 flex-row gap-1.5 md:col-span-1 md:flex-col md:gap-1'
-                    : 'flex-col gap-0.5 md:gap-1'
-                } ${
-                  active
-                    ? isErase
-                      ? 'border-rose-400 bg-rose-500/25 text-rose-100 shadow-[0_0_16px_-6px_rgba(244,63,94,0.75)]'
-                      : 'border-emerald-400 bg-emerald-500/20 text-emerald-200 shadow-[0_0_16px_-6px_rgba(16,185,129,0.7)]'
-                    : isErase
-                      ? 'border-rose-500/35 bg-rose-500/10 text-rose-200 hover:border-rose-400/70'
-                      : 'border-slate-800 bg-[#0b0f19] text-slate-300 hover:border-slate-600'
-                }`}
-              >
-                <Icon
-                  className={`h-4 w-4 md:h-5 md:w-5 ${
+              <div className="mt-auto border-t border-slate-800/80 pt-1.5">
+                <button
+                  type="button"
+                  onClick={() => selectTool('erase')}
+                  title={eraseItem.label}
+                  className={`flex min-h-[44px] md:min-h-[48px] w-full flex-col items-center justify-center gap-0.5 rounded-xl border px-1 text-[9.5px] md:text-[10.5px] font-bold whitespace-nowrap transition active:scale-95 ${
                     active
-                      ? isErase
-                        ? 'text-rose-200'
-                        : 'text-emerald-300'
-                      : isErase
-                        ? 'text-rose-300'
-                        : 'text-slate-400'
+                      ? 'border-rose-400 bg-rose-500/25 text-rose-100 shadow-[0_0_16px_-6px_rgba(244,63,94,0.75)]'
+                      : 'border-rose-500/35 bg-rose-500/10 text-rose-200 hover:border-rose-400/70'
                   }`}
-                />
-                <span className="leading-none">{item.label}</span>
-              </button>
+                >
+                  <EraseIcon
+                    className={`h-4 w-4 md:h-[18px] md:w-[18px] ${
+                      active ? 'text-rose-200' : 'text-rose-300'
+                    }`}
+                  />
+                  <span className="leading-none">{eraseItem.label}</span>
+                </button>
+              </div>
             );
-          })}
+          })()}
         </div>
-      </div>
-        </>
+      </aside>
+        </div>
       )}
 
       {/* Quick Numeric Length Input Modal */}

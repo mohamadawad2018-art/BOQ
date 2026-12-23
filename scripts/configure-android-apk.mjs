@@ -74,6 +74,10 @@ const permissionsToEnsure = [
     name: 'android.permission.READ_MEDIA_IMAGES',
     tag: '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
   },
+  {
+    name: 'android.permission.RECORD_AUDIO',
+    tag: '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
+  },
 ];
 
 for (const perm of permissionsToEnsure) {
@@ -84,6 +88,9 @@ for (const perm of permissionsToEnsure) {
 
 if (!manifest.includes('<queries>')) {
   const queriesBlock = `    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
@@ -106,6 +113,9 @@ if (!manifest.includes('<queries>')) {
         </intent>
     </queries>`;
   manifest = manifest.replace('</manifest>', `${queriesBlock}\n</manifest>`);
+} else if (!manifest.includes('android.speech.RecognitionService')) {
+  const speechQuery = `        <intent>\n            <action android:name="android.speech.RecognitionService" />\n        </intent>\n    </queries>`;
+  manifest = manifest.replace('</queries>', speechQuery);
 }
 
 if (!manifest.includes('androidx.core.content.FileProvider')) {

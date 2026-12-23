@@ -11,6 +11,7 @@ export type ResumableMainTab =
   | 'photos'
   | 'reports'
   | 'registry'
+  | 'wastage'
   | 'passwords';
 
 export type ResumableMechanicsSubTab =
@@ -101,6 +102,7 @@ const VALID_MAIN_TABS = new Set<ResumableMainTab>([
   'photos',
   'reports',
   'registry',
+  'wastage',
   'passwords',
 ]);
 

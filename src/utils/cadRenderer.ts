@@ -954,6 +954,82 @@ function drawGripDot(
   ctx.restore();
 }
 
+function drawLockBadge(ctx: CanvasRenderingContext2D, x: number, y: number, radius = 8) {
+  ctx.save();
+  ctx.fillStyle = '#0f172a';
+  ctx.strokeStyle = '#f59e0b';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  const bw = radius * 0.92;
+  const bh = radius * 0.72;
+  const bx = x - bw / 2;
+  const by = y - bh * 0.28;
+  // Shackle
+  ctx.strokeStyle = '#fbbf24';
+  ctx.lineWidth = Math.max(1.2, radius * 0.16);
+  ctx.beginPath();
+  ctx.arc(x, by, bw * 0.32, Math.PI, 0, false);
+  ctx.stroke();
+  // Lock body
+  ctx.fillStyle = '#f59e0b';
+  drawRoundedRect(ctx, bx, by, bw, bh, 1.8);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawLockedItemBadges(
+  ctx: CanvasRenderingContext2D,
+  plan: CadFloorPlan,
+  vp: CadViewport
+) {
+  const ox = vp.offsetX;
+  const oy = vp.offsetY;
+  const z = vp.zoom;
+  const sx = (x: number) => ox + x * z;
+  const sy = (y: number) => oy - y * z;
+
+  for (const w of plan.walls) {
+    if (w.locked) {
+      drawLockBadge(ctx, sx((w.x1 + w.x2) * 0.5), sy((w.y1 + w.y2) * 0.5), 7.5);
+    }
+    const len = wallLength(w);
+    if (len < 0.05) continue;
+    for (const op of w.openings) {
+      if (!op.locked) continue;
+      const px = w.x1 + ((w.x2 - w.x1) * op.offsetFromStart) / len;
+      const py = w.y1 + ((w.y2 - w.y1) * op.offsetFromStart) / len;
+      drawLockBadge(ctx, sx(px), sy(py), 7);
+    }
+  }
+  for (const col of plan.columns) {
+    if (col.locked) drawLockBadge(ctx, sx(col.x), sy(col.y), 7.5);
+  }
+  for (const r of plan.rectangles ?? []) {
+    if (r.locked) drawLockBadge(ctx, sx(r.x + r.width * 0.5), sy(r.y + r.height * 0.5), 8);
+  }
+  for (const c of plan.circles ?? []) {
+    if (c.locked) drawLockBadge(ctx, sx(c.cx), sy(c.cy), 8);
+  }
+  for (const sl of plan.sketchLines) {
+    if (sl.locked) drawLockBadge(ctx, sx((sl.x1 + sl.x2) * 0.5), sy((sl.y1 + sl.y2) * 0.5), 7);
+  }
+  for (const rm of plan.rooms) {
+    if (rm.locked) drawLockBadge(ctx, sx(rm.labelX), sy(rm.labelY) - 18, 7.5);
+  }
+  for (const d of plan.dimensions) {
+    if (!d.locked) continue;
+    const len = Math.hypot(d.x2 - d.x1, d.y2 - d.y1) || 1;
+    const nx = -(d.y2 - d.y1) / len;
+    const ny = (d.x2 - d.x1) / len;
+    const off = d.offset || 0.45;
+    drawLockBadge(ctx, sx((d.x1 + d.x2) * 0.5 + nx * off), sy((d.y1 + d.y2) * 0.5 + ny * off) - 14, 6.5);
+  }
+}
+
 function drawSelectionHandles(
   ctx: CanvasRenderingContext2D,
   plan: CadFloorPlan,
@@ -970,6 +1046,10 @@ function drawSelectionHandles(
   if (selection.kind === 'wall') {
     const w = plan.walls.find((item) => item.id === selection.id);
     if (!w) return;
+    if (w.locked) {
+      drawLockBadge(ctx, sx((w.x1 + w.x2) * 0.5), sy((w.y1 + w.y2) * 0.5), 10);
+      return;
+    }
     drawGripDot(ctx, sx(w.x1), sy(w.y1), activeHandle === 'wall-start', 'circle', '#22d3ee');
     drawGripDot(ctx, sx(w.x2), sy(w.y2), activeHandle === 'wall-end', 'circle', '#22d3ee');
     drawGripDot(
@@ -983,11 +1063,19 @@ function drawSelectionHandles(
   } else if (selection.kind === 'sketch') {
     const sl = plan.sketchLines.find((item) => item.id === selection.id);
     if (!sl) return;
+    if (sl.locked) {
+      drawLockBadge(ctx, sx((sl.x1 + sl.x2) * 0.5), sy((sl.y1 + sl.y2) * 0.5), 10);
+      return;
+    }
     drawGripDot(ctx, sx(sl.x1), sy(sl.y1), activeHandle === 'sketch-start', 'circle', '#c084fc');
     drawGripDot(ctx, sx(sl.x2), sy(sl.y2), activeHandle === 'sketch-end', 'circle', '#c084fc');
   } else if (selection.kind === 'rect') {
     const r = (plan.rectangles ?? []).find((item) => item.id === selection.id);
     if (!r) return;
+    if (r.locked) {
+      drawLockBadge(ctx, sx(r.x + r.width * 0.5), sy(r.y + r.height * 0.5), 10.5);
+      return;
+    }
     drawGripDot(ctx, sx(r.x), sy(r.y + r.height), activeHandle === 'rect-nw');
     drawGripDot(ctx, sx(r.x + r.width), sy(r.y + r.height), activeHandle === 'rect-ne');
     drawGripDot(ctx, sx(r.x + r.width), sy(r.y), activeHandle === 'rect-se');
@@ -995,11 +1083,19 @@ function drawSelectionHandles(
   } else if (selection.kind === 'circle') {
     const c = (plan.circles ?? []).find((item) => item.id === selection.id);
     if (!c) return;
+    if (c.locked) {
+      drawLockBadge(ctx, sx(c.cx), sy(c.cy), 10.5);
+      return;
+    }
     drawGripDot(ctx, sx(c.cx), sy(c.cy), activeHandle === 'circle-body', 'diamond', '#34d399');
     drawGripDot(ctx, sx(c.cx + c.radius), sy(c.cy), activeHandle === 'circle-r', 'circle', '#22d3ee');
   } else if (selection.kind === 'column') {
     const col = plan.columns.find((item) => item.id === selection.id);
     if (!col) return;
+    if (col.locked) {
+      drawLockBadge(ctx, sx(col.x), sy(col.y), 10);
+      return;
+    }
     drawGripDot(ctx, sx(col.x), sy(col.y), activeHandle === 'column-body', 'diamond', '#f87171');
   } else if (selection.kind === 'opening') {
     const w = plan.walls.find((item) => item.id === selection.wallId);
@@ -1009,6 +1105,10 @@ function drawSelectionHandles(
     if (len < 0.05) return;
     const px = w.x1 + ((w.x2 - w.x1) * op.offsetFromStart) / len;
     const py = w.y1 + ((w.y2 - w.y1) * op.offsetFromStart) / len;
+    if (op.locked) {
+      drawLockBadge(ctx, sx(px), sy(py), 9.5);
+      return;
+    }
     drawGripDot(
       ctx,
       sx(px),
@@ -1024,6 +1124,10 @@ function drawSelectionHandles(
     const nx = -(d.y2 - d.y1) / len;
     const ny = (d.x2 - d.x1) / len;
     const off = d.offset || 0.45;
+    if (d.locked) {
+      drawLockBadge(ctx, sx((d.x1 + d.x2) * 0.5 + nx * off), sy((d.y1 + d.y2) * 0.5 + ny * off) - 14, 9);
+      return;
+    }
     drawGripDot(
       ctx,
       sx((d.x1 + d.x2) * 0.5 + nx * off),
@@ -1533,6 +1637,11 @@ export function renderCadPlan(
     ctx.arc(ca.x, ca.y, 10, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
+  }
+
+  // 7b2. Locked shape padlock badges (visible on every locked element)
+  if (showHandles) {
+    drawLockedItemBadges(ctx, plan, vp);
   }
 
   // 7c. Interactive Selection Grip Handles (select tool)

@@ -2,26 +2,6 @@ import ExcelJS from 'exceljs';
 import type XLSX from 'xlsx-js-style';
 import { DEFAULT_OWNER_SIGNATURE } from '../services/firebaseService';
 
-const COPYRIGHT_MARKERS = ['حقوق الملكية والبرمجة', 'جميع الحقوق محفوظة', 'حقوق الملكية'];
-
-const SHEET_PROTECTION_OPTIONS = {
-  selectLockedCells: false,
-  selectUnlockedCells: true,
-  formatCells: true,
-  formatColumns: true,
-  formatRows: true,
-  insertColumns: true,
-  insertRows: true,
-  insertHyperlinks: true,
-  deleteColumns: false,
-  deleteRows: false,
-  sort: true,
-  autoFilter: true,
-  pivotTables: true,
-  objects: false,
-  scenarios: false,
-};
-
 function colIndexToLetter(colIdxZeroBased: number): string {
   let n = Math.max(0, colIdxZeroBased) + 1;
   let s = '';
@@ -31,40 +11,6 @@ function colIndexToLetter(colIdxZeroBased: number): string {
     n = Math.floor((n - 1) / 26);
   }
   return s;
-}
-
-function generateEphemeralProtectionKey(): string {
-  const bytes = new Uint8Array(24);
-  if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
-    globalThis.crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i++) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
-  }
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-function extractCellPlainText(value: ExcelJS.CellValue): string {
-  if (typeof value === 'string') return value;
-  if (!value || typeof value !== 'object') return '';
-  if ('richText' in value && Array.isArray(value.richText)) {
-    return value.richText.map((part) => part.text || '').join('');
-  }
-  if ('result' in value && typeof value.result === 'string') {
-    return value.result;
-  }
-  if ('text' in value && typeof value.text === 'string') {
-    return value.text;
-  }
-  return '';
-}
-
-function containsCopyrightText(text: string, cleanSignature: string): boolean {
-  const normalized = text.trim();
-  if (!normalized) return false;
-  if (cleanSignature && normalized.includes(cleanSignature)) return true;
-  return COPYRIGHT_MARKERS.some((marker) => normalized.includes(marker));
 }
 
 function sanitizeXmlString(input: string): string {
@@ -214,13 +160,10 @@ function normalizeWorksheetViews(ws: ExcelJS.Worksheet): void {
 }
 
 /**
- * Unlocks all regular data cells in every worksheet of an ExcelJS workbook,
- * strictly locks (and hides in the formula bar) every row containing the
- * copyright/ownership signature, stamps the print footer, and applies
- * SHA-512 sheet protection using an ephemeral high-entropy per-export key.
- *
- * Users can still edit quantities, prices, notes, and formatting freely,
- * but cannot select, edit, clear, or delete the copyright notice.
+ * Prepares every worksheet of an ExcelJS workbook for clean, unrestricted editing:
+ * normalizes style colors, sanitizes illegal XML characters, preserves column widths
+ * and row heights, sets metadata & print footer, and ensures NO worksheet, row,
+ * column, or cell protection/locking is applied anywhere in the exported file.
  */
 export async function protectExcelJsWorkbookCopyright(
   workbook: ExcelJS.Workbook,
@@ -242,9 +185,6 @@ export async function protectExcelJsWorkbookCopyright(
   if (workbook.title) workbook.title = sanitizeXmlString(workbook.title);
   if (workbook.subject) workbook.subject = sanitizeXmlString(workbook.subject);
 
-  const ephemeralKey = generateEphemeralProtectionKey();
-  let cachedProtection: ExcelJS.WorksheetProtection | null = null;
-
   for (const ws of workbook.worksheets) {
     ws.properties = {
       ...(ws.properties || {}),
@@ -255,16 +195,8 @@ export async function protectExcelJsWorkbookCopyright(
           ? ws.properties.defaultRowHeight
           : 15,
     };
-    const copyrightRows = new Set<number>();
-    ws.eachRow({ includeEmpty: false }, (row, rowNumber) => {
-      row.eachCell({ includeEmpty: false }, (cell) => {
-        if (containsCopyrightText(extractCellPlainText(cell.value), cleanSignature)) {
-          copyrightRows.add(rowNumber);
-        }
-      });
-    });
 
-    // Stamp read-only print footer on every page
+    // Stamp non-blocking print footer on every page
     ws.headerFooter = {
       ...(ws.headerFooter || {}),
       oddFooter: footerText,
@@ -280,7 +212,7 @@ export async function protectExcelJsWorkbookCopyright(
     );
     const maxRow = Math.max(1, ws.rowCount || 0, ws.actualRowCount || 0);
 
-    // Snapshot explicit column widths and row heights so ExcelJS protection mutations never drop them
+    // Snapshot explicit column widths and row heights
     const savedWidths = new Map<number, number>();
     for (let c = 1; c <= maxCol; c++) {
       const w = ws.getColumn(c).width;
@@ -296,30 +228,20 @@ export async function protectExcelJsWorkbookCopyright(
       }
     }
 
-    // Unlock columns carefully without clobbering existing cell/column style references
+    // Explicitly keep every column unlocked
     for (let c = 1; c <= maxCol; c++) {
-      const col = ws.getColumn(c);
-      col.protection = { locked: false };
+      ws.getColumn(c).protection = { locked: false };
     }
 
-    // Unlock every regular master cell; lock & hide every cell on copyright rows.
-    // Cloning cell.style prevents ExcelJS shared-style mutation from wiping fills/borders/fonts.
+    // Sanitize XML control characters, normalize colors, and ensure every cell is unlocked
     for (let r = 1; r <= maxRow; r++) {
       const row = ws.getRow(r);
-      const isCopyrightRow = copyrightRows.has(r);
-      const targetProtection = isCopyrightRow
-        ? { locked: true, hidden: true }
-        : { locked: false, hidden: false };
-
-      if (isCopyrightRow) {
-        row.protection = { locked: true, hidden: true };
-      }
+      row.protection = { locked: false, hidden: false };
 
       for (let c = 1; c <= maxCol; c++) {
         const cell = row.getCell(c);
         const isSlave = cell.isMerged && cell.address !== cell.master.address;
         if (!isSlave) {
-          // Sanitize illegal XML control characters in string values
           if (typeof cell.value === 'string') {
             const cleaned = sanitizeXmlString(cell.value);
             if (cleaned !== cell.value) cell.value = cleaned;
@@ -340,7 +262,7 @@ export async function protectExcelJsWorkbookCopyright(
         const normalizedStyle = normalizeStyleColors(cell.style || {});
         cell.style = {
           ...normalizedStyle,
-          protection: { ...targetProtection },
+          protection: { locked: false, hidden: false },
         };
       }
     }
@@ -355,23 +277,14 @@ export async function protectExcelJsWorkbookCopyright(
 
     normalizeWorksheetViews(ws);
 
-    // Compute the SHA-512 password hash once per workbook export (fast on mobile)
-    // and apply the same high-entropy protection record to every worksheet.
+    // Ensure NO sheet protection element exists so users can freely edit everything
     const wsWithProtection = ws as ExcelJS.Worksheet & {
       sheetProtection?: ExcelJS.WorksheetProtection;
     };
-    if (!cachedProtection) {
-      await ws.protect(ephemeralKey, {
-        ...SHEET_PROTECTION_OPTIONS,
-        spinCount: 4000,
-      });
-      cachedProtection = wsWithProtection.sheetProtection
-        ? { ...wsWithProtection.sheetProtection }
-        : null;
-    } else {
-      await ws.protect('', SHEET_PROTECTION_OPTIONS);
-      wsWithProtection.sheetProtection = { ...cachedProtection };
+    if (typeof ws.unprotect === 'function') {
+      ws.unprotect();
     }
+    delete wsWithProtection.sheetProtection;
   }
 }
 
@@ -389,10 +302,10 @@ interface SheetJsCellLike {
 }
 
 /**
- * Converts a styled SheetJS (xlsx-js-style) workbook into an .xlsx buffer
- * with real OOXML cell-level & sheet-level protection on copyright rows
- * while faithfully preserving styles, merges, formulas + cached results,
- * RTL/LTR views, column widths, row heights, and A4 print page setup.
+ * Converts a styled SheetJS (xlsx-js-style) workbook into a fully editable .xlsx buffer
+ * (no worksheet, row, column, or cell protection) while faithfully preserving styles,
+ * merges, formulas + cached results, RTL/LTR views, column widths, row heights,
+ * and A4 print page setup.
  */
 export async function writeProtectedSheetJsWorkbook(
   XLSXLib: typeof XLSX,

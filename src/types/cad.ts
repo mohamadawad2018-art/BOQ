@@ -51,6 +51,7 @@ export interface CadOpening {
   /** Optional hinge side: 1 = near wall start, -1 = near wall end */
   hingeSide?: 1 | -1;
   label?: string;
+  locked?: boolean;
 }
 
 export interface CadWall {
@@ -67,6 +68,7 @@ export interface CadWall {
   includePlaster?: boolean;
   includePaint?: boolean;
   note?: string;
+  locked?: boolean;
 }
 
 export interface CadColumn {
@@ -85,6 +87,7 @@ export interface CadColumn {
   color: string;
   lineWeight: number;
   label?: string;
+  locked?: boolean;
 }
 
 export type CadRoomFunctionKey =
@@ -115,6 +118,7 @@ export interface CadRoom {
   color: string;
   labelX: number;
   labelY: number;
+  locked?: boolean;
 }
 
 export interface CadDimension {
@@ -129,6 +133,7 @@ export interface CadDimension {
   overrideText?: string;
   color: string;
   lineWeight: number;
+  locked?: boolean;
 }
 
 export interface CadSketchLine {
@@ -139,6 +144,7 @@ export interface CadSketchLine {
   y2: number;
   color: string;
   lineWeight: number;
+  locked?: boolean;
 }
 
 export interface CadRectangle {
@@ -155,6 +161,7 @@ export interface CadRectangle {
   lineWeight: number;
   filled?: boolean;
   label?: string;
+  locked?: boolean;
 }
 
 export interface CadCircle {
@@ -169,6 +176,7 @@ export interface CadCircle {
   lineWeight: number;
   filled?: boolean;
   label?: string;
+  locked?: boolean;
 }
 
 export interface CadFloorPlan {

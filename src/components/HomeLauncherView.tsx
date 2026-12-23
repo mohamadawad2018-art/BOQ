@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { DraftingCompass, FileText, FileUp, FolderPlus, X } from 'lucide-react';
+import { DraftingCompass, FileText, FileUp, FolderPlus, Percent, X } from 'lucide-react';
 import type { ResumableMainTab } from '../services/sessionResumeService';
 
 interface HomeLauncherViewProps {
@@ -114,6 +114,15 @@ export const HomeLauncherView: React.FC<HomeLauncherViewProps> = ({
       accent: 'amber',
       imageSrc: './pricing-logo.png',
       onClick: () => onSelectTab('pricing'),
+    },
+    {
+      id: 'wastage',
+      title: 'إدارة نسب الهدر',
+      description:
+        'تحديد نسب الهدر المخصصة (%) لكل بند من بنود جدول الكميات والميكانيك أوفلاين مع خيار تفعيلها عند تصدير الإكسل.',
+      accent: 'amber',
+      icon: Percent,
+      onClick: () => onSelectTab('wastage'),
     },
     {
       id: 'mechanics',

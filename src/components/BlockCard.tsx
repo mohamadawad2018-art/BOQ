@@ -37,6 +37,7 @@ import { CustomItemsSection } from './CustomItemsSection';
 import { FieldPhotosSection } from './FieldPhotosSection';
 import { NumericInput } from './NumericInput';
 import { SpaceEditorCard } from './SpaceEditorCard';
+import { VoiceDictationControls } from './VoiceDictationControls';
 import {
   cloneFloorToTarget,
   formatFloorMatchLabel,
@@ -682,14 +683,21 @@ export const BlockCard: React.FC<BlockCardProps> = ({
             </span>
           </button>
           {showNotes && (
-            <div className="border-t border-slate-800/80 p-3">
-              <textarea
-                rows={2}
-                value={block.generalNotes}
-                onChange={(e) => updateBlock({ generalNotes: e.target.value })}
-                placeholder="اكتب ملاحظات هندسية أو تنفيذية خاصة بهذا البناء فقط..."
-                className="w-full rounded-xl bg-[#111827] border border-slate-700/80 px-3 py-2 text-xs sm:text-sm text-slate-100 placeholder:text-slate-600 focus:border-cyan-400/70 outline-none resize-y"
-              />
+            <div className="border-t border-slate-800/80 p-3 space-y-2">
+              <div className="flex items-start gap-2">
+                <textarea
+                  rows={2}
+                  value={block.generalNotes}
+                  onChange={(e) => updateBlock({ generalNotes: e.target.value })}
+                  placeholder="اكتب ملاحظات هندسية أو تنفيذية خاصة بهذا البناء فقط..."
+                  className="flex-1 min-w-0 rounded-xl bg-[#111827] border border-slate-700/80 px-3 py-2 text-xs sm:text-sm text-slate-100 placeholder:text-slate-600 focus:border-cyan-400/70 outline-none resize-y"
+                />
+                <VoiceDictationControls
+                  value={block.generalNotes}
+                  onChange={(nextVal) => updateBlock({ generalNotes: nextVal })}
+                  fieldLabel="ملاحظات البناء"
+                />
+              </div>
             </div>
           )}
         </div>

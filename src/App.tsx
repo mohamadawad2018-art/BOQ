@@ -23,6 +23,7 @@ import {
   Moon,
   MoreVertical,
   Palette,
+  Percent,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -33,6 +34,7 @@ import {
   Table2,
   Upload,
   UserCog,
+  Wand2,
   Wrench,
   X,
 } from 'lucide-react';
@@ -64,9 +66,18 @@ import { ResetProjectModal } from './components/ResetProjectModal';
 import { ScientificCalculatorModal } from './components/ScientificCalculatorModal';
 import { TrashDrawer } from './components/TrashDrawer';
 import { ProjectReportsView } from './components/ProjectReportsView';
+import { DictionarySettingsModal } from './components/DictionarySettingsModal';
+import { ExcelExportOptionsModal } from './components/ExcelExportOptionsModal';
+import { WastageManagementView } from './components/WastageManagementView';
 import { ReportScopeModal, type ReportModalIntent } from './components/ReportScopeModal';
 import { TechnicalReportPreviewModal } from './components/TechnicalReportPreviewModal';
 import { exportBlockToExcel, exportProjectToExcel } from './services/excelExportService';
+import {
+  loadWastageSettings,
+  saveWastageSettings,
+  subscribeWastageSettings,
+  type WastageSettings,
+} from './services/wastageService';
 import { exportSpaceMechanicsToExcel } from './services/spaceMechanicsExcelService';
 import {
   buildTechnicalReportData,
@@ -155,7 +166,8 @@ type ActiveTab =
   | 'photos'
   | 'reports'
   | 'registry'
-  | 'passwords';
+  | 'passwords'
+  | 'wastage';
 
 interface ToastMessage {
   id: string;
@@ -212,6 +224,15 @@ export default function App() {
   const [deviceUserName, setDeviceUserName] = useState<string>(() => getStoredDeviceUserName());
   const [themeConfig, setThemeConfig] = useState<AppThemeConfig>(() => loadThemeConfig());
   const [themeModalOpen, setThemeModalOpen] = useState(false);
+  const [dictionaryModalOpen, setDictionaryModalOpen] = useState(false);
+  const [wastageSettings, setWastageSettings] = useState<WastageSettings>(() =>
+    loadWastageSettings()
+  );
+  const [pendingExcelExport, setPendingExcelExport] = useState<
+    | { kind: 'project'; project: Project }
+    | { kind: 'block'; block: Block; projectOverride?: Project }
+    | null
+  >(null);
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
   const [themesMenuOpen, setThemesMenuOpen] = useState(false);
   const [calculatorOpen, setCalculatorOpen] = useState(false);
@@ -304,6 +325,14 @@ export default function App() {
     }
     if (resetModalOpen) {
       setResetModalOpen(false);
+      return true;
+    }
+    if (pendingExcelExport) {
+      setPendingExcelExport(null);
+      return true;
+    }
+    if (dictionaryModalOpen) {
+      setDictionaryModalOpen(false);
       return true;
     }
     if (themeModalOpen) {
@@ -1615,13 +1644,28 @@ export default function App() {
     };
   }, [openParsedProjectImport]);
 
-  const handleExportProjectExcel = async (projectToExport: Project) => {
+  useEffect(() => {
+    return subscribeWastageSettings(setWastageSettings);
+  }, []);
+
+  const updateWastageSettings = useCallback((next: WastageSettings) => {
+    setWastageSettings(saveWastageSettings(next));
+  }, []);
+
+  const executeProjectExcelExport = async (
+    projectToExport: Project,
+    includeWastage: boolean
+  ) => {
     try {
       const resolvedPrices = getEffectiveUnitPrices(projectToExport, priceRegistry);
       const res = await exportProjectToExcel(
         projectToExport,
         accessState.ownerSignature,
-        resolvedPrices
+        resolvedPrices,
+        {
+          includeWastage,
+          wastagePercentages: wastageSettings.percentages,
+        }
       );
       showToast(
         res.savedToDownloads
@@ -1637,7 +1681,11 @@ export default function App() {
     }
   };
 
-  const handleExportBlockExcel = async (blockToExport: Block, projectOverride?: Project) => {
+  const executeBlockExcelExport = async (
+    blockToExport: Block,
+    projectOverride: Project | undefined,
+    includeWastage: boolean
+  ) => {
     try {
       const targetProject = projectOverride || activeProject;
       const resolvedPrices = getEffectiveUnitPrices(targetProject, priceRegistry);
@@ -1645,7 +1693,11 @@ export default function App() {
         targetProject,
         blockToExport,
         resolvedPrices,
-        accessState.ownerSignature
+        accessState.ownerSignature,
+        {
+          includeWastage,
+          wastagePercentages: wastageSettings.percentages,
+        }
       );
       showToast(
         res.savedToDownloads
@@ -1659,6 +1711,14 @@ export default function App() {
         err instanceof Error ? err.message : 'تعذر تصدير ملف Excel للكتلة'
       );
     }
+  };
+
+  const handleExportProjectExcel = async (projectToExport: Project) => {
+    setPendingExcelExport({ kind: 'project', project: projectToExport });
+  };
+
+  const handleExportBlockExcel = async (blockToExport: Block, projectOverride?: Project) => {
+    setPendingExcelExport({ kind: 'block', block: blockToExport, projectOverride });
   };
 
   const handleExportSpaceMechanicsExcel = async () => {
@@ -2330,6 +2390,34 @@ export default function App() {
                       <span>تعديل الملف الشخصي</span>
                     </button>
 
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setHeaderMenuOpen(false);
+                        setThemesMenuOpen(false);
+                        setDictionaryModalOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-bold text-cyan-200 hover:bg-cyan-500/15 transition-colors"
+                    >
+                      <Wand2 className="h-4 w-4 text-cyan-400" />
+                      <span>قاموس الإملاء الصوتي (Auto-Replace)</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setHeaderMenuOpen(false);
+                        setThemesMenuOpen(false);
+                        navigateToTab('wastage');
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-bold text-amber-300 hover:bg-amber-500/15 transition-colors"
+                    >
+                      <Percent className="h-4 w-4 text-amber-400" />
+                      <span>إدارة نسب الهدر</span>
+                    </button>
+
                     {/* 3. تصدير ملف Excel */}
                     <button
                       type="button"
@@ -2890,6 +2978,24 @@ export default function App() {
 
                 <button
                   type="button"
+                  onClick={() => setDictionaryModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] rounded-xl bg-cyan-500/10 border border-cyan-500/35 px-3 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/20 transition-colors whitespace-nowrap"
+                >
+                  <Wand2 className="h-3.5 w-3.5" />
+                  <span>قاموس الإملاء الصوتي (Auto-Replace)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => navigateToTab('wastage')}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] rounded-xl bg-amber-500/10 border border-amber-500/35 px-3 text-xs font-semibold text-amber-200 hover:bg-amber-500/20 transition-colors whitespace-nowrap"
+                >
+                  <Percent className="h-3.5 w-3.5" />
+                  <span>إدارة نسب الهدر</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() =>
                     setUpdateGuideModal({
                       open: true,
@@ -3222,6 +3328,15 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'wastage' && (
+          <WastageManagementView
+            project={activeProject}
+            settings={wastageSettings}
+            onChangeSettings={updateWastageSettings}
+            onNotify={showToast}
+          />
+        )}
+
         {activeTab === 'passwords' && isOwner && (
           <PasswordsAdminView
             accessState={accessState}
@@ -3425,6 +3540,44 @@ export default function App() {
         theme={themeConfig}
         onChangeTheme={setThemeConfig}
         onClose={() => setThemeModalOpen(false)}
+      />
+
+      {/* Offline Arabic Voice Dictation Auto-Replace Dictionary Settings */}
+      <DictionarySettingsModal
+        open={dictionaryModalOpen}
+        onClose={() => setDictionaryModalOpen(false)}
+        onNotify={showToast}
+      />
+
+      {/* Excel Export Options Modal (optional wastage toggle, default OFF) */}
+      <ExcelExportOptionsModal
+        open={Boolean(pendingExcelExport)}
+        targetTitle={
+          pendingExcelExport?.kind === 'block'
+            ? `الكتلة: ${pendingExcelExport.block.name || 'بناء'}`
+            : `المشروع: ${pendingExcelExport?.project.name || 'BOQ'}`
+        }
+        includeWastage={wastageSettings.includeInExcelExport}
+        configuredWastageCount={
+          Object.values(wastageSettings.percentages).filter((v) => Number.isFinite(v) && v > 0)
+            .length
+        }
+        onToggleIncludeWastage={(next) =>
+          updateWastageSettings({ ...wastageSettings, includeInExcelExport: next })
+        }
+        onOpenWastageManager={() => navigateToTab('wastage')}
+        onConfirmExport={() => {
+          const job = pendingExcelExport;
+          const incWastage = wastageSettings.includeInExcelExport;
+          setPendingExcelExport(null);
+          if (!job) return;
+          if (job.kind === 'block') {
+            void executeBlockExcelExport(job.block, job.projectOverride, incWastage);
+          } else {
+            void executeProjectExcelExport(job.project, incWastage);
+          }
+        }}
+        onClose={() => setPendingExcelExport(null)}
       />
 
       {/* First-Time Onboarding / Per-Update Instructions Modal */}

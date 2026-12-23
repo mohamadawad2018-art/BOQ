@@ -21,6 +21,7 @@ import {
   Truck,
   X,
 } from 'lucide-react';
+import { VoiceDictationControls } from './VoiceDictationControls';
 import {
   CeilingType,
   DoorEntry,
@@ -4727,13 +4728,21 @@ export const SpaceEditorCard: React.FC<SpaceEditorCardProps> = ({
                 <label className="text-xs font-medium text-slate-400">
                   ملاحظة الفراغ (اختياري)
                 </label>
-                <input
-                  type="text"
-                  value={space.note}
-                  onChange={(e) => update({ note: e.target.value })}
-                  placeholder="رطوبة بالسقف، جدار متصدع، ملاحظات تنفيذية..."
-                  className="w-full min-h-[44px] rounded-xl bg-[#0b0f19] border border-slate-700/80 px-3.5 text-sm text-slate-100 placeholder:text-slate-600 focus:border-emerald-400/70 outline-none"
-                />
+                <div className="flex items-start gap-2">
+                  <input
+                    type="text"
+                    value={space.note}
+                    onChange={(e) => update({ note: e.target.value })}
+                    placeholder="رطوبة بالسقف، جدار متصدع، ملاحظات تنفيذية..."
+                    className="flex-1 min-w-0 min-h-[44px] rounded-xl bg-[#0b0f19] border border-slate-700/80 px-3.5 text-sm text-slate-100 placeholder:text-slate-600 focus:border-emerald-400/70 outline-none"
+                  />
+                  <VoiceDictationControls
+                    value={space.note}
+                    onChange={(nextVal) => update({ note: nextVal })}
+                    fieldLabel="ملاحظات الفراغ"
+                    size="md"
+                  />
+                </div>
               </div>
 
               <CustomItemsSection

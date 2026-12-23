@@ -25,6 +25,31 @@ import {
   sanitizeDownloadFilename,
 } from '../utils/mobileDownload';
 import { writeProtectedSheetJsWorkbook } from '../utils/excelProtection';
+import { clampWastagePercent } from './wastageService';
+
+export interface ExcelWastageExportOptions {
+  includeWastage?: boolean;
+  wastagePercentages?: Record<string, number>;
+}
+
+function getExportWastagePct(key: string, opts?: ExcelWastageExportOptions): number {
+  if (!opts?.includeWastage || !opts.wastagePercentages) return 0;
+  const val = Number(opts.wastagePercentages[key]);
+  return Number.isFinite(val) && val > 0 ? clampWastagePercent(val) : 0;
+}
+
+const WASTAGE_PCT_CELL_STYLE = (zebra: boolean, active: boolean): CellStyle => ({
+  font: {
+    name: FONT_NAME,
+    sz: 10,
+    bold: active,
+    color: { rgb: active ? 'B45309' : '64748B' },
+  },
+  fill: { patternType: 'solid', fgColor: { rgb: active ? 'FFFBEB' : zebra ? 'F8FAFC' : 'FFFFFF' } },
+  alignment: { horizontal: 'center', vertical: 'center' },
+  border: THIN_BORDER,
+  numFmt: '0.##"%"',
+});
 import { formatFloorMatchLabel, getFloorHeight } from '../utils/cadGeometry';
 import {
   computeAutoLayoutBoqDetails,
@@ -838,6 +863,7 @@ function buildApproxCostWorksheet(params: {
   entries: ApproxCostEntry[];
   currency: string;
   cleanSignature: string;
+  wastageOptions?: ExcelWastageExportOptions;
 }): XLSX.WorkSheet {
   const {
     projectName,
@@ -847,7 +873,9 @@ function buildApproxCostWorksheet(params: {
     entries,
     currency,
     cleanSignature,
+    wastageOptions,
   } = params;
+  const includeWastage = Boolean(wastageOptions?.includeWastage);
 
   const EMERALD_DARK = '004D36';
   const GOLD_ACCENT = 'A69260';
@@ -980,100 +1008,144 @@ function buildApproxCostWorksheet(params: {
   const rows: StyledCell[][] = [];
   const heights: { hpt: number }[] = [];
   const merges: { s: { r: number; c: number }; e: { r: number; c: number } }[] = [];
-  const colWidths = [24, 22, 46, 22, 18, 22];
+  const totalCols = includeWastage ? 8 : 6;
+  const colWidths = includeWastage
+    ? [24, 22, 42, 20, 14, 22, 18, 22]
+    : [24, 22, 46, 22, 18, 22];
 
   // Row 0 (Excel Row 1): Main Emerald Header Banner
-  const titleText = `${projectName || 'اسم المشروع'} : جدول الكلف التقريبية`;
+  const titleText = `${projectName || 'اسم المشروع'} : جدول الكلف التقريبية${
+    includeWastage ? ' (شامل نسب الهدر)' : ''
+  }`;
   const dateText = `التاريخ : ${todayStr}`;
   rows.push([
     strCell(titleText, bannerTitleStyle),
-    strCell('', bannerTitleStyle),
-    strCell('', bannerTitleStyle),
-    strCell('', bannerTitleStyle),
+    ...Array.from({ length: totalCols - 3 }, () => strCell('', bannerTitleStyle)),
     strCell(dateText, bannerDateStyle),
     strCell('', bannerDateStyle),
   ]);
   heights.push({ hpt: Math.max(40, estimateRowHeight([titleText], 68, 40)) });
-  merges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: 3 } });
-  merges.push({ s: { r: 0, c: 4 }, e: { r: 0, c: 5 } });
+  merges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: totalCols - 3 } });
+  merges.push({ s: { r: 0, c: totalCols - 2 }, e: { r: 0, c: totalCols - 1 } });
 
   // Row 1 (Excel Row 2): "وصف المشروع" section title bar
   rows.push(
-    Array.from({ length: 6 }, (_, i) => strCell(i === 0 ? 'وصف المشروع' : '', sectionBarStyle))
+    Array.from({ length: totalCols }, (_, i) => strCell(i === 0 ? 'وصف المشروع' : '', sectionBarStyle))
   );
   heights.push({ hpt: 26 });
-  merges.push({ s: { r: 1, c: 0 }, e: { r: 1, c: 5 } });
+  merges.push({ s: { r: 1, c: 0 }, e: { r: 1, c: totalCols - 1 } });
 
   // Row 2 (Excel Row 3): Project description content
   rows.push(
-    Array.from({ length: 6 }, (_, i) => strCell(i === 0 ? descriptionText : '', sectionBodyStyle))
+    Array.from({ length: totalCols }, (_, i) => strCell(i === 0 ? descriptionText : '', sectionBodyStyle))
   );
   heights.push({ hpt: Math.max(46, estimateRowHeight([descriptionText], 105, 46)) });
-  merges.push({ s: { r: 2, c: 0 }, e: { r: 2, c: 5 } });
+  merges.push({ s: { r: 2, c: 0 }, e: { r: 2, c: totalCols - 1 } });
 
   // Row 3 (Excel Row 4): "المطلوب" section title bar
   rows.push(
-    Array.from({ length: 6 }, (_, i) => strCell(i === 0 ? 'المطلوب' : '', sectionBarStyle))
+    Array.from({ length: totalCols }, (_, i) => strCell(i === 0 ? 'المطلوب' : '', sectionBarStyle))
   );
   heights.push({ hpt: 26 });
-  merges.push({ s: { r: 3, c: 0 }, e: { r: 3, c: 5 } });
+  merges.push({ s: { r: 3, c: 0 }, e: { r: 3, c: totalCols - 1 } });
 
   // Row 4 (Excel Row 5): Required / Engineer notes content (blank by default if none)
   rows.push(
-    Array.from({ length: 6 }, (_, i) => strCell(i === 0 ? requiredNotes : '', sectionBodyStyle))
+    Array.from({ length: totalCols }, (_, i) => strCell(i === 0 ? requiredNotes : '', sectionBodyStyle))
   );
   heights.push({
     hpt: requiredNotes ? Math.max(54, estimateRowHeight([requiredNotes], 105, 54)) : 56,
   });
-  merges.push({ s: { r: 4, c: 0 }, e: { r: 4, c: 5 } });
+  merges.push({ s: { r: 4, c: 0 }, e: { r: 4, c: totalCols - 1 } });
 
   // Row 5 (Excel Row 6): Dark emerald visual divider matching template
-  rows.push(Array.from({ length: 6 }, () => strCell('', dividerStyle)));
+  rows.push(Array.from({ length: totalCols }, () => strCell('', dividerStyle)));
   heights.push({ hpt: 9 });
-  merges.push({ s: { r: 5, c: 0 }, e: { r: 5, c: 5 } });
+  merges.push({ s: { r: 5, c: 0 }, e: { r: 5, c: totalCols - 1 } });
 
-  // Row 6 (Excel Row 7): 6-Column Table Header (RTL Right -> Left)
-  const headers = [
-    'البناء',
-    'نوعية الأعمال',
-    'نطاق الأعمال',
-    'مجموع المساحات',
-    'المتر المربع',
-    'الكلفة الإجمالية',
-  ];
+  // Row 6 (Excel Row 7): Table Header (RTL Right -> Left)
+  const headers = includeWastage
+    ? [
+        'البناء',
+        'نوعية الأعمال',
+        'نطاق الأعمال',
+        'الكمية الصافية (قبل الهدر)',
+        'نسبة الهدر (%)',
+        'الكمية الإجمالية (بعد الهدر)',
+        'المتر المربع',
+        'الكلفة الإجمالية',
+      ]
+    : [
+        'البناء',
+        'نوعية الأعمال',
+        'نطاق الأعمال',
+        'مجموع المساحات',
+        'المتر المربع',
+        'الكلفة الإجمالية',
+      ];
   rows.push(headers.map((h) => strCell(h, hdrStyle)));
-  heights.push({ hpt: estimateHeaderRowHeight(headers, colWidths, 40) });
+  heights.push({ hpt: estimateHeaderRowHeight(headers, colWidths, includeWastage ? 48 : 40) });
 
   const firstDataExcelRow = 8;
   let grandTotalCached = 0;
 
   if (entries.length === 0) {
     const emptyR = rows.length + 1;
-    rows.push([
-      strCell(projectName || 'الموقع', buildingStyle(false)),
-      strCell('إعادة تأهيل جزئي', workTypeStyle(false)),
-      strCell('لا توجد بنود محسوبة لهذا القسم حالياً', scopeStyle(false)),
-      numCell(0, qtyStyle(false, 'م²')),
-      numCell(0, priceStyle(false)),
-      formulaCell(`D${emptyR}*E${emptyR}`, totalCellStyle(false), 0),
-    ]);
+    if (includeWastage) {
+      rows.push([
+        strCell(projectName || 'الموقع', buildingStyle(false)),
+        strCell('إعادة تأهيل جزئي', workTypeStyle(false)),
+        strCell('لا توجد بنود محسوبة لهذا القسم حالياً', scopeStyle(false)),
+        numCell(0, qtyStyle(false, 'م²')),
+        numCell(0, WASTAGE_PCT_CELL_STYLE(false, false)),
+        formulaCell(`D${emptyR}*(1+E${emptyR}/100)`, qtyStyle(false, 'م²'), 0),
+        numCell(0, priceStyle(false)),
+        formulaCell(`F${emptyR}*G${emptyR}`, totalCellStyle(false), 0),
+      ]);
+    } else {
+      rows.push([
+        strCell(projectName || 'الموقع', buildingStyle(false)),
+        strCell('إعادة تأهيل جزئي', workTypeStyle(false)),
+        strCell('لا توجد بنود محسوبة لهذا القسم حالياً', scopeStyle(false)),
+        numCell(0, qtyStyle(false, 'م²')),
+        numCell(0, priceStyle(false)),
+        formulaCell(`D${emptyR}*E${emptyR}`, totalCellStyle(false), 0),
+      ]);
+    }
     heights.push({ hpt: 32 });
   } else {
     entries.forEach((entry, idx) => {
       const zebra = idx % 2 === 1;
       const excelRow = rows.length + 1;
-      const lineTotal = round2(entry.qty * entry.unitPrice);
-      grandTotalCached += lineTotal;
       const isFull = entry.workType === 'إعادة تأهيل كامل';
 
-      rows.push([
-        strCell(entry.buildingName, buildingStyle(zebra)),
-        strCell(entry.workType, workTypeStyle(isFull)),
-        strCell(entry.itemLabel, scopeStyle(zebra)),
-        numCell(entry.qty, qtyStyle(zebra, entry.unit)),
-        numCell(entry.unitPrice, priceStyle(zebra)),
-        formulaCell(`D${excelRow}*E${excelRow}`, totalCellStyle(zebra), lineTotal),
-      ]);
+      if (includeWastage) {
+        const wPct = getExportWastagePct(entry.itemKey, wastageOptions);
+        const grossQty = round2(entry.qty * (1 + wPct / 100));
+        const lineTotal = round2(grossQty * entry.unitPrice);
+        grandTotalCached += lineTotal;
+        rows.push([
+          strCell(entry.buildingName, buildingStyle(zebra)),
+          strCell(entry.workType, workTypeStyle(isFull)),
+          strCell(entry.itemLabel, scopeStyle(zebra)),
+          numCell(entry.qty, qtyStyle(zebra, entry.unit)),
+          numCell(wPct, WASTAGE_PCT_CELL_STYLE(zebra, wPct > 0)),
+          formulaCell(`D${excelRow}*(1+E${excelRow}/100)`, qtyStyle(zebra, entry.unit), grossQty),
+          numCell(entry.unitPrice, priceStyle(zebra)),
+          formulaCell(`F${excelRow}*G${excelRow}`, totalCellStyle(zebra), lineTotal),
+        ]);
+      } else {
+        const lineTotal = round2(entry.qty * entry.unitPrice);
+        grandTotalCached += lineTotal;
+        rows.push([
+          strCell(entry.buildingName, buildingStyle(zebra)),
+          strCell(entry.workType, workTypeStyle(isFull)),
+          strCell(entry.itemLabel, scopeStyle(zebra)),
+          numCell(entry.qty, qtyStyle(zebra, entry.unit)),
+          numCell(entry.unitPrice, priceStyle(zebra)),
+          formulaCell(`D${excelRow}*E${excelRow}`, totalCellStyle(zebra), lineTotal),
+        ]);
+      }
       heights.push({
         hpt: Math.max(
           30,
@@ -1086,38 +1158,36 @@ function buildApproxCostWorksheet(params: {
 
   const lastDataExcelRow = rows.length;
   const totalRowIdx = rows.length;
+  const sumColL = colLetter(totalCols - 1);
 
-  // Footer Grand Total Row (merged A:E + SUM formula in F)
+  // Footer Grand Total Row
   rows.push([
     strCell('مجموع الكلفة التقريبية', footerLabelStyle),
-    strCell('', footerLabelStyle),
-    strCell('', footerLabelStyle),
-    strCell('', footerLabelStyle),
-    strCell('', footerLabelStyle),
+    ...Array.from({ length: totalCols - 2 }, () => strCell('', footerLabelStyle)),
     formulaCell(
-      `SUM(F${firstDataExcelRow}:F${lastDataExcelRow})`,
+      `SUM(${sumColL}${firstDataExcelRow}:${sumColL}${lastDataExcelRow})`,
       footerSumStyle,
       round2(grandTotalCached)
     ),
   ]);
   heights.push({ hpt: 38 });
-  merges.push({ s: { r: totalRowIdx, c: 0 }, e: { r: totalRowIdx, c: 4 } });
+  merges.push({ s: { r: totalRowIdx, c: 0 }, e: { r: totalRowIdx, c: totalCols - 2 } });
 
   // Spacer + Ownership footer row (protected)
   rows.push([]);
   heights.push({ hpt: 10 });
   const sigRowIdx = rows.length;
   rows.push(
-    Array.from({ length: 6 }, (_, i) =>
+    Array.from({ length: totalCols }, (_, i) =>
       strCell(i === 0 ? `حقوق الملكية والبرمجة: ${cleanSignature}` : '', sigStyle)
     )
   );
   heights.push({ hpt: 24 });
-  merges.push({ s: { r: sigRowIdx, c: 0 }, e: { r: sigRowIdx, c: 5 } });
+  merges.push({ s: { r: sigRowIdx, c: 0 }, e: { r: sigRowIdx, c: totalCols - 1 } });
 
   const ws = XLSX.utils.aoa_to_sheet(rows);
   ws['!views'] = [{ rightToLeft: true, state: 'frozen', xSplit: 0, ySplit: 7 }];
-  ws['!autofilter'] = { ref: `A7:F${lastDataExcelRow}` };
+  ws['!autofilter'] = { ref: `A7:${sumColL}${lastDataExcelRow}` };
   ws['!merges'] = merges;
   ws['!rows'] = heights;
   ws['!cols'] = colWidths.map((wch) => ({ wch }));
@@ -1131,8 +1201,17 @@ function appendApproxCostSheets(params: {
   includeQuickMeasure: boolean;
   resolvedUnitPrices: Record<string, number>;
   cleanSignature: string;
+  wastageOptions?: ExcelWastageExportOptions;
 }): void {
-  const { wb, project, blocks, includeQuickMeasure, resolvedUnitPrices, cleanSignature } = params;
+  const {
+    wb,
+    project,
+    blocks,
+    includeQuickMeasure,
+    resolvedUnitPrices,
+    cleanSignature,
+    wastageOptions,
+  } = params;
   const usedNames = new Set<string>(wb.SheetNames);
   const projectDisplayName = (project.name || '').trim() || 'اسم المشروع';
   const todayStr = formatTodayDDMMYYYY();
@@ -1193,6 +1272,7 @@ function appendApproxCostSheets(params: {
       entries,
       currency,
       cleanSignature,
+      wastageOptions,
     });
     const sheetName = makeUniqueSheetName(projectDisplayName, usedNames);
     XLSX.utils.book_append_sheet(wb, ws, sheetName);
@@ -1221,6 +1301,7 @@ function appendApproxCostSheets(params: {
         entries,
         currency,
         cleanSignature,
+        wastageOptions,
       });
       const sheetName = makeUniqueSheetName(bName, usedNames);
       XLSX.utils.book_append_sheet(wb, ws, sheetName);
@@ -1247,6 +1328,7 @@ function appendApproxCostSheets(params: {
           entries,
           currency,
           cleanSignature,
+          wastageOptions,
         });
         const rawSheetName = blocks.length > 1 ? `${bName} - ${fName}` : fName;
         const sheetName = makeUniqueSheetName(rawSheetName, usedNames);
@@ -1271,6 +1353,7 @@ function appendApproxCostSheets(params: {
       entries: qmEntries,
       currency,
       cleanSignature,
+      wastageOptions,
     });
     const qmSheetName = makeUniqueSheetName(
       qmBuilding ? `القياس الحر - ${qmBuilding}` : 'القياس الحر',
@@ -1283,8 +1366,10 @@ function appendApproxCostSheets(params: {
 export function buildProjectExcelWorkbook(
   project: Project,
   ownerSignature = '© م. محمد عواد — جميع الحقوق محفوظة',
-  effectiveUnitPrices?: Record<string, number>
+  effectiveUnitPrices?: Record<string, number>,
+  wastageOptions?: ExcelWastageExportOptions
 ): XLSX.WorkBook {
+  const includeWastage = Boolean(wastageOptions?.includeWastage);
   const resolvedUnitPrices = effectiveUnitPrices || project.unitPrices;
   const wb = XLSX.utils.book_new();
   wb.Workbook = { Views: [{ RTL: true }] };
@@ -1359,7 +1444,7 @@ export function buildProjectExcelWorkbook(
   const wsDetRows: StyledCell[][] = [];
   const wsDetHeights: { hpt: number }[] = [];
   const wsDetMerges: { s: { r: number; c: number }; e: { r: number; c: number } }[] = [];
-  const wsDetTotalCols = 10;
+  const wsDetTotalCols = includeWastage ? 12 : 10;
 
   // Row 0: Title Banner
   wsDetRows.push(
@@ -1368,7 +1453,7 @@ export function buildProjectExcelWorkbook(
         i === 0
           ? `كشف الكميات المفصل والتسعير — ${project.name || 'مشروع تأهيل'}${
               buildingHeaderLabel ? ` — البناء: ${buildingHeaderLabel}` : ''
-            }`
+            }${includeWastage ? ' — شامل نسب الهدر' : ''}`
           : '',
         STYLES.titleBanner
       )
@@ -1388,9 +1473,11 @@ export function buildProjectExcelWorkbook(
     strCell(project.date || '-', STYLES.metaValue),
     strCell('العملة', STYLES.metaLabel),
     strCell(currency, STYLES.metaValue),
-    strCell('', STYLES.metaValue),
+    ...Array.from({ length: wsDetTotalCols - 9 }, () => strCell('', STYLES.metaValue)),
   ]);
-  const wsDetColWidths = [12, 26, 18, 44, 12, 12, 19, 19, 21, 60];
+  const wsDetColWidths = includeWastage
+    ? [12, 26, 18, 42, 12, 12, 19, 14, 21, 18, 21, 56]
+    : [12, 26, 18, 44, 12, 12, 19, 19, 21, 60];
   wsDetHeights.push({
     hpt: Math.max(
       30,
@@ -1402,7 +1489,7 @@ export function buildProjectExcelWorkbook(
     ),
   });
   wsDetMerges.push({ s: { r: 1, c: 1 }, e: { r: 1, c: 2 } });
-  wsDetMerges.push({ s: { r: 1, c: 8 }, e: { r: 1, c: 9 } });
+  wsDetMerges.push({ s: { r: 1, c: 8 }, e: { r: 1, c: wsDetTotalCols - 1 } });
 
   // Row 2: Buildings & Floors / Floor-Matching Summary
   wsDetRows.push([
@@ -1421,39 +1508,79 @@ export function buildProjectExcelWorkbook(
   wsDetHeights.push({ hpt: 12 });
 
   // Row 4: Headers
-  const detHeaders = [
-    'م',
-    'الطابق',
-    'نوع البند',
-    'البند / العنصر والمقاسات',
-    'العدد',
-    'الوحدة',
-    'الكمية / الوزن',
-    `سعر الوحدة\n(${currency})`,
-    `الإجمالي\n(${currency})`,
-    'ملاحظات الموقع والتفاصيل الحسابية',
-  ];
+  const detHeaders = includeWastage
+    ? [
+        'م',
+        'الطابق',
+        'نوع البند',
+        'البند / العنصر والمقاسات',
+        'العدد',
+        'الوحدة',
+        'الكمية الصافية (قبل الهدر)',
+        'نسبة الهدر (%)',
+        'الكمية الإجمالية (بعد الهدر)',
+        `سعر الوحدة\n(${currency})`,
+        `الإجمالي\n(${currency})`,
+        'ملاحظات الموقع والتفاصيل الحسابية',
+      ]
+    : [
+        'م',
+        'الطابق',
+        'نوع البند',
+        'البند / العنصر والمقاسات',
+        'العدد',
+        'الوحدة',
+        'الكمية / الوزن',
+        `سعر الوحدة\n(${currency})`,
+        `الإجمالي\n(${currency})`,
+        'ملاحظات الموقع والتفاصيل الحسابية',
+      ];
   wsDetRows.push(
     detHeaders.map((h, i) =>
-      strCell(h, i === 6 || i === 8 ? STYLES.tableHeaderHighlight : STYLES.tableHeader)
+      strCell(
+        h,
+        includeWastage
+          ? i === 6 || i === 8 || i === 10
+            ? STYLES.tableHeaderHighlight
+            : STYLES.tableHeader
+          : i === 6 || i === 8
+          ? STYLES.tableHeaderHighlight
+          : STYLES.tableHeader
+      )
     )
   );
-  wsDetHeights.push({ hpt: estimateHeaderRowHeight(detHeaders, wsDetColWidths, 46) });
+  wsDetHeights.push({ hpt: estimateHeaderRowHeight(detHeaders, wsDetColWidths, includeWastage ? 50 : 46) });
 
   // Row 5: Sub-header guide strip
   wsDetRows.push(
-    [
-      'الترقيم',
-      'الطابق / المطابقة',
-      'أساسي / مضاف / تعديل',
-      'وصف البند والأبعاد',
-      'العدد',
-      'الوحدة',
-      'الكمية الصافية',
-      currency,
-      currency,
-      'التفصيل الحسابي التلقائي + ملاحظات الموقع',
-    ].map((t) => strCell(t, STYLES.unitsHeader))
+    (includeWastage
+      ? [
+          'الترقيم',
+          'الطابق / المطابقة',
+          'أساسي / مضاف / تعديل',
+          'وصف البند والأبعاد',
+          'العدد',
+          'الوحدة',
+          'قبل الهدر',
+          'نسبة %',
+          'بعد الهدر',
+          currency,
+          currency,
+          'التفصيل الحسابي التلقائي + ملاحظات الموقع',
+        ]
+      : [
+          'الترقيم',
+          'الطابق / المطابقة',
+          'أساسي / مضاف / تعديل',
+          'وصف البند والأبعاد',
+          'العدد',
+          'الوحدة',
+          'الكمية الصافية',
+          currency,
+          currency,
+          'التفصيل الحسابي التلقائي + ملاحظات الموقع',
+        ]
+    ).map((t) => strCell(t, STYLES.unitsHeader))
   );
   wsDetHeights.push({ hpt: 22 });
 
@@ -1491,28 +1618,48 @@ export function buildProjectExcelWorkbook(
 
   const nonEmptyDetailedGroups = detailedGroups.filter((g) => g.subRows && g.subRows.length > 0);
 
+  const detCostColL = includeWastage ? 'K' : 'I';
   if (nonEmptyDetailedGroups.length === 0) {
     const emptyR = wsDetRows.length + 1;
-    wsDetRows.push([
-      numCell(1, STYLES.dimCell(false)),
-      strCell('—', STYLES.dimTextCell(false)),
-      strCell('أساسي', kindCellStyle('basic', false)),
-      strCell('لا توجد بنود أو عناصر مسجّلة في هذا المشروع حتى الآن', STYLES.textCell(false)),
-      numCell(0, STYLES.dimCell(false)),
-      strCell('-', STYLES.unitsHeader),
-      numCell(0, STYLES.qtyCell(false, false)),
-      numCell(0, STYLES.currencyCell(false, false)),
-      formulaCell(`G${emptyR}*H${emptyR}`, STYLES.summaryCurrencyCol(false), 0),
-      strCell('استخدم دفتر الرسم أو القياس الحر أو المسح الميداني لإضافة البنود', STYLES.textCell(false)),
-    ]);
+    if (includeWastage) {
+      wsDetRows.push([
+        numCell(1, STYLES.dimCell(false)),
+        strCell('—', STYLES.dimTextCell(false)),
+        strCell('أساسي', kindCellStyle('basic', false)),
+        strCell('لا توجد بنود أو عناصر مسجّلة في هذا المشروع حتى الآن', STYLES.textCell(false)),
+        numCell(0, STYLES.dimCell(false)),
+        strCell('-', STYLES.unitsHeader),
+        numCell(0, STYLES.qtyCell(false, false)),
+        numCell(0, WASTAGE_PCT_CELL_STYLE(false, false)),
+        formulaCell(`G${emptyR}*(1+H${emptyR}/100)`, STYLES.qtyCell(false, false), 0),
+        numCell(0, STYLES.currencyCell(false, false)),
+        formulaCell(`I${emptyR}*J${emptyR}`, STYLES.summaryCurrencyCol(false), 0),
+        strCell('استخدم دفتر الرسم أو القياس الحر أو المسح الميداني لإضافة البنود', STYLES.textCell(false)),
+      ]);
+    } else {
+      wsDetRows.push([
+        numCell(1, STYLES.dimCell(false)),
+        strCell('—', STYLES.dimTextCell(false)),
+        strCell('أساسي', kindCellStyle('basic', false)),
+        strCell('لا توجد بنود أو عناصر مسجّلة في هذا المشروع حتى الآن', STYLES.textCell(false)),
+        numCell(0, STYLES.dimCell(false)),
+        strCell('-', STYLES.unitsHeader),
+        numCell(0, STYLES.qtyCell(false, false)),
+        numCell(0, STYLES.currencyCell(false, false)),
+        formulaCell(`G${emptyR}*H${emptyR}`, STYLES.summaryCurrencyCol(false), 0),
+        strCell('استخدم دفتر الرسم أو القياس الحر أو المسح الميداني لإضافة البنود', STYLES.textCell(false)),
+      ]);
+    }
     wsDetHeights.push({ hpt: 28 });
   } else {
     nonEmptyDetailedGroups.forEach((group, gIdx) => {
       const unitPrice = round2(safeNum(resolvedUnitPrices[group.boqKey]));
+      const groupWastagePct = getExportWastagePct(group.boqKey, wastageOptions);
       const kindLabel = getItemKindLabel(group.itemKind);
       const subStartExcelRow = wsDetRows.length + 1;
       let groupCountSum = 0;
       let groupQtySum = 0;
+      let groupGrossQtySum = 0;
       let groupCostSum = 0;
 
       group.subRows.forEach((sub, sIdx) => {
@@ -1520,23 +1667,48 @@ export function buildProjectExcelWorkbook(
         const excelRow = wsDetRows.length + 1;
         const subCount = round2(sub.count);
         const subQty = round2(sub.qty);
-        const subCost = round2(subQty * unitPrice);
+        const subGrossQty = includeWastage
+          ? round2(subQty * (1 + groupWastagePct / 100))
+          : subQty;
+        const subCost = round2(subGrossQty * unitPrice);
         groupCountSum += subCount;
         groupQtySum += subQty;
+        groupGrossQtySum += subGrossQty;
         groupCostSum += subCost;
 
-        wsDetRows.push([
-          strCell(`${gIdx + 1}.${sIdx + 1}`, STYLES.dimTextCell(zebra)),
-          strCell(sub.floorLabel || 'عام', STYLES.textCell(zebra)),
-          strCell(kindLabel, kindCellStyle(group.itemKind, zebra)),
-          strCell(sub.itemAndDims, STYLES.textCell(zebra)),
-          numCell(subCount, STYLES.dimCell(zebra)),
-          strCell(group.unit, STYLES.unitsHeader),
-          numCell(subQty, STYLES.qtyCell(zebra, subQty > 0)),
-          numCell(unitPrice, STYLES.currencyCell(zebra, unitPrice > 0)),
-          formulaCell(`G${excelRow}*H${excelRow}`, STYLES.summaryCurrencyCol(zebra), subCost),
-          strCell(sub.notes, STYLES.textCell(zebra)),
-        ]);
+        if (includeWastage) {
+          wsDetRows.push([
+            strCell(`${gIdx + 1}.${sIdx + 1}`, STYLES.dimTextCell(zebra)),
+            strCell(sub.floorLabel || 'عام', STYLES.textCell(zebra)),
+            strCell(kindLabel, kindCellStyle(group.itemKind, zebra)),
+            strCell(sub.itemAndDims, STYLES.textCell(zebra)),
+            numCell(subCount, STYLES.dimCell(zebra)),
+            strCell(group.unit, STYLES.unitsHeader),
+            numCell(subQty, STYLES.qtyCell(zebra, subQty > 0)),
+            numCell(groupWastagePct, WASTAGE_PCT_CELL_STYLE(zebra, groupWastagePct > 0)),
+            formulaCell(
+              `G${excelRow}*(1+H${excelRow}/100)`,
+              STYLES.qtyCell(zebra, subGrossQty > 0),
+              subGrossQty
+            ),
+            numCell(unitPrice, STYLES.currencyCell(zebra, unitPrice > 0)),
+            formulaCell(`I${excelRow}*J${excelRow}`, STYLES.summaryCurrencyCol(zebra), subCost),
+            strCell(sub.notes, STYLES.textCell(zebra)),
+          ]);
+        } else {
+          wsDetRows.push([
+            strCell(`${gIdx + 1}.${sIdx + 1}`, STYLES.dimTextCell(zebra)),
+            strCell(sub.floorLabel || 'عام', STYLES.textCell(zebra)),
+            strCell(kindLabel, kindCellStyle(group.itemKind, zebra)),
+            strCell(sub.itemAndDims, STYLES.textCell(zebra)),
+            numCell(subCount, STYLES.dimCell(zebra)),
+            strCell(group.unit, STYLES.unitsHeader),
+            numCell(subQty, STYLES.qtyCell(zebra, subQty > 0)),
+            numCell(unitPrice, STYLES.currencyCell(zebra, unitPrice > 0)),
+            formulaCell(`G${excelRow}*H${excelRow}`, STYLES.summaryCurrencyCol(zebra), subCost),
+            strCell(sub.notes, STYLES.textCell(zebra)),
+          ]);
+        }
         wsDetHeights.push({
           hpt: Math.max(
             estimateRowHeight([sub.floorLabel || ''], 22, 30),
@@ -1552,30 +1724,63 @@ export function buildProjectExcelWorkbook(
 
       const groupTotalTitle = `إجمالي البند: ${group.name}`;
       const groupTotalHint = `مجموع (${group.subRows.length}) عنصر ضمن ${group.name}`;
-      wsDetRows.push([
-        numCell(gIdx + 1, STYLES.subtotalLabel),
-        strCell('كافة الطوابق', STYLES.subtotalLabel),
-        strCell(kindLabel, STYLES.subtotalLabel),
-        strCell(groupTotalTitle, STYLES.subtotalLabel),
-        formulaCell(
-          `SUM(E${subStartExcelRow}:E${subEndExcelRow})`,
-          STYLES.subtotalFormula,
-          round2(groupCountSum)
-        ),
-        strCell(group.unit, STYLES.subtotalLabel),
-        formulaCell(
-          `SUM(G${subStartExcelRow}:G${subEndExcelRow})`,
-          STYLES.subtotalFormula,
-          round2(groupQtySum)
-        ),
-        numCell(unitPrice, STYLES.subtotalCurrencyFormula),
-        formulaCell(
-          `SUM(I${subStartExcelRow}:I${subEndExcelRow})`,
-          STYLES.subtotalCurrencyFormula,
-          roundedGroupCost
-        ),
-        strCell(groupTotalHint, STYLES.subtotalLabel),
-      ]);
+      if (includeWastage) {
+        wsDetRows.push([
+          numCell(gIdx + 1, STYLES.subtotalLabel),
+          strCell('كافة الطوابق', STYLES.subtotalLabel),
+          strCell(kindLabel, STYLES.subtotalLabel),
+          strCell(groupTotalTitle, STYLES.subtotalLabel),
+          formulaCell(
+            `SUM(E${subStartExcelRow}:E${subEndExcelRow})`,
+            STYLES.subtotalFormula,
+            round2(groupCountSum)
+          ),
+          strCell(group.unit, STYLES.subtotalLabel),
+          formulaCell(
+            `SUM(G${subStartExcelRow}:G${subEndExcelRow})`,
+            STYLES.subtotalFormula,
+            round2(groupQtySum)
+          ),
+          numCell(groupWastagePct, WASTAGE_PCT_CELL_STYLE(false, groupWastagePct > 0)),
+          formulaCell(
+            `SUM(I${subStartExcelRow}:I${subEndExcelRow})`,
+            STYLES.subtotalFormula,
+            round2(groupGrossQtySum)
+          ),
+          numCell(unitPrice, STYLES.subtotalCurrencyFormula),
+          formulaCell(
+            `SUM(K${subStartExcelRow}:K${subEndExcelRow})`,
+            STYLES.subtotalCurrencyFormula,
+            roundedGroupCost
+          ),
+          strCell(groupTotalHint, STYLES.subtotalLabel),
+        ]);
+      } else {
+        wsDetRows.push([
+          numCell(gIdx + 1, STYLES.subtotalLabel),
+          strCell('كافة الطوابق', STYLES.subtotalLabel),
+          strCell(kindLabel, STYLES.subtotalLabel),
+          strCell(groupTotalTitle, STYLES.subtotalLabel),
+          formulaCell(
+            `SUM(E${subStartExcelRow}:E${subEndExcelRow})`,
+            STYLES.subtotalFormula,
+            round2(groupCountSum)
+          ),
+          strCell(group.unit, STYLES.subtotalLabel),
+          formulaCell(
+            `SUM(G${subStartExcelRow}:G${subEndExcelRow})`,
+            STYLES.subtotalFormula,
+            round2(groupQtySum)
+          ),
+          numCell(unitPrice, STYLES.subtotalCurrencyFormula),
+          formulaCell(
+            `SUM(I${subStartExcelRow}:I${subEndExcelRow})`,
+            STYLES.subtotalCurrencyFormula,
+            roundedGroupCost
+          ),
+          strCell(groupTotalHint, STYLES.subtotalLabel),
+        ]);
+      }
       wsDetHeights.push({
         hpt: Math.max(
           estimateRowHeight([groupTotalTitle], 38, 32),
@@ -1621,12 +1826,13 @@ export function buildProjectExcelWorkbook(
   const buildSumFormula = (rowNumbers: number[]): string => {
     if (rowNumbers.length === 0) return '0';
     if (rowNumbers.length <= 25) {
-      return `SUM(${rowNumbers.map((r) => `I${r}`).join(',')})`;
+      return `SUM(${rowNumbers.map((r) => `${detCostColL}${r}`).join(',')})`;
     }
-    return rowNumbers.map((r) => `I${r}`).join('+');
+    return rowNumbers.map((r) => `${detCostColL}${r}`).join('+');
   };
 
   const summaryFirstExcelRow = wsDetRows.length + 1;
+  const detSummaryMergeEnd = includeWastage ? 8 : 6;
 
   // 1. Basic items total
   const basicSummaryRowIdx = wsDetRows.length;
@@ -1635,9 +1841,7 @@ export function buildProjectExcelWorkbook(
     strCell('', STYLES.subtotalLabel),
     strCell('أساسي', STYLES.subtotalLabel),
     strCell(`إجمالي البنود الأساسية (${basicSubtotalRows.length} بند)`, STYLES.subtotalLabel),
-    strCell('', STYLES.subtotalLabel),
-    strCell('', STYLES.subtotalLabel),
-    strCell('', STYLES.subtotalLabel),
+    ...Array.from({ length: detSummaryMergeEnd - 3 }, () => strCell('', STYLES.subtotalLabel)),
     strCell(currency, STYLES.subtotalLabel),
     basicSubtotalRows.length > 0
       ? formulaCell(
@@ -1649,7 +1853,10 @@ export function buildProjectExcelWorkbook(
     strCell('مجموع قيم البنود الأساسية المعتمدة', STYLES.subtotalLabel),
   ]);
   wsDetHeights.push({ hpt: 28 });
-  wsDetMerges.push({ s: { r: basicSummaryRowIdx, c: 3 }, e: { r: basicSummaryRowIdx, c: 6 } });
+  wsDetMerges.push({
+    s: { r: basicSummaryRowIdx, c: 3 },
+    e: { r: basicSummaryRowIdx, c: detSummaryMergeEnd },
+  });
 
   // 2. Modified spec items total (shown whenever present)
   if (modifiedSpecSubtotalRows.length > 0) {
@@ -1662,9 +1869,7 @@ export function buildProjectExcelWorkbook(
         `إجمالي بنود تعديل التوصيف (${modifiedSpecSubtotalRows.length} بند)`,
         STYLES.subtotalLabel
       ),
-      strCell('', STYLES.subtotalLabel),
-      strCell('', STYLES.subtotalLabel),
-      strCell('', STYLES.subtotalLabel),
+      ...Array.from({ length: detSummaryMergeEnd - 3 }, () => strCell('', STYLES.subtotalLabel)),
       strCell(currency, STYLES.subtotalLabel),
       formulaCell(
         buildSumFormula(modifiedSpecSubtotalRows),
@@ -1674,7 +1879,10 @@ export function buildProjectExcelWorkbook(
       strCell('مجموع بنود تعديل توصيف الجهة', STYLES.subtotalLabel),
     ]);
     wsDetHeights.push({ hpt: 28 });
-    wsDetMerges.push({ s: { r: modSummaryRowIdx, c: 3 }, e: { r: modSummaryRowIdx, c: 6 } });
+    wsDetMerges.push({
+      s: { r: modSummaryRowIdx, c: 3 },
+      e: { r: modSummaryRowIdx, c: detSummaryMergeEnd },
+    });
   }
 
   // 3. Added new items total
@@ -1684,9 +1892,7 @@ export function buildProjectExcelWorkbook(
     strCell('', STYLES.subtotalLabel),
     strCell('مضاف جديد', STYLES.subtotalLabel),
     strCell(`إجمالي البنود المضافة جديدة (${addedSubtotalRows.length} بند)`, STYLES.subtotalLabel),
-    strCell('', STYLES.subtotalLabel),
-    strCell('', STYLES.subtotalLabel),
-    strCell('', STYLES.subtotalLabel),
+    ...Array.from({ length: detSummaryMergeEnd - 3 }, () => strCell('', STYLES.subtotalLabel)),
     strCell(currency, STYLES.subtotalLabel),
     addedSubtotalRows.length > 0
       ? formulaCell(
@@ -1698,7 +1904,10 @@ export function buildProjectExcelWorkbook(
     strCell('مجموع قيم البنود المضافة الجديدة', STYLES.subtotalLabel),
   ]);
   wsDetHeights.push({ hpt: 28 });
-  wsDetMerges.push({ s: { r: addedSummaryRowIdx, c: 3 }, e: { r: addedSummaryRowIdx, c: 6 } });
+  wsDetMerges.push({
+    s: { r: addedSummaryRowIdx, c: 3 },
+    e: { r: addedSummaryRowIdx, c: detSummaryMergeEnd },
+  });
 
   const summaryLastExcelRow = wsDetRows.length;
   const grandTotalSum = round2(basicCostSum + modifiedSpecCostSum + addedCostSum);
@@ -1709,13 +1918,16 @@ export function buildProjectExcelWorkbook(
     strCell('', STYLES.grandTotalLabel),
     strCell('', STYLES.grandTotalLabel),
     strCell('الإجمالي', STYLES.grandTotalLabel),
-    strCell('الإجمالي العام النهائي للمشروع', STYLES.grandTotalLabel),
-    strCell('', STYLES.grandTotalLabel),
-    strCell('', STYLES.grandTotalLabel),
-    strCell('', STYLES.grandTotalLabel),
+    strCell(
+      includeWastage
+        ? 'الإجمالي العام النهائي للمشروع (بعد الهدر)'
+        : 'الإجمالي العام النهائي للمشروع',
+      STYLES.grandTotalLabel
+    ),
+    ...Array.from({ length: detSummaryMergeEnd - 3 }, () => strCell('', STYLES.grandTotalLabel)),
     strCell(currency, STYLES.grandTotalLabel),
     formulaCell(
-      `SUM(I${summaryFirstExcelRow}:I${summaryLastExcelRow})`,
+      `SUM(${detCostColL}${summaryFirstExcelRow}:${detCostColL}${summaryLastExcelRow})`,
       STYLES.grandTotalCurrencyFormula,
       grandTotalSum
     ),
@@ -1725,7 +1937,10 @@ export function buildProjectExcelWorkbook(
     ),
   ]);
   wsDetHeights.push({ hpt: 34 });
-  wsDetMerges.push({ s: { r: grandSummaryRowIdx, c: 3 }, e: { r: grandSummaryRowIdx, c: 6 } });
+  wsDetMerges.push({
+    s: { r: grandSummaryRowIdx, c: 3 },
+    e: { r: grandSummaryRowIdx, c: detSummaryMergeEnd },
+  });
 
   // General Notes & Signature
   wsDetRows.push([]);
@@ -2106,15 +2321,27 @@ export function buildProjectExcelWorkbook(
   // =========================================================================
   // WORKSHEET 2: الخلاصة الإجمالية
   // =========================================================================
-  const summaryHeaders: string[] = [
-    'م',
-    'البند',
-    'الوحدة',
-    ...blockSubtotalRowMap.map((b) => b.blockName),
-    'الإجمالي الكلي',
-    `السعر الإفرادي\n(${currency})`,
-    `السعر الإجمالي\n(${currency})`,
-  ];
+  const summaryHeaders: string[] = includeWastage
+    ? [
+        'م',
+        'البند',
+        'الوحدة',
+        ...blockSubtotalRowMap.map((b) => b.blockName),
+        'الكمية الصافية (قبل الهدر)',
+        'نسبة الهدر (%)',
+        'الكمية الإجمالية (بعد الهدر)',
+        `السعر الإفرادي\n(${currency})`,
+        `السعر الإجمالي\n(${currency})`,
+      ]
+    : [
+        'م',
+        'البند',
+        'الوحدة',
+        ...blockSubtotalRowMap.map((b) => b.blockName),
+        'الإجمالي الكلي',
+        `السعر الإفرادي\n(${currency})`,
+        `السعر الإجمالي\n(${currency})`,
+      ];
   const ws2TotalCols = summaryHeaders.length;
 
   const ws2Rows: StyledCell[][] = [];
@@ -2125,7 +2352,11 @@ export function buildProjectExcelWorkbook(
   ws2Rows.push(
     Array.from({ length: ws2TotalCols }, (_, i) =>
       strCell(
-        i === 0 ? `الخلاصة الإجمالية لجدول الكميات (BOQ) — ${project.name || 'مشروع تأهيل'}` : '',
+        i === 0
+          ? `الخلاصة الإجمالية لجدول الكميات (BOQ) — ${project.name || 'مشروع تأهيل'}${
+              includeWastage ? ' (شامل نسب الهدر)' : ''
+            }`
+          : '',
         STYLES.titleBanner
       )
     )
@@ -2143,15 +2374,9 @@ export function buildProjectExcelWorkbook(
       strCell('', STYLES.metaValue)
     ),
   ]);
-  const ws2ColWidths = [
-    9,
-    38,
-    12,
-    ...blockSubtotalRowMap.map(() => 20),
-    18,
-    18,
-    20,
-  ];
+  const ws2ColWidths = includeWastage
+    ? [9, 38, 12, ...blockSubtotalRowMap.map(() => 20), 20, 14, 21, 18, 20]
+    : [9, 38, 12, ...blockSubtotalRowMap.map(() => 20), 18, 18, 20];
   ws2RowHeights.push({
     hpt: Math.max(30, estimateRowHeight([project.location || '-'], 32, 30)),
   });
@@ -2166,7 +2391,9 @@ export function buildProjectExcelWorkbook(
   // Row 3: Summary Table Headers
   const firstBlockColIdx = 3;
   const lastBlockColIdx = firstBlockColIdx + blockSubtotalRowMap.length - 1;
-  const totalQtyColIdx = lastBlockColIdx + 1;
+  const netQtyColIdx = lastBlockColIdx + 1;
+  const wastePctColIdx = includeWastage ? netQtyColIdx + 1 : -1;
+  const totalQtyColIdx = includeWastage ? netQtyColIdx + 2 : netQtyColIdx;
   const unitPriceColIdx = totalQtyColIdx + 1;
   const totalCostColIdx = unitPriceColIdx + 1;
 
@@ -2174,13 +2401,13 @@ export function buildProjectExcelWorkbook(
     summaryHeaders.map((h, i) =>
       strCell(
         h,
-        i === totalQtyColIdx || i === totalCostColIdx
+        i === netQtyColIdx || i === totalQtyColIdx || i === totalCostColIdx
           ? STYLES.tableHeaderHighlight
           : STYLES.tableHeader
       )
     )
   );
-  ws2RowHeights.push({ hpt: estimateHeaderRowHeight(summaryHeaders, ws2ColWidths, 46) });
+  ws2RowHeights.push({ hpt: estimateHeaderRowHeight(summaryHeaders, ws2ColWidths, includeWastage ? 50 : 46) });
 
   const firstItemExcelRow = ws2Rows.length + 1;
 
@@ -2210,6 +2437,12 @@ export function buildProjectExcelWorkbook(
       strCell('-', STYLES.unitsHeader),
       ...blockSubtotalRowMap.map(() => numCell(0, STYLES.qtyCell(false, false))),
       numCell(0, STYLES.summaryTotalCol(false)),
+      ...(includeWastage
+        ? [
+            numCell(0, WASTAGE_PCT_CELL_STYLE(false, false)),
+            numCell(0, STYLES.summaryTotalCol(false)),
+          ]
+        : []),
       numCell(0, STYLES.currencyCell(false, false)),
       numCell(0, STYLES.summaryCurrencyCol(false)),
     ];
@@ -2253,8 +2486,24 @@ export function buildProjectExcelWorkbook(
         row.push(numCell(0, STYLES.summaryTotalCol(zebra)));
       }
 
+      const wPct = getExportWastagePct(item.key, wastageOptions);
+      const roundedGrossQty = includeWastage
+        ? round2(roundedItemQty * (1 + wPct / 100))
+        : roundedItemQty;
+
+      if (includeWastage) {
+        row.push(numCell(wPct, WASTAGE_PCT_CELL_STYLE(zebra, wPct > 0)));
+        row.push(
+          formulaCell(
+            `${colLetter(netQtyColIdx)}${excelRow}*(1+${colLetter(wastePctColIdx)}${excelRow}/100)`,
+            STYLES.summaryTotalCol(zebra),
+            roundedGrossQty
+          )
+        );
+      }
+
       const unitPrice = round2(safeNum(resolvedUnitPrices[item.key]));
-      const itemCost = round2(roundedItemQty * unitPrice);
+      const itemCost = round2(roundedGrossQty * unitPrice);
       ws2GrandCostSum += itemCost;
       row.push(numCell(unitPrice, STYLES.currencyCell(zebra, unitPrice > 0)));
       row.push(
@@ -2276,11 +2525,14 @@ export function buildProjectExcelWorkbook(
   const costRowIdx = ws2Rows.length;
   const costSummaryRow: StyledCell[] = [
     strCell('', STYLES.grandTotalLabel),
-    strCell('التكلفة التقديرية الإجمالية للمشروع', STYLES.grandTotalLabel),
+    strCell(
+      includeWastage
+        ? 'التكلفة التقديرية الإجمالية للمشروع (بعد الهدر)'
+        : 'التكلفة التقديرية الإجمالية للمشروع',
+      STYLES.grandTotalLabel
+    ),
     strCell(currency, STYLES.grandTotalLabel),
-    ...blockSubtotalRowMap.map(() => strCell('', STYLES.grandTotalLabel)),
-    strCell('', STYLES.grandTotalLabel),
-    strCell('', STYLES.grandTotalLabel),
+    ...Array.from({ length: totalCostColIdx - 3 }, () => strCell('', STYLES.grandTotalLabel)),
     hasActiveSummaryItems && lastItemExcelRow >= firstItemExcelRow
       ? formulaCell(
           `SUM(${colLetter(totalCostColIdx)}${firstItemExcelRow}:${colLetter(
@@ -2439,12 +2691,14 @@ export function buildProjectExcelWorkbook(
     const blockNoteText = (block.generalNotes || '').trim() || '—';
     const blockColLetter = colLetter(firstBlockColIdx + bIdx);
     const bEntry = blockSubtotalRowMap[bIdx];
+    const wasteColLetter = wastePctColIdx >= 0 ? colLetter(wastePctColIdx) : '';
     const cachedBlockCost = round2(
-      allItems.reduce(
-        (acc, it) =>
-          acc + (bEntry?.totalsByKey.get(it.key) || 0) * round2(safeNum(resolvedUnitPrices[it.key])),
-        0
-      )
+      allItems.reduce((acc, it) => {
+        const net = bEntry?.totalsByKey.get(it.key) || 0;
+        const wPct = getExportWastagePct(it.key, wastageOptions);
+        const eff = includeWastage ? net * (1 + wPct / 100) : net;
+        return acc + eff * round2(safeNum(resolvedUnitPrices[it.key]));
+      }, 0)
     );
     const cachedCostPerM2 = totalFloorArea > 0 ? round2(cachedBlockCost / totalFloorArea) : 0;
     ws3FloorsSum += floorsCount;
@@ -2454,7 +2708,9 @@ export function buildProjectExcelWorkbook(
     const totalCostCell =
       hasActiveSummaryItems && lastItemExcelRow >= firstItemExcelRow
         ? formulaCell(
-            `SUMPRODUCT('الخلاصة الإجمالية'!${blockColLetter}${firstItemExcelRow}:${blockColLetter}${lastItemExcelRow},'الخلاصة الإجمالية'!${priceColLetter}${firstItemExcelRow}:${priceColLetter}${lastItemExcelRow})`,
+            includeWastage
+              ? `SUMPRODUCT('الخلاصة الإجمالية'!${blockColLetter}${firstItemExcelRow}:${blockColLetter}${lastItemExcelRow}*(1+'الخلاصة الإجمالية'!${wasteColLetter}${firstItemExcelRow}:${wasteColLetter}${lastItemExcelRow}/100),'الخلاصة الإجمالية'!${priceColLetter}${firstItemExcelRow}:${priceColLetter}${lastItemExcelRow})`
+              : `SUMPRODUCT('الخلاصة الإجمالية'!${blockColLetter}${firstItemExcelRow}:${blockColLetter}${lastItemExcelRow},'الخلاصة الإجمالية'!${priceColLetter}${firstItemExcelRow}:${priceColLetter}${lastItemExcelRow})`,
             STYLES.summaryCurrencyCol(zebra),
             cachedBlockCost
           )
@@ -2485,12 +2741,14 @@ export function buildProjectExcelWorkbook(
       const zebra = project.blocks.length % 2 === 1;
       const qmEntry = blockSubtotalRowMap[qmIdx];
       const qmColLetter = colLetter(firstBlockColIdx + qmIdx);
+      const wasteColLetter = wastePctColIdx >= 0 ? colLetter(wastePctColIdx) : '';
       const cachedQmCost = round2(
-        allItems.reduce(
-          (acc, it) =>
-            acc + (qmEntry.totalsByKey.get(it.key) || 0) * round2(safeNum(resolvedUnitPrices[it.key])),
-          0
-        )
+        allItems.reduce((acc, it) => {
+          const net = qmEntry.totalsByKey.get(it.key) || 0;
+          const wPct = getExportWastagePct(it.key, wastageOptions);
+          const eff = includeWastage ? net * (1 + wPct / 100) : net;
+          return acc + eff * round2(safeNum(resolvedUnitPrices[it.key]));
+        }, 0)
       );
       ws3CostSum += cachedQmCost;
       const qmWorks = buildBlockWorksDescription(qmBOQ, customCols);
@@ -2501,7 +2759,9 @@ export function buildProjectExcelWorkbook(
         numCell(0, STYLES.summaryTotalCol(zebra)),
         hasActiveSummaryItems && lastItemExcelRow >= firstItemExcelRow
           ? formulaCell(
-              `SUMPRODUCT('الخلاصة الإجمالية'!${qmColLetter}${firstItemExcelRow}:${qmColLetter}${lastItemExcelRow},'الخلاصة الإجمالية'!${priceColLetter}${firstItemExcelRow}:${priceColLetter}${lastItemExcelRow})`,
+              includeWastage
+                ? `SUMPRODUCT('الخلاصة الإجمالية'!${qmColLetter}${firstItemExcelRow}:${qmColLetter}${lastItemExcelRow}*(1+'الخلاصة الإجمالية'!${wasteColLetter}${firstItemExcelRow}:${wasteColLetter}${lastItemExcelRow}/100),'الخلاصة الإجمالية'!${priceColLetter}${firstItemExcelRow}:${priceColLetter}${lastItemExcelRow})`
+                : `SUMPRODUCT('الخلاصة الإجمالية'!${qmColLetter}${firstItemExcelRow}:${qmColLetter}${lastItemExcelRow},'الخلاصة الإجمالية'!${priceColLetter}${firstItemExcelRow}:${priceColLetter}${lastItemExcelRow})`,
               STYLES.summaryCurrencyCol(zebra),
               cachedQmCost
             )
@@ -2585,6 +2845,7 @@ export function buildProjectExcelWorkbook(
     includeQuickMeasure: true,
     resolvedUnitPrices,
     cleanSignature,
+    wastageOptions,
   });
 
   return wb;
@@ -2593,9 +2854,15 @@ export function buildProjectExcelWorkbook(
 export async function exportProjectToExcel(
   project: Project,
   ownerSignature = '© م. محمد عواد — جميع الحقوق محفوظة',
-  effectiveUnitPrices?: Record<string, number>
+  effectiveUnitPrices?: Record<string, number>,
+  wastageOptions?: ExcelWastageExportOptions
 ): Promise<DownloadOfflineResult> {
-  const wb = buildProjectExcelWorkbook(project, ownerSignature, effectiveUnitPrices);
+  const wb = buildProjectExcelWorkbook(
+    project,
+    ownerSignature,
+    effectiveUnitPrices,
+    wastageOptions
+  );
   const safeProjectName = sanitizeDownloadFilename(project.name || 'BOQ_Report', 'BOQ_Report');
   const datePart = sanitizeDownloadFilename(
     project.date || new Date().toISOString().slice(0, 10),
@@ -2609,8 +2876,10 @@ export function buildBlockExcelWorkbook(
   project: Project,
   block: Block,
   effectiveUnitPrices?: Record<string, number>,
-  ownerSignature = '© م. محمد عواد — جميع الحقوق محفوظة'
+  ownerSignature = '© م. محمد عواد — جميع الحقوق محفوظة',
+  wastageOptions?: ExcelWastageExportOptions
 ): XLSX.WorkBook {
+  const includeWastage = Boolean(wastageOptions?.includeWastage);
   const wb = XLSX.utils.book_new();
   wb.Workbook = { Views: [{ RTL: true }] };
   const cleanSignature = (ownerSignature || '').trim() || '© م. محمد عواد — جميع الحقوق محفوظة';
@@ -2639,12 +2908,18 @@ export function buildBlockExcelWorkbook(
   const pricingHeights: { hpt: number }[] = [];
   const pricingMerges: { s: { r: number; c: number }; e: { r: number; c: number } }[] = [];
 
+  const pricingTotalCols = includeWastage ? 8 : 6;
+  const pricingCostColL = includeWastage ? 'H' : 'F';
+
   pricingRows.push([
-    strCell(`تفاصيل الكميات والأسعار — ${block.name || 'الكتلة'}`, STYLES.titleBanner),
-    ...Array.from({ length: 5 }, () => strCell('', STYLES.titleBanner)),
+    strCell(
+      `تفاصيل الكميات والأسعار — ${block.name || 'الكتلة'}${includeWastage ? ' (شامل نسب الهدر)' : ''}`,
+      STYLES.titleBanner
+    ),
+    ...Array.from({ length: pricingTotalCols - 1 }, () => strCell('', STYLES.titleBanner)),
   ]);
   pricingHeights.push({ hpt: 34 });
-  pricingMerges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: 5 } });
+  pricingMerges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: pricingTotalCols - 1 } });
 
   pricingRows.push([
     strCell('المشروع', STYLES.metaLabel),
@@ -2653,21 +2928,38 @@ export function buildBlockExcelWorkbook(
     strCell(project.location || '-', STYLES.metaValue),
     strCell('التاريخ', STYLES.metaLabel),
     strCell(project.date || '-', STYLES.metaValue),
+    ...Array.from({ length: Math.max(0, pricingTotalCols - 6) }, () => strCell('', STYLES.metaValue)),
   ]);
+  if (pricingTotalCols > 6) {
+    pricingMerges.push({ s: { r: 1, c: 5 }, e: { r: 1, c: pricingTotalCols - 1 } });
+  }
   pricingHeights.push({ hpt: 30 });
 
   pricingRows.push([]);
   pricingHeights.push({ hpt: 12 });
 
-  pricingRows.push([
-    strCell('م', STYLES.tableHeader),
-    strCell('البند', STYLES.tableHeader),
-    strCell('الوحدة', STYLES.tableHeader),
-    strCell('الكمية', STYLES.tableHeaderHighlight),
-    strCell(`السعر الإفرادي (${currency})`, STYLES.tableHeader),
-    strCell(`التكلفة الإجمالية (${currency})`, STYLES.tableHeaderHighlight),
-  ]);
-  pricingHeights.push({ hpt: 44 });
+  pricingRows.push(
+    includeWastage
+      ? [
+          strCell('م', STYLES.tableHeader),
+          strCell('البند', STYLES.tableHeader),
+          strCell('الوحدة', STYLES.tableHeader),
+          strCell('الكمية الصافية (قبل الهدر)', STYLES.tableHeaderHighlight),
+          strCell('نسبة الهدر (%)', STYLES.tableHeader),
+          strCell('الكمية الإجمالية (بعد الهدر)', STYLES.tableHeaderHighlight),
+          strCell(`السعر الإفرادي (${currency})`, STYLES.tableHeader),
+          strCell(`التكلفة الإجمالية (${currency})`, STYLES.tableHeaderHighlight),
+        ]
+      : [
+          strCell('م', STYLES.tableHeader),
+          strCell('البند', STYLES.tableHeader),
+          strCell('الوحدة', STYLES.tableHeader),
+          strCell('الكمية', STYLES.tableHeaderHighlight),
+          strCell(`السعر الإفرادي (${currency})`, STYLES.tableHeader),
+          strCell(`التكلفة الإجمالية (${currency})`, STYLES.tableHeaderHighlight),
+        ]
+  );
+  pricingHeights.push({ hpt: includeWastage ? 48 : 44 });
 
   const allBlockItems: { key: string; label: string; unit: string; qty: number }[] = [
     ...STANDARD_BOQ_COLUMNS.map((c) => ({
@@ -2689,30 +2981,60 @@ export function buildBlockExcelWorkbook(
   let blockTotalCostSum = 0;
 
   if (allBlockItems.length === 0) {
-    pricingRows.push([
-      numCell(1, STYLES.dimCell(false)),
-      strCell('لا توجد بنود بكميات مسجّلة في هذه الكتلة', STYLES.textCell(false)),
-      strCell('-', STYLES.unitsHeader),
-      numCell(0, STYLES.qtyCell(false, false)),
-      numCell(0, STYLES.currencyCell(false, false)),
-      formulaCell(`D${firstPriceExcelRow}*E${firstPriceExcelRow}`, STYLES.summaryCurrencyCol(false), 0),
-    ]);
+    if (includeWastage) {
+      pricingRows.push([
+        numCell(1, STYLES.dimCell(false)),
+        strCell('لا توجد بنود بكميات مسجّلة في هذه الكتلة', STYLES.textCell(false)),
+        strCell('-', STYLES.unitsHeader),
+        numCell(0, STYLES.qtyCell(false, false)),
+        numCell(0, WASTAGE_PCT_CELL_STYLE(false, false)),
+        formulaCell(`D${firstPriceExcelRow}*(1+E${firstPriceExcelRow}/100)`, STYLES.qtyCell(false, false), 0),
+        numCell(0, STYLES.currencyCell(false, false)),
+        formulaCell(`F${firstPriceExcelRow}*G${firstPriceExcelRow}`, STYLES.summaryCurrencyCol(false), 0),
+      ]);
+    } else {
+      pricingRows.push([
+        numCell(1, STYLES.dimCell(false)),
+        strCell('لا توجد بنود بكميات مسجّلة في هذه الكتلة', STYLES.textCell(false)),
+        strCell('-', STYLES.unitsHeader),
+        numCell(0, STYLES.qtyCell(false, false)),
+        numCell(0, STYLES.currencyCell(false, false)),
+        formulaCell(`D${firstPriceExcelRow}*E${firstPriceExcelRow}`, STYLES.summaryCurrencyCol(false), 0),
+      ]);
+    }
     pricingHeights.push({ hpt: 26 });
   } else {
     allBlockItems.forEach((it, idx) => {
       const zebra = idx % 2 === 1;
       const rNum = pricingRows.length + 1;
       const unitPrice = round2(safeNum(resolvedPrices[it.key]));
-      const lineCost = round2(it.qty * unitPrice);
-      blockTotalCostSum += lineCost;
-      pricingRows.push([
-        numCell(idx + 1, STYLES.dimCell(zebra)),
-        strCell(it.label, STYLES.textCell(zebra)),
-        strCell(it.unit, STYLES.unitsHeader),
-        numCell(it.qty, STYLES.qtyCell(zebra, true)),
-        numCell(unitPrice, STYLES.currencyCell(zebra, unitPrice > 0)),
-        formulaCell(`D${rNum}*E${rNum}`, STYLES.summaryCurrencyCol(zebra), lineCost),
-      ]);
+      if (includeWastage) {
+        const wPct = getExportWastagePct(it.key, wastageOptions);
+        const grossQty = round2(it.qty * (1 + wPct / 100));
+        const lineCost = round2(grossQty * unitPrice);
+        blockTotalCostSum += lineCost;
+        pricingRows.push([
+          numCell(idx + 1, STYLES.dimCell(zebra)),
+          strCell(it.label, STYLES.textCell(zebra)),
+          strCell(it.unit, STYLES.unitsHeader),
+          numCell(it.qty, STYLES.qtyCell(zebra, true)),
+          numCell(wPct, WASTAGE_PCT_CELL_STYLE(zebra, wPct > 0)),
+          formulaCell(`D${rNum}*(1+E${rNum}/100)`, STYLES.qtyCell(zebra, true), grossQty),
+          numCell(unitPrice, STYLES.currencyCell(zebra, unitPrice > 0)),
+          formulaCell(`F${rNum}*G${rNum}`, STYLES.summaryCurrencyCol(zebra), lineCost),
+        ]);
+      } else {
+        const lineCost = round2(it.qty * unitPrice);
+        blockTotalCostSum += lineCost;
+        pricingRows.push([
+          numCell(idx + 1, STYLES.dimCell(zebra)),
+          strCell(it.label, STYLES.textCell(zebra)),
+          strCell(it.unit, STYLES.unitsHeader),
+          numCell(it.qty, STYLES.qtyCell(zebra, true)),
+          numCell(unitPrice, STYLES.currencyCell(zebra, unitPrice > 0)),
+          formulaCell(`D${rNum}*E${rNum}`, STYLES.summaryCurrencyCol(zebra), lineCost),
+        ]);
+      }
       pricingHeights.push({ hpt: estimateRowHeight([it.label], 30, 25) });
     });
   }
@@ -2723,18 +3045,23 @@ export function buildBlockExcelWorkbook(
 
   pricingRows.push([
     strCell('', STYLES.grandTotalLabel),
-    strCell(`التكلفة الكلية للكتلة (${block.name || 'الكتلة'})`, STYLES.grandTotalLabel),
+    strCell(
+      `التكلفة الكلية للكتلة (${block.name || 'الكتلة'})${includeWastage ? ' — بعد الهدر' : ''}`,
+      STYLES.grandTotalLabel
+    ),
     strCell(currency, STYLES.grandTotalLabel),
-    strCell('', STYLES.grandTotalLabel),
-    strCell('', STYLES.grandTotalLabel),
+    ...Array.from({ length: pricingTotalCols - 4 }, () => strCell('', STYLES.grandTotalLabel)),
     formulaCell(
-      `SUM(F${firstPriceExcelRow}:F${lastPriceExcelRow})`,
+      `SUM(${pricingCostColL}${firstPriceExcelRow}:${pricingCostColL}${lastPriceExcelRow})`,
       STYLES.grandTotalCurrencyFormula,
       roundedBlockTotalCost
     ),
   ]);
   pricingHeights.push({ hpt: 32 });
-  pricingMerges.push({ s: { r: totalCostExcelRow - 1, c: 3 }, e: { r: totalCostExcelRow - 1, c: 4 } });
+  pricingMerges.push({
+    s: { r: totalCostExcelRow - 1, c: 3 },
+    e: { r: totalCostExcelRow - 1, c: pricingTotalCols - 2 },
+  });
 
   const blockSigStyle: CellStyle = {
     font: { name: FONT_NAME, sz: 9, bold: true, color: { rgb: '64748B' } },
@@ -2746,28 +3073,39 @@ export function buildBlockExcelWorkbook(
   pricingHeights.push({ hpt: 10 });
   const pricingSigIdx = pricingRows.length;
   pricingRows.push(
-    Array.from({ length: 6 }, (_, i) =>
+    Array.from({ length: pricingTotalCols }, (_, i) =>
       strCell(i === 0 ? `حقوق الملكية والبرمجة: ${cleanSignature}` : '', blockSigStyle)
     )
   );
   pricingHeights.push({ hpt: 24 });
-  pricingMerges.push({ s: { r: pricingSigIdx, c: 0 }, e: { r: pricingSigIdx, c: 5 } });
+  pricingMerges.push({ s: { r: pricingSigIdx, c: 0 }, e: { r: pricingSigIdx, c: pricingTotalCols - 1 } });
 
   const wsPricing = XLSX.utils.aoa_to_sheet(pricingRows);
   wsPricing['!views'] = [{ rightToLeft: true, state: 'frozen', xSplit: 0, ySplit: 4 }];
   wsPricing['!autofilter'] = {
-    ref: `A4:F${Math.max(4, lastPriceExcelRow)}`,
+    ref: `A4:${pricingCostColL}${Math.max(4, lastPriceExcelRow)}`,
   };
   wsPricing['!merges'] = pricingMerges;
   wsPricing['!rows'] = pricingHeights;
-  wsPricing['!cols'] = [
-    { wch: 11 },
-    { wch: 40 },
-    { wch: 14 },
-    { wch: 20 },
-    { wch: 22 },
-    { wch: 24 },
-  ];
+  wsPricing['!cols'] = includeWastage
+    ? [
+        { wch: 11 },
+        { wch: 40 },
+        { wch: 14 },
+        { wch: 22 },
+        { wch: 14 },
+        { wch: 22 },
+        { wch: 20 },
+        { wch: 24 },
+      ]
+    : [
+        { wch: 11 },
+        { wch: 40 },
+        { wch: 14 },
+        { wch: 20 },
+        { wch: 22 },
+        { wch: 24 },
+      ];
 
   // =========================================================================
   // SHEET 1: ملخص الكتلة والتكلفة (RTL)
@@ -2818,7 +3156,7 @@ export function buildBlockExcelWorkbook(
     formulaCell(`IF(B${dataExcelRow}>0,D${dataExcelRow}/B${dataExcelRow},0)`, STYLES.dimCell(false), singleFloorArea),
     numCell(totalFloorArea, STYLES.summaryTotalCol(false)),
     formulaCell(
-      `'تفاصيل الأسعار والكميات'!F${totalCostExcelRow}`,
+      `'تفاصيل الأسعار والكميات'!${pricingCostColL}${totalCostExcelRow}`,
       STYLES.summaryCurrencyCol(false),
       roundedBlockTotalCost
     ),
@@ -3044,6 +3382,7 @@ export function buildBlockExcelWorkbook(
     includeQuickMeasure: false,
     resolvedUnitPrices: resolvedPrices,
     cleanSignature,
+    wastageOptions,
   });
 
   return wb;
@@ -3053,10 +3392,17 @@ export async function exportBlockToExcel(
   project: Project,
   block: Block,
   effectiveUnitPrices?: Record<string, number>,
-  ownerSignature = '© م. محمد عواد — جميع الحقوق محفوظة'
+  ownerSignature = '© م. محمد عواد — جميع الحقوق محفوظة',
+  wastageOptions?: ExcelWastageExportOptions
 ): Promise<DownloadOfflineResult> {
   const cleanSignature = (ownerSignature || '').trim() || '© م. محمد عواد — جميع الحقوق محفوظة';
-  const wb = buildBlockExcelWorkbook(project, block, effectiveUnitPrices, cleanSignature);
+  const wb = buildBlockExcelWorkbook(
+    project,
+    block,
+    effectiveUnitPrices,
+    cleanSignature,
+    wastageOptions
+  );
   const safeBlockName = sanitizeDownloadFilename(block.name || 'Block', 'Block');
   const datePart = sanitizeDownloadFilename(
     project.date || new Date().toISOString().slice(0, 10),
